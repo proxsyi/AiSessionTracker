@@ -1,4 +1,5 @@
 import AppKit
+import GPTTrackerFeature
 import SwiftUI
 
 @MainActor
@@ -7,11 +8,21 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let settings: SettingsStore
     private let stats: StatsStore
     private let appState: AppState
+    private let gptFeature: GPTFeatureState
+    private let selection: CombinedSelectionStore
 
-    init(settings: SettingsStore, stats: StatsStore, appState: AppState) {
+    init(
+        settings: SettingsStore,
+        stats: StatsStore,
+        appState: AppState,
+        gptFeature: GPTFeatureState,
+        selection: CombinedSelectionStore
+    ) {
         self.settings = settings
         self.stats = stats
         self.appState = appState
+        self.gptFeature = gptFeature
+        self.selection = selection
         super.init()
         appState.requestShowSettings = { [weak self] in
             self?.show()
@@ -53,10 +64,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        let rootView = SettingsView()
+        let rootView = CombinedSettingsView(gptFeature: gptFeature)
             .environmentObject(settings)
             .environmentObject(stats)
             .environmentObject(appState)
+            .environmentObject(selection)
         let hosting = NSHostingController(rootView: rootView)
         let newWindow = NSWindow(contentViewController: hosting)
         newWindow.title = "Settings"
@@ -72,7 +84,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         newWindow.titlebarAppearsTransparent = true
         newWindow.isOpaque = false
         newWindow.backgroundColor = .clear
-        newWindow.minSize = NSSize(width: 380, height: 420)
+        newWindow.minSize = NSSize(width: 500, height: 640)
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self
         newWindow.center()

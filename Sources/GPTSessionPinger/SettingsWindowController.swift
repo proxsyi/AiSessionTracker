@@ -1,0 +1,88 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private let settings: SettingsStore
+    private let history: UsageHistoryStore
+    private let appState: AppState
+
+    init(settings: SettingsStore, history: UsageHistoryStore, appState: AppState) {
+        self.settings = settings
+        self.history = history
+        self.appState = appState
+        super.init()
+        appState.requestShowSettings = { [weak self] in
+            self?.show()
+        }
+        appState.closeSettingsWindow = { [weak self] in
+            self?.window?.close()
+        }
+        appState.toggleSettingsWindow = { [weak self] in
+            self?.toggle()
+        }
+    }
+
+    var isShowing: Bool {
+        window != nil
+    }
+
+    /// Opens Settings if it's closed, or closes it if it's already open.
+    /// Used by the Cmd+, keyboard shortcut.
+    func toggle() {
+        if window != nil {
+            if let saveAndClose = appState.requestSaveAndCloseSettings {
+                saveAndClose()
+            } else {
+                window?.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    self?.appState.requestTogglePopover?()
+                }
+            }
+        } else {
+            appState.requestClosePopover?()
+            show()
+        }
+    }
+
+    func show() {
+        if let window {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let rootView = SettingsView()
+            .environmentObject(settings)
+            .environmentObject(history)
+            .environmentObject(appState)
+        let hosting = NSHostingController(rootView: rootView)
+        let newWindow = NSWindow(contentViewController: hosting)
+        newWindow.title = "Settings"
+        newWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        // The view draws its own "Settings" header, so hide the system
+        // title text; fullSizeContentView lets the glass background extend
+        // under the title bar instead of leaving a raw transparent strip
+        // with a duplicated title.
+        newWindow.titleVisibility = .hidden
+        // Let the system's behind-window glass show through: the SwiftUI
+        // root view draws its own NSVisualEffectView background, so the
+        // window chrome itself must be transparent.
+        newWindow.titlebarAppearsTransparent = true
+        newWindow.isOpaque = false
+        newWindow.backgroundColor = .clear
+        newWindow.minSize = NSSize(width: 380, height: 420)
+        newWindow.isReleasedWhenClosed = false
+        newWindow.delegate = self
+        newWindow.center()
+        window = newWindow
+
+        NSApp.activate(ignoringOtherApps: true)
+        newWindow.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+    }
+}

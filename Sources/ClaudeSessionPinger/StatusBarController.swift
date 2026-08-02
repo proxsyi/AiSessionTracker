@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import GPTTrackerFeature
 
 @MainActor
 final class StatusBarController: NSObject, NSPopoverDelegate {
@@ -8,6 +9,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let popover: NSPopover
     private var cancellables = Set<AnyCancellable>()
     private let appState: AppState
+    private let gptFeature: GPTFeatureState
+    private let selection: CombinedSelectionStore
     private var countdownTimer: Timer?
     private var popoverOpenedAt = Date.distantPast
     private var activationObserver: NSObjectProtocol?
@@ -16,21 +19,30 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private var outsideClickMonitor: Any?
     private var escapeKeyMonitor: Any?
 
-    init(settings: SettingsStore, stats: StatsStore, appState: AppState) {
+    init(
+        settings: SettingsStore,
+        stats: StatsStore,
+        appState: AppState,
+        gptFeature: GPTFeatureState,
+        selection: CombinedSelectionStore
+    ) {
         self.appState = appState
+        self.gptFeature = gptFeature
+        self.selection = selection
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
-        popover.contentSize = NSSize(width: 320, height: 560)
+        popover.contentSize = NSSize(width: 360, height: 680)
         self.popover = popover
         super.init()
 
         popover.delegate = self
-        let contentView = MenuBarContentView()
+        let contentView = CombinedMenuBarContentView(gptFeature: gptFeature)
             .environmentObject(settings)
             .environmentObject(stats)
             .environmentObject(appState)
+            .environmentObject(selection)
         popover.contentViewController = NSHostingController(rootView: contentView)
 
         if let button = statusItem.button {
@@ -39,7 +51,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
-        updateButton(usage: appState.usage)
+        updateButton()
 
         appState.requestClosePopover = { [weak self] in
             self?.closePopover()
@@ -56,14 +68,28 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         appState.$usage
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] usage in
-                self?.updateButton(usage: usage)
+            .sink { [weak self] _ in
+                self?.updateButton()
+            }
+            .store(in: &cancellables)
+
+        gptFeature.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateButton() }
+            }
+            .store(in: &cancellables)
+
+        selection.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateButton() }
             }
             .store(in: &cancellables)
 
         countdownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.updateButton(usage: self?.appState.usage)
+                self?.updateButton()
             }
         }
     }
@@ -78,7 +104,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             guard Date().timeIntervalSince(popoverOpenedAt) >= 0.35 else { return }
             popover.performClose(sender)
         } else {
-            Task { await appState.refreshUsageIfStale() }
+            Task {
+                async let claudeRefresh: Void = appState.refreshUsageIfStale()
+                async let gptRefresh: Void = gptFeature.refreshIfStale()
+                _ = await (claudeRefresh, gptRefresh)
+            }
             showPopoverAfterActivation(relativeTo: button)
         }
     }
@@ -190,16 +220,62 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     /// Menu bar shows a color-coded sparkle plus the current session usage.
     /// At 100%, crimson and a live reset countdown replace the percentage.
-    private func updateButton(usage: ClaudeUsage?) {
+    private func updateButton() {
         guard let button = statusItem.button else { return }
-        let percent = usage?.sessionPercent
-        let isMaxed = (percent ?? 0) >= 100
-        button.image = Self.starImage(color: isMaxed ? Self.crimson : Self.usageColor(percent: percent))
-        if isMaxed, let resetsAt = usage?.sessionResetsAt {
-            button.title = " \(Self.countdownText(until: resetsAt))"
-        } else {
-            button.title = percent.map { " \($0)%" } ?? ""
-        }
+        let claudePercent = appState.usage?.sessionPercent
+        let gptPercent = gptFeature.codexWeeklyPercent
+        button.image = Self.dualUsageImage(claudePercent: claudePercent, gptPercent: gptPercent)
+        button.title = ""
+        let claudeText = claudePercent.map { "Claude session \($0)%" } ?? "Claude unavailable"
+        let gptText = gptPercent.map { "Codex weekly \($0)%" } ?? "Codex unavailable"
+        button.toolTip = "Session Tracker · \(claudeText) · \(gptText)"
+    }
+
+    static func gptUsageColor(percent: Int?) -> NSColor {
+        guard let percent else { return .systemGray }
+        if percent < 50 { return .systemGreen }
+        if percent < 75 { return .systemYellow }
+        if percent < 90 { return .systemOrange }
+        return .systemRed
+    }
+
+    /// Inner star represents Claude session usage; outer orbital ring
+    /// represents Codex weekly usage.
+    static func dualUsageImage(claudePercent: Int?, gptPercent: Int?) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
+
+        let ringColor = gptUsageColor(percent: gptPercent)
+        ringColor.setStroke()
+        let ring = NSBezierPath()
+        ring.appendArc(
+            withCenter: NSPoint(x: 9, y: 9),
+            radius: 6.4,
+            startAngle: 38,
+            endAngle: 326,
+            clockwise: false
+        )
+        ring.lineWidth = 1.8
+        ring.lineCapStyle = .round
+        ring.stroke()
+
+        usageColor(percent: claudePercent).setFill()
+        let star = NSBezierPath()
+        let points: [NSPoint] = [
+            NSPoint(x: 9, y: 4.9), NSPoint(x: 10.1, y: 7.9),
+            NSPoint(x: 13.1, y: 9), NSPoint(x: 10.1, y: 10.1),
+            NSPoint(x: 9, y: 13.1), NSPoint(x: 7.9, y: 10.1),
+            NSPoint(x: 4.9, y: 9), NSPoint(x: 7.9, y: 7.9)
+        ]
+        star.move(to: points[0])
+        for point in points.dropFirst() { star.line(to: point) }
+        star.close()
+        star.fill()
+
+        image.isTemplate = false
+        return image
     }
 
     static let crimson = NSColor(calibratedRed: 0.863, green: 0.078, blue: 0.235, alpha: 1)

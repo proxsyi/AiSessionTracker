@@ -1,5 +1,5 @@
 import Testing
-@testable import ClaudeSessionPinger
+@testable import CombinedSessionTracker
 
 @Suite("Shortcut press cycle")
 struct ShortcutPressCycleTests {
