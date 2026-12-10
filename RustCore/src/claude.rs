@@ -15,14 +15,14 @@
 //! - `spend_limit` — gateway USD spend limit. It is a spend meter, not a
 //!   subscription allowance window, so it is deliberately not mapped here.
 //!
-//! # Parsing boundary
+//! # Parsing
 //!
-//! This crate is dependency-free, so raw JSON text parsing is out of scope and
-//! intentionally not hand-rolled. The caller parses the status-line JSON into
-//! these typed structs (for example with serde derives at the integration
-//! site) and passes them here. No provider request is made by this module,
-//! and status-line data is only ever what a Claude Code session reported
-//! about its own account — never estimated from token totals.
+//! Serde mirrors parse the status-line JSON (`RateLimits::from_status_line_json`);
+//! this module owns window classification/conversion only. The strict
+//! envelope rules for any transport live with the caller. No provider
+//! request is made by this module, and status-line data is only ever
+//! what a Claude Code session reported about its own account — never
+//! estimated from token totals.
 //!
 //! # Conversion rules
 //!
@@ -38,6 +38,7 @@
 //!   [`Provenance::Reported`]).
 
 use crate::{Provenance, Provider, Quota, Window};
+use serde::Deserialize;
 
 /// Schema-shaped mirror of one status-line rate-limit window
 /// (`five_hour` / `seven_day`).
@@ -61,6 +62,47 @@ pub struct RateLimits {
 }
 
 impl RateLimits {
+    /// Parse a status-line JSON payload into typed limits. Returns
+    /// `None` only for malformed JSON; a well-formed payload without
+    /// `rate_limits` (or with a window absent) yields `None` windows,
+    /// matching the schema's presence semantics. Unknown fields —
+    /// including the gateway `spend_limit` — are ignored.
+    pub fn from_status_line_json(json: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct StatusWindowPayload {
+            used_percentage: f64,
+            #[serde(default)]
+            resets_at: Option<i64>,
+        }
+        #[derive(Deserialize)]
+        struct RateLimitsPayload {
+            #[serde(default)]
+            five_hour: Option<StatusWindowPayload>,
+            #[serde(default)]
+            seven_day: Option<StatusWindowPayload>,
+        }
+        #[derive(Deserialize)]
+        struct StatusLinePayload {
+            #[serde(default)]
+            rate_limits: Option<RateLimitsPayload>,
+        }
+        let payload: StatusLinePayload = serde_json::from_str(json).ok()?;
+        let (five_hour, seven_day) = match payload.rate_limits {
+            Some(limits) => (limits.five_hour, limits.seven_day),
+            None => (None, None),
+        };
+        let convert = |window: Option<StatusWindowPayload>| {
+            window.map(|w| StatusWindow {
+                used_percentage: w.used_percentage,
+                resets_at: w.resets_at,
+            })
+        };
+        Some(RateLimits {
+            five_hour: convert(five_hour),
+            seven_day: convert(seven_day),
+        })
+    }
+
     /// Convert whichever subscription windows are present to quotas.
     /// `observed_at_unix` is the caller's read time; the payload has none
     /// for limits.
@@ -96,6 +138,36 @@ fn window_quota(window: StatusWindow, kind: Window, observed_at_unix: i64) -> Op
 mod tests {
     use super::*;
     use crate::Reading;
+
+    #[test]
+    fn status_line_json_parses_windows_and_ignores_spend_limit() {
+        let limits = RateLimits::from_status_line_json(
+            r#"{"model":{"id":"fixture"},"rate_limits":{"five_hour":{"used_percentage":25.0,"resets_at":2000},"seven_day":{"used_percentage":90.0,"resets_at":9000},"spend_limit":{"used_percentage":100.0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(limits.five_hour, Some(window(25.0, Some(2000))));
+        assert_eq!(limits.seven_day, Some(window(90.0, Some(9000))));
+        let quotas = limits.quotas(1000);
+        assert_eq!(quotas.len(), 2, "spend_limit must never become a quota");
+        assert_eq!(quotas[0].window, crate::Window::Session);
+        assert_eq!(quotas[0].remaining_percent, Some(75.0));
+        assert_eq!(quotas[1].window, crate::Window::Weekly);
+        assert_eq!(quotas[1].remaining_percent, Some(10.0));
+    }
+
+    #[test]
+    fn status_line_json_absent_or_malformed() {
+        let absent = RateLimits::from_status_line_json(r#"{"model":{"id":"x"}}"#).unwrap();
+        assert_eq!(absent, limits(None, None));
+        assert!(absent.quotas(1000).is_empty());
+        assert_eq!(RateLimits::from_status_line_json("not json"), None);
+        // Out-of-range used percentage is skipped by quotas(), never clamped.
+        let invalid = RateLimits::from_status_line_json(
+            r#"{"rate_limits":{"five_hour":{"used_percentage":150.0}}}"#,
+        )
+        .unwrap();
+        assert!(invalid.quotas(1000).is_empty());
+    }
 
     fn window(used_percentage: f64, resets_at: Option<i64>) -> StatusWindow {
         StatusWindow {

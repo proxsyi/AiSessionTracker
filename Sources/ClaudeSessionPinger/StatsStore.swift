@@ -6,13 +6,18 @@ final class StatsStore: ObservableObject {
     private let maxRecords = 50
     private let fileURL: URL
 
-    init() {
+    init(fileURL: URL? = nil) {
+        if let fileURL {
+            self.fileURL = fileURL
+            load()
+            return
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         let folder = appSupport?.appendingPathComponent("ClaudeSessionPinger", isDirectory: true)
         if let folder = folder {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        fileURL = folder?.appendingPathComponent("history.json") ?? URL(fileURLWithPath: "/tmp/claude-session-pinger-history.json")
+        self.fileURL = folder?.appendingPathComponent("history.json") ?? URL(fileURLWithPath: "/tmp/claude-session-pinger-history.json")
         load()
     }
 

@@ -47,7 +47,7 @@ final class AppState: ObservableObject {
 
     let settings: SettingsStore
     let stats: StatsStore
-    let weeklyHistory = TrackerWeeklyHistoryStore(storageFolder: "ClaudeSessionPinger")
+    let weeklyHistory: TrackerWeeklyHistoryStore
     var requestClosePopover: (() -> Void)?
     var requestTogglePopover: (() -> Void)?
     var requestTogglePopoverFromShortcut: (() -> Void)?
@@ -67,17 +67,42 @@ final class AppState: ObservableObject {
     private var wakeSyncGeneration = 0
     private let wakeScheduleCoordinator = WakeScheduleCoordinator()
     private let updatesEnabled: Bool
+    /// Offline fixture seams (nil in production — route stays off):
+    /// planner decision for scheduled attempts, fixture sender,
+    /// notification sink, and usage-refresh override. Schedule, wake,
+    /// records, alerts, and dedicated-chat identity are shared with
+    /// production; injected paths never touch network, credentials,
+    /// notifications, timers, or real history files.
+    private let scheduledDecisionProvider: ScheduledDecisionProvider?
+    private let fixturePingSender: FixturePingSender?
+    private let notificationHandler: PingNotificationHandler?
+    private let usageRefreshOverride: UsageRefreshOverride?
+    private var isOfflineFixture: Bool {
+        scheduledDecisionProvider != nil || fixturePingSender != nil ||
+            usageRefreshOverride != nil || notificationHandler != nil
+    }
 
-    init(settings: SettingsStore, stats: StatsStore, updatesEnabled: Bool = true) {
+    init(settings: SettingsStore, stats: StatsStore, updatesEnabled: Bool = true,
+         weeklyHistory: TrackerWeeklyHistoryStore? = nil,
+         scheduledDecisionProvider: ScheduledDecisionProvider? = nil,
+         fixturePingSender: FixturePingSender? = nil,
+         notificationHandler: PingNotificationHandler? = nil,
+         usageRefreshOverride: UsageRefreshOverride? = nil) {
         self.settings = settings
         self.stats = stats
         self.updatesEnabled = updatesEnabled
+        self.weeklyHistory = weeklyHistory ?? TrackerWeeklyHistoryStore(storageFolder: "ClaudeSessionPinger")
+        self.scheduledDecisionProvider = scheduledDecisionProvider
+        self.fixturePingSender = fixturePingSender
+        self.notificationHandler = notificationHandler
+        self.usageRefreshOverride = usageRefreshOverride
+        guard !isOfflineFixture else { return }
         scheduler.onFire = { [weak self] in
             Task { await self?.runScheduledPing() }
         }
         scheduler.onNextFireDateChange = { [weak self] in self?.nextFireDate = $0 }
         rescheduleTimer()
-        requestNotificationPermission()
+        if notificationHandler == nil { requestNotificationPermission() }
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(handleWake),
@@ -95,6 +120,7 @@ final class AppState: ObservableObject {
     }
 
     func rescheduleTimer() {
+        guard !isOfflineFixture else { return }
         if !settings.scheduledPingsEnabled && !pendingAutomaticWakeIsTest {
             automaticWakePingTask.task?.cancel()
             automaticWakePingTask.task = nil
@@ -166,6 +192,13 @@ final class AppState: ObservableObject {
 
     func pingNow() {
         Task { _ = await runPing(manual: true) }
+    }
+
+    /// Test seam: drive one scheduled attempt through the same
+    /// `runPing(manual: false)` the scheduler fires. Production
+    /// scheduling (`runScheduledPing`) is unchanged.
+    func sendScheduledPingForTesting() async -> Bool {
+        await runPing(manual: false)
     }
 
     private func runScheduledPing(automaticWakeDate: Date? = nil) async {
@@ -261,6 +294,9 @@ final class AppState: ObservableObject {
     }
 
     private func synchronizeWakeSchedule() {
+        // Offline fixture seams: never touch the wake helper or its
+        // event schedule (production passes nil seams).
+        guard !isOfflineFixture else { return }
         wakeSyncGeneration += 1
         let generation = wakeSyncGeneration
         let enabled = settings.enableScheduledWake && settings.scheduledPingsEnabled
@@ -363,6 +399,32 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Pre-send decision for one scheduled attempt, supplied by the
+    /// injected planner (production: nil provider = existing gates).
+    enum ScheduledDecision: Equatable {
+        /// Send exactly this model. Effort is always nil on the Claude
+        /// route (the completion payload carries model only); the
+        /// field mirrors the shared planner output shape.
+        case send(model: String, effort: String?)
+        /// Fresh quota exhausted: quiet skip, no failure alert.
+        case skipQuotaExhausted
+        /// No safe target: existing failure record + alert path,
+        /// never a silent substitution.
+        case cannotSend(String)
+    }
+
+    /// Result of one (fixture) ping delivery, mirroring the fields
+    /// the production send path consumes from `ClaudeClient`.
+    struct FixtureSendOutcome {
+        var conversationID: String
+        var matchedExpected: Bool
+    }
+
+    typealias ScheduledDecisionProvider = (_ usage: ClaudeUsage?, _ model: String, _ message: String) async -> ScheduledDecision
+    typealias FixturePingSender = (_ model: String, _ effort: String, _ message: String, _ conversationID: String) async throws -> FixtureSendOutcome
+    typealias PingNotificationHandler = (_ identifier: String, _ title: String, _ body: String) -> Void
+    typealias UsageRefreshOverride = () async -> ClaudeUsage?
+
     struct PingConfiguration {
         let sessionKey: String
         let organizationID: String
@@ -380,6 +442,12 @@ final class AppState: ObservableObject {
     @discardableResult
     private func runPing(manual: Bool, configuration: PingConfiguration? = nil) async -> Bool {
         guard !isPinging else { return false }
+        if isOfflineFixture && (manual || scheduledDecisionProvider == nil ||
+            fixturePingSender == nil || usageRefreshOverride == nil || notificationHandler == nil) {
+            status = .failure
+            lastError = "Claude scheduled ping fixture is not configured for this attempt."
+            return false
+        }
         isPinging = true
         defer { isPinging = false }
 
@@ -390,21 +458,45 @@ final class AppState: ObservableObject {
             lastError = "Usage limits could not be refreshed. Ping skipped to avoid sending while a limit may be exhausted."
             return false
         }
-        if currentUsage.sessionPercent.map({ $0 >= 100 }) == true
+        let request = configuration ?? PingConfiguration(sessionKey: isOfflineFixture ? "" : settings.sessionKey,
+            organizationID: isOfflineFixture ? "" : settings.organizationID,
+            cookieHeader: isOfflineFixture ? "" : settings.effectiveCookieHeader,
+            model: settings.model, message: settings.message)
+        var effectiveModel = request.model
+        var effectiveEffort = "none"
+        if !manual, let scheduledDecisionProvider {
+            // Scheduled attempts only; manual pings keep the existing
+            // production path below. Quiet skip records nothing and
+            // alerts nobody; cannot-send mirrors the existing
+            // failure-record path.
+            switch await scheduledDecisionProvider(currentUsage, request.model, request.message) {
+            case .skipQuotaExhausted:
+                status = .failure
+                lastError = "Claude's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
+                return false
+            case .cannotSend(let reason):
+                status = .failure
+                lastError = reason
+                stats.addRecord(success: false, summary: reason)
+                notifyFailureIfNeeded(message: reason)
+                rescheduleTimer()
+                return true
+            case .send(let model, let effort):
+                effectiveModel = model
+                effectiveEffort = effort ?? "none"
+            }
+        } else if currentUsage.sessionPercent.map({ $0 >= 100 }) == true
             || currentUsage.weeklyPercent.map({ $0 >= 100 }) == true {
             status = .failure
             lastError = "Claude's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
             return false
         }
-        let request = configuration ?? PingConfiguration(sessionKey: settings.sessionKey,
-            organizationID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader,
-            model: settings.model, message: settings.message)
         let latestSuccess = stats.records.last(where: { $0.success })?.date
         let lastCompletedPing = [lastPingDate, latestSuccess].compactMap { $0 }.max()
         if !manual && !TrackerSessionTiming.allowsAutomaticPing(now: Date(), lastSuccess: lastCompletedPing) {
             return false
         }
-        guard !request.sessionKey.isEmpty, !request.organizationID.isEmpty else {
+        guard fixturePingSender != nil || (!request.sessionKey.isEmpty && !request.organizationID.isEmpty) else {
             status = .failure
             lastError = PingError.missingCredentials.localizedDescription
             stats.addRecord(success: false, summary: "Missing credentials")
@@ -413,36 +505,50 @@ final class AppState: ObservableObject {
             return true
         }
 
-        let wakeActivity = TrackerWakeActivity.shared.begin()
-        defer { TrackerWakeActivity.shared.end(wakeActivity) }
+        let wakeActivity = isOfflineFixture ? nil : TrackerWakeActivity.shared.begin()
+        defer { if let wakeActivity { TrackerWakeActivity.shared.end(wakeActivity) } }
         status = .sending
         lastError = nil
 
         let maxAttempts = 3
         var attempt = 0
         var finished = false
-        let candidates = modelCandidates(selectedModel: request.model)
+        let candidates = fixturePingSender != nil ? [effectiveModel] : modelCandidates(selectedModel: effectiveModel)
         var modelIndex = 0
 
         while attempt < maxAttempts && !finished {
             attempt += 1
             let modelToUse = candidates[min(modelIndex, candidates.count - 1)]
             do {
-                let outcome = try await ClaudeClient.sendPing(
-                    sessionKey: request.sessionKey,
-                    organizationID: request.organizationID,
-                    model: modelToUse,
-                    message: request.message,
-                    conversationID: settings.conversationID,
-                    cookieHeader: request.cookieHeader
-                )
-                settings.conversationID = outcome.conversationID
+                let outcomeConversationID: String
+                let matchedExpected: Bool
+                if let fixturePingSender {
+                    // Offline fixture delivery: exactly one attempt
+                    // (candidate fallback and retries bypassed below),
+                    // same dedicated chat, no network, no prompt.
+                    let outcome = try await fixturePingSender(
+                        modelToUse, effectiveEffort, request.message, settings.conversationID)
+                    outcomeConversationID = outcome.conversationID
+                    matchedExpected = outcome.matchedExpected
+                } else {
+                    let outcome = try await ClaudeClient.sendPing(
+                        sessionKey: request.sessionKey,
+                        organizationID: request.organizationID,
+                        model: modelToUse,
+                        message: request.message,
+                        conversationID: settings.conversationID,
+                        cookieHeader: request.cookieHeader
+                    )
+                    outcomeConversationID = outcome.conversationID
+                    matchedExpected = outcome.matchedExpected
+                }
+                settings.conversationID = outcomeConversationID
                 activeModel = modelToUse
                 lastPingDate = Date()
-                status = outcome.matchedExpected ? .success : .failure
-                let summary = outcome.matchedExpected ? "Got reply" : "Claude returned an empty reply"
-                stats.addRecord(success: outcome.matchedExpected, summary: summary)
-                if outcome.matchedExpected, let alert = TrackerPingAlertPolicy.success(
+                status = matchedExpected ? .success : .failure
+                let summary = matchedExpected ? "Got reply" : "Claude returned an empty reply"
+                stats.addRecord(success: matchedExpected, summary: summary)
+                if matchedExpected, let alert = TrackerPingAlertPolicy.success(
                     manual: manual, pingSent: settings.notifySessionStarted, scheduledPingSent: settings.notifyOnSuccess
                 ) {
                     sendNotification(
@@ -451,21 +557,21 @@ final class AppState: ObservableObject {
                         body: "Your dedicated Claude chat replied."
                     )
                 }
-                if !outcome.matchedExpected {
+                if !matchedExpected {
                     lastError = "Claude returned an empty reply."
                     notifyFailureIfNeeded(message: lastError ?? "")
                 }
                 rescheduleTimer()
                 finished = true
             } catch let error as PingError {
-                if isModelUnavailable(error), modelIndex + 1 < candidates.count {
+                if fixturePingSender == nil, isModelUnavailable(error), modelIndex + 1 < candidates.count {
                     // The account can't use this model right now -- move on to
                     // the next available one without burning a retry attempt.
                     modelIndex += 1
                     attempt -= 1
                     continue
                 }
-                if attempt >= maxAttempts || !isRetryable(error) {
+                if attempt >= maxAttempts || fixturePingSender != nil || !isRetryable(error) {
                     lastPingDate = Date()
                     status = .failure
                     lastError = error.localizedDescription
@@ -545,7 +651,7 @@ final class AppState: ObservableObject {
     /// interrupts pinging or shows an alert.
     private func scheduleUpdateChecks() {
         updateTimer.timer?.invalidate()
-        guard updatesEnabled else { return }
+        guard updatesEnabled && !isOfflineFixture else { return }
 
         let lastCheck = UserDefaults.standard.object(forKey: lastUpdateCheckDefaultsKey) as? Date
         let delay = UpdateCheckSchedule.delay(lastCheck: lastCheck, now: Date())
@@ -582,6 +688,16 @@ final class AppState: ObservableObject {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         defer { isRefreshingUsage = false }
+        if let usageRefreshOverride {
+            // Offline fixture refresh: no usage API, service-status,
+            // or model-list traffic; history files untouched.
+            if let refreshed = await usageRefreshOverride() {
+                usage = refreshed
+                usageError = nil
+            }
+            return
+        }
+        guard !isOfflineFixture else { return }
         let credential = settings.sessionKey
         let organization = settings.organizationID
         async let statusCheck = UsageChecker.fetchServiceStatus()
@@ -760,7 +876,7 @@ final class AppState: ObservableObject {
     private var autoUpdateAttemptedVersions: Set<String> = []
 
     func checkForUpdates() async {
-        guard updatesEnabled else { return }
+        guard updatesEnabled && !isOfflineFixture else { return }
         guard !isCheckingForUpdates else { return }
         isCheckingForUpdates = true
         updateCheckError = nil
@@ -828,6 +944,11 @@ final class AppState: ObservableObject {
     /// Shared local-notification helper. Stable identifiers let the system
     /// coalesce repeats of the same alert instead of stacking duplicates.
     private func sendNotification(identifier: String, title: String, body: String) {
+        if let notificationHandler {
+            notificationHandler(identifier, title, body)
+            return
+        }
+        guard !isOfflineFixture else { return }
         TrackerNotifications.shared.send(provider: .claude, event: identifier, title: title, body: body)
     }
 }

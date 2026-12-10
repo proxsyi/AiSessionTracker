@@ -32,9 +32,17 @@ use std::time::Duration;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlanInput {
+    /// Target provider ("claude"/"codex"); absent = legacy Codex input.
+    provider: Option<String>,
     now_unix: i64,
     max_age_secs: u64,
+    #[serde(default)]
     quotas: Vec<QuotaInput>,
+    /// Raw Claude Code status-line JSON. When present, quotas derive
+    /// from the Rust status-line adapter (`RateLimits::quotas`,
+    /// observed at its acquisition time) instead of the `quotas` array.
+    claude_status_line_json: Option<String>,
+    claude_status_line_observed_at_unix: Option<i64>,
     catalog: Vec<CatalogInput>,
     route: String,
     pinned: Option<PinnedInput>,
@@ -123,24 +131,45 @@ fn parse_billing(s: &str) -> Result<Billing, String> {
     }
 }
 
-/// Compute one Codex scheduled-ping plan from stdin JSON. Pure:
+/// Compute one scheduled-ping plan from stdin JSON. Pure:
 /// quota gate (fresh 0% session/weekly → quiet skip) runs before
 /// picker resolution; pinned choices resolve exactly or not at all
 /// (no silent substitution, no paid fallback).
 fn run_plan(input_json: &str) -> Result<serde_json::Value, String> {
     let input: PlanInput =
         serde_json::from_str(input_json).map_err(|_| "invalid plan input".to_owned())?;
-    let mut quotas = Vec::with_capacity(input.quotas.len());
-    for q in &input.quotas {
-        quotas.push(Quota {
-            provider: parse_provider(&q.provider)?,
-            window: parse_window(&q.window)?,
-            remaining_percent: q.remaining_percent,
-            observed_at_unix: q.observed_at_unix,
-            resets_at_unix: q.resets_at_unix,
-            provenance: parse_provenance(&q.provenance)?,
-        });
-    }
+    let provider = match &input.provider {
+        Some(name) => parse_provider(name)?,
+        None => Provider::Codex,
+    };
+    let quotas = if let Some(status_line) = &input.claude_status_line_json {
+        if provider != Provider::Claude || !input.quotas.is_empty() {
+            return Err("invalid plan input".to_owned());
+        }
+        let observed_at = input
+            .claude_status_line_observed_at_unix
+            .filter(|observed| {
+                *observed <= input.now_unix
+                    && input.now_unix.abs_diff(*observed) <= input.max_age_secs
+            })
+            .ok_or_else(|| "invalid plan input".to_owned())?;
+        ai_session_tracker_core::claude::RateLimits::from_status_line_json(status_line)
+            .map(|limits| limits.quotas(observed_at))
+            .ok_or_else(|| "invalid plan input".to_owned())?
+    } else {
+        let mut quotas = Vec::with_capacity(input.quotas.len());
+        for q in &input.quotas {
+            quotas.push(Quota {
+                provider: parse_provider(&q.provider)?,
+                window: parse_window(&q.window)?,
+                remaining_percent: q.remaining_percent,
+                observed_at_unix: q.observed_at_unix,
+                resets_at_unix: q.resets_at_unix,
+                provenance: parse_provenance(&q.provenance)?,
+            });
+        }
+        quotas
+    };
     let mut catalog = Vec::with_capacity(input.catalog.len());
     for m in &input.catalog {
         catalog.push(CatalogModel {
@@ -166,7 +195,7 @@ fn run_plan(input_json: &str) -> Result<serde_json::Value, String> {
     });
     Ok(
         match plan_ping_for_provider(
-            Provider::Codex,
+            provider,
             quotas,
             input.now_unix,
             input.max_age_secs,
@@ -302,5 +331,118 @@ mod tests {
         assert!(run_plan("not json").is_err());
         let bad = input(75.0, 40.0, "included").replace("\"codex\"", "\"mystery\"");
         assert!(run_plan(&bad).is_err());
+    }
+
+    fn claude_plan_input(quota_provider: &str, session_remaining: f64) -> String {
+        serde_json::json!({
+            "provider": "claude",
+            "nowUnix": 1000,
+            "maxAgeSecs": 300,
+            "route": "claude-dedicated-chat",
+            "quotas": [{
+                "provider": quota_provider,
+                "window": "session",
+                "remainingPercent": session_remaining,
+                "observedAtUnix": 1000,
+                "resetsAtUnix": null,
+                "provenance": "reported",
+            }],
+            "catalog": [{
+                "slug": "fixture-claude-pin",
+                "title": "Fixture Claude Pin",
+                "route": "claude-dedicated-chat",
+                "effortSupport": {"kind": "known", "efforts": []},
+                "usesReasoning": false,
+                "evidence": {"kind": "verifiedWeight", "value": 1.0},
+                "billing": "included",
+            }],
+            "pinned": {"slug": "fixture-claude-pin", "effort": null},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn plan_mode_claude_skips_on_exhausted_claude_session() {
+        let plan = run_plan(&claude_plan_input("claude", 0.0)).unwrap();
+        assert_eq!(plan["kind"], "skipQuotaExhausted");
+    }
+
+    #[test]
+    fn plan_mode_claude_ignores_codex_exhaustion() {
+        // Provider distinction: a Codex 0% session never exhausts a
+        // Claude plan; the positively included pin sends exactly.
+        let plan = run_plan(&claude_plan_input("codex", 0.0)).unwrap();
+        assert_eq!(plan["kind"], "send");
+        assert_eq!(plan["slug"], "fixture-claude-pin");
+        assert_eq!(plan["effort"], serde_json::Value::Null);
+    }
+
+    fn claude_statusline_input(session_used: f64, weekly_used: f64) -> String {
+        let status_line = serde_json::json!({
+            "model": {"id": "fixture-model"},
+            "rate_limits": {
+                "five_hour": {"used_percentage": session_used, "resets_at": 2000},
+                "seven_day": {"used_percentage": weekly_used, "resets_at": 9000},
+                "spend_limit": {"used_percentage": 100.0},
+            },
+        })
+        .to_string();
+        serde_json::json!({
+            "provider": "claude",
+            "nowUnix": 1000,
+            "maxAgeSecs": 300,
+            "claudeStatusLineJson": status_line,
+            "claudeStatusLineObservedAtUnix": 1000,
+            "route": "claude-dedicated-chat",
+            "catalog": [{
+                "slug": "fixture-claude-pin",
+                "title": "Fixture Claude Pin",
+                "route": "claude-dedicated-chat",
+                "effortSupport": {"kind": "known", "efforts": []},
+                "usesReasoning": false,
+                "evidence": {"kind": "verifiedWeight", "value": 1.0},
+                "billing": "included",
+            }],
+            "pinned": {"slug": "fixture-claude-pin", "effort": null},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn plan_mode_claude_statusline_windows_gate_and_spend_limit_ignored() {
+        // Spend limit at 100% is reported in the fixture but is not an
+        // allowance window: only five_hour/seven_day may skip or send.
+        let skip_session = run_plan(&claude_statusline_input(100.0, 10.0)).unwrap();
+        assert_eq!(skip_session["kind"], "skipQuotaExhausted");
+        let skip_weekly = run_plan(&claude_statusline_input(25.0, 100.0)).unwrap();
+        assert_eq!(skip_weekly["kind"], "skipQuotaExhausted");
+        let send = run_plan(&claude_statusline_input(25.0, 90.0)).unwrap();
+        assert_eq!(send["kind"], "send");
+        assert_eq!(send["slug"], "fixture-claude-pin");
+        assert_eq!(send["effort"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn plan_mode_malformed_statusline_fails_closed() {
+        let broken = serde_json::json!({
+            "provider": "claude", "nowUnix": 1000, "maxAgeSecs": 300,
+            "claudeStatusLineJson": "{broken",
+            "claudeStatusLineObservedAtUnix": 1000,
+            "route": "claude-dedicated-chat", "catalog": [], "pinned": null,
+        })
+        .to_string();
+        assert!(run_plan(&broken).is_err());
+    }
+    #[test]
+    fn plan_mode_statusline_requires_fresh_observation_and_matching_provider() {
+        let original = claude_statusline_input(25.0, 90.0);
+        for observed in [0, 1001] {
+            let mut input: serde_json::Value = serde_json::from_str(&original).unwrap();
+            input["claudeStatusLineObservedAtUnix"] = serde_json::json!(observed);
+            assert!(run_plan(&input.to_string()).is_err());
+        }
+        let mut input: serde_json::Value = serde_json::from_str(&original).unwrap();
+        input["provider"] = serde_json::json!("codex");
+        assert!(run_plan(&input.to_string()).is_err());
     }
 }
