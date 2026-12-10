@@ -1,66 +1,87 @@
 # AI Session Tracker
 
-Three native macOS menu-bar apps for tracking Claude, Codex, and ChatGPT usage.
+<p align="center">
+  <img src="Resources/Icon/AppIcon.iconset/icon_128x128.png" width="112" alt="AI Session Tracker app icon">
+</p>
 
-| App | Purpose | Branch |
-| --- | --- | --- |
-| **AI Session Tracker** | Claude, Codex, and ChatGPT usage and session pingers | `main` |
-| **Claude Session Pinger** | Claude usage, scheduled session pings, and optional wake support | `claude-session-pinger` |
-| **GPT Usage Tracker** | Codex and ChatGPT usage without session-pinging or wake features | `gpt-session-pinger` |
+A native macOS menu-bar app that shows your Claude, Codex, and ChatGPT usage in one place.
+Optionally, it sends real scheduled pings to Claude and Codex at times you choose, using a
+small amount of your included allowance to try to start the next five-hour session at
+that time. The provider still decides when a new window starts. ChatGPT usage is tracked separately, and its pings are manual only.
 
-## AI Session Tracker
+## Download and install
 
-The mixed app keeps Claude and OpenAI logins, settings, alerts, and updater identities separate while presenting one consistent interface.
+Download **[Session Tracker 0.1.7](https://github.com/proxsyi/AiSessionTracker/releases/tag/tracker-v0.1.7)**
+(`SessionTracker.app.zip`):
 
-- Claude, Codex, and ChatGPT dashboards use matching tabs and cards.
-- Usage counters appear only when the signed-in service reports them.
-- Claude reuses one dedicated Claude chat for scheduled pings.
-- Codex reuses one dedicated ChatGPT Work task for scheduled pings.
-- ChatGPT reuses a separate dedicated cloud chat for manual pings.
-- Codex tracks rolling windows, weekly usage, code review, workspace state, and credits when reported.
-- ChatGPT tracks message, model, and feature allowances only when reported.
-- Every visible counter and alert can be enabled independently.
-- Claude and Codex share scheduling controls, countdowns, activity, wake support, notification controls, and optional weekly trends.
-- Both use the same minute-precision schedule editor and countdown settings. See [feature parity](docs/FEATURE_PARITY.md).
-- Model pickers use short provider names. **Use lowest usage** selects a small model from the live account catalog and its lowest available effort; actual usage varies by task.
-- Their weekly charts share one implementation but keep separate histories; only real server-reported weekly percentages are recorded.
-- Ping settings are saved with **Save**. **Cancel** discards the current page's unsaved changes; switching providers saves that provider's edits.
-- The menu-bar star and ring can use separate Claude and GPT percentage sources.
-- Command-U opens Claude; Command-I opens the last selected Codex or ChatGPT tab.
-- Clicking elsewhere closes the menu popover without hiding an open Settings window.
+1. Unzip the download.
+2. Move **Session Tracker.app** to `/Applications`.
+3. Open it, then open **Settings** and sign in to each service you use (see below).
 
-## Install
+> Do not use GitHub's "Latest" release button for this app. "Latest" currently points to the
+> separate GPT Usage Tracker. This repository publishes three independent apps (see
+> [Other apps in this repo](#other-apps-in-this-repo)), and each has its own release tags,
+> downloads, and update feed.
 
-Download `SessionTracker.app.zip` from the latest `tracker-v*` GitHub Release, unzip it, move **Session Tracker.app** to `/Applications`, and open it.
+Public downloads are signed with a Developer ID certificate and notarized by Apple.
 
-Public downloads must be signed with Developer ID Application and notarized by Apple. Local Apple Development builds are intended only for the developer’s Mac.
+## What it does
+
+- **Usage at a glance** — Claude, Codex, and ChatGPT dashboards with matching tabs and cards.
+  A counter is shown only when the signed-in service actually reports it, so a missing number
+  means "not reported," never an invented limit.
+- **Scheduled session pings (Claude and Codex)** — pick times, and the app sends a short,
+  ping to start the next session when the provider allows it. Optional wake support can
+  wake your Mac for a ping. Claude and Codex keep separate chats, schedules, and settings.
+- **Manual ChatGPT pings** — ChatGPT uses a separate dedicated cloud chat and is not scheduled.
+- **Independent settings** — every visible counter and alert can be turned on or off per
+  service. Ping settings are saved with **Save**; **Cancel** discards unsaved changes on the
+  current page.
+- **Alerts** — optional notifications for usage thresholds, a new session becoming available,
+  a ping being sent, and ping failures. A sent ping is never presented as proof that a new
+  usage window started.
+- **Model choice** — ping model pickers use short provider names. **Use lowest usage** picks a
+  small model from your live account catalog at its lowest available effort; actual usage
+  still varies by task.
+- **Menu-bar shortcuts** — the star and ring can use separate Claude and GPT percentage
+  sources. Command-U opens Claude; Command-I opens the last selected Codex or ChatGPT tab.
 
 ## Sign in
 
-Open **Settings**, choose a service, and use its built-in private browser:
+Open **Settings**, choose a service, and sign in using its built-in private browser:
 
-1. **Claude** captures the Claude session and organization.
-2. **Codex** and **ChatGPT** share one ChatGPT login.
-3. Logging out of one provider clears only that provider’s stored web session and embedded-browser data.
+- **Claude** stores the Claude session and organization.
+- **Codex** and **ChatGPT** share one ChatGPT login.
+- Logging out of one provider clears only that provider's stored web session.
 
 The app does not read Safari or Chrome cookies.
 
-## Data and permissions
+## Privacy and provider caveats
 
-- Keychain service `com.proxsyi.claudesessionpinger`: one Claude `webSession` record.
-- Keychain service `com.proxsyi.gptsessionpinger`: one ChatGPT `webSession` record shared by the Codex and ChatGPT tabs.
-- Settings stay in the provider-specific `UserDefaults` domains so standalone and mixed apps remain compatible.
-- Notifications are optional and controlled per usage counter and service state.
-- Both pingers offer failure, available-session, ping-sent, and scheduled-ping alerts. A successful ping does not claim that a new usage window started.
-- Alerts request banners and sound even while Settings is open; macOS notification preferences and Focus still apply. **Send test notification** checks delivery permissions.
-- Launch at Login is optional.
-- The mixed app has one shared wake helper. Claude and Codex can opt into wake scheduling independently without duplicating or replacing each other's events.
-- The standalone Claude app uses its own isolated wake helper.
-- GPT Usage Tracker has no wake helper or administrator installation.
+- Sessions are stored in the macOS Keychain (`com.proxsyi.claudesessionpinger` for Claude,
+  `com.proxsyi.gptsessionpinger` for ChatGPT). Settings live in each provider's
+  `UserDefaults` domain. Credentials are not written to logs or plain-text files.
+- The app uses consumer-web sessions and undocumented service endpoints, so a provider-side
+  change can break a counter or sign-in until the app is updated.
+- Scheduled pings deliberately consume a small amount of included allowance — that is their
+  job. Disable a schedule and no ping is sent.
+- Claude and Codex can each opt into wake support independently through one shared helper;
+  changing one provider's schedule does not affect the other's.
+  See [feature parity](docs/FEATURE_PARITY.md) for the full behavior list.
 
-Credentials are not written to logs or plain-text files. The apps use consumer-web sessions and undocumented service endpoints, so provider changes can require an update.
+## Other apps in this repo
 
-## Build
+Existing releases are built from separate branches and have separate update feeds:
+
+| App | What it is | Branch |
+| --- | --- | --- |
+| **AI Session Tracker** (this app) | Claude, Codex, and ChatGPT usage and session pingers | `main` |
+| Claude Session Pinger | Claude-only tracker, scheduled pings, and wake support | `claude-session-pinger` |
+| GPT Usage Tracker | Codex and ChatGPT usage only — no pings, scheduling, or wake helper | `gpt-session-pinger` |
+
+Install the combined app unless you specifically want one of the standalone versions.
+
+## Development
 
 Requires macOS 13 or newer and Xcode command-line tools.
 
@@ -71,21 +92,17 @@ swift test
 ./Scripts/build_app.sh
 ```
 
-The signed local build is written to `dist/Session Tracker.app`.
-
-## Branches and releases
-
-- `main` is always the deployable mixed app.
-- `claude-session-pinger` is always the deployable Claude-only app.
-- `gpt-session-pinger` is always the deployable GPT-only app.
-
-Each release train builds, tests, signs, notarizes, and publishes all three apps with separate bundle IDs, tags, assets, and update feeds. See [AGENTS.md](AGENTS.md) for the exact release contract.
+The local build is written to `dist/Session Tracker.app`. Developer-ID signing and
+notarization are required for public releases — see [AGENTS.md](AGENTS.md) for the release
+contract. A Rust rewrite of the usage core is in development on a feature branch and is not
+part of the current release.
 
 ## Uninstall
 
-Quit the app and move it from `/Applications` to the Trash. The in-app **Log out** buttons remove stored web sessions without affecting browser logins.
+Quit the app and move it from `/Applications` to the Trash. The in-app **Log out** buttons
+remove stored web sessions without affecting your browser logins.
 
-Only remove a wake helper when the corresponding app will no longer be used:
+Only remove the wake helper if you will no longer use scheduled Claude or Codex pings:
 
 ```bash
 sudo rm -f /Library/PrivilegedHelperTools/com.proxsyi.sessiontracker.wake-helper
