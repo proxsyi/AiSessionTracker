@@ -627,4 +627,65 @@ mod tests {
         assert_eq!(catalog[0].billing, Billing::Unknown);
         assert_eq!(page.next_cursor.as_deref(), Some("opaque-cursor"));
     }
+
+    #[test]
+    fn truncated_or_stale_pagination_downgrades_everything() {
+        // Walk stopped early (last page still has a cursor): rows
+        // stay visible, but no billing/evidence may be inherited —
+        // an unseen later page could conflict with any of them.
+        let pages = vec![
+            ModelListPage {
+                data: vec![discovered("a", &["low"])],
+                next_cursor: Some("cursor-2".to_string()),
+            },
+            ModelListPage {
+                data: vec![discovered("b", &["low"])],
+                next_cursor: Some("cursor-3".to_string()),
+            },
+        ];
+        let catalog = catalog_from_pages(
+            &pages,
+            ROUTE,
+            &included(&["a", "b"]),
+            &weights(&[("a", 1.0), ("b", 2.0)]),
+        );
+        assert_eq!(catalog.len(), 2);
+        for entry in &catalog {
+            assert_eq!(entry.billing, Billing::Unknown, "{}", entry.slug);
+            assert_eq!(entry.evidence, UsageEvidence::None, "{}", entry.slug);
+        }
+        assert!(matches!(
+            picker::resolve(&catalog, ROUTE, None),
+            Resolution::Unavailable(_)
+        ));
+
+        // Empty walk: no pages, no completeness claim, empty catalog.
+        let empty = catalog_from_pages(&[], ROUTE, &included(&["a"]), &weights(&[("a", 1.0)]));
+        assert!(empty.is_empty());
+
+        // Repeated cursor across pages is also incomplete/cyclic:
+        // the completeness check requires distinct non-empty cursors.
+        let cyclic = vec![
+            ModelListPage {
+                data: vec![discovered("a", &["low"])],
+                next_cursor: Some("same".to_string()),
+            },
+            ModelListPage {
+                data: vec![discovered("b", &["low"])],
+                next_cursor: Some("same".to_string()),
+            },
+            ModelListPage {
+                data: vec![discovered("c", &["low"])],
+                next_cursor: None,
+            },
+        ];
+        let catalog = catalog_from_pages(
+            &cyclic,
+            ROUTE,
+            &included(&["a", "b", "c"]),
+            &weights(&[("a", 1.0), ("b", 2.0), ("c", 3.0)]),
+        );
+        assert_eq!(catalog.len(), 3);
+        assert!(catalog.iter().all(|m| m.billing == Billing::Unknown));
+    }
 }

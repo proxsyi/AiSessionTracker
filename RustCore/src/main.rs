@@ -1,6 +1,8 @@
 //! `ais-codex-transport` — one-shot Codex app-server rate-limits read.
 //!
 //! Usage: `ais-codex-transport <executable> <timeout_secs> [executable args...]`
+//!    or `ais-codex-transport --models <executable> <timeout_secs> [args...]`
+//!       (auth-gated paginated model/list; prints pages JSON)
 //!    or `ais-codex-transport --plan` (plan JSON on stdin, plan JSON
 //!    on stdout; no child process, no provider contact).
 //!
@@ -19,7 +21,7 @@ use ai_session_tracker_core::picker::{
     Billing, CatalogModel, EffortSupport, PinnedChoice, UsageEvidence,
 };
 use ai_session_tracker_core::ping::{PingPlan, plan_ping_for_provider};
-use ai_session_tracker_core::process::fetch_rate_limits_json;
+use ai_session_tracker_core::process::{fetch_model_catalog_json, fetch_rate_limits_json};
 use ai_session_tracker_core::{Provenance, Provider, Quota, Window};
 use serde::Deserialize;
 use std::io::Read;
@@ -231,6 +233,51 @@ fn main() {
         }
         match run_plan(&input) {
             Ok(plan) => println!("{plan}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--models") {
+        if args.len() < 4 {
+            eprintln!("usage: ais-codex-transport --models <executable> <timeout_secs> [args...]");
+            std::process::exit(2);
+        }
+        let executable = PathBuf::from(&args[2]);
+        let timeout_secs: u64 = args[3].parse().unwrap_or(30);
+        let child_args = &args[4..];
+        match fetch_model_catalog_json(
+            &executable,
+            child_args,
+            Duration::from_secs(timeout_secs.max(1)),
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            Ok(fetched) => {
+                // Pages were schema-validated in the process layer;
+                // re-parse only to embed them as JSON values.
+                let pages: Vec<serde_json::Value> = fetched
+                    .pages_json
+                    .iter()
+                    .filter_map(|page| serde_json::from_str(page).ok())
+                    .collect();
+                if pages.len() != fetched.pages_json.len() {
+                    eprintln!("internal: unreadable catalog payload");
+                    std::process::exit(1);
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "verifiedAccount": {
+                            "planType": fetched.account.plan_type,
+                            "usageBasedBilling": fetched.account.usage_based_billing,
+                        },
+                        "pages": pages,
+                    })
+                );
+            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);

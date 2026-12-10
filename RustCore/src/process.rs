@@ -57,6 +57,13 @@ pub enum ProcessError {
     /// `account/read` did not prove a ChatGPT subscription; no
     /// rate-limit result was read or returned.
     AuthRejected(crate::codex::AuthRejection),
+    /// Identity verified, but billing is usage-based: not included
+    /// allowance, so no catalog (or usage) discovery for eligibility
+    /// may proceed from this account.
+    UsageBasedBilling,
+    /// A `model/list` page did not match the catalog schema. Fixed
+    /// message only — the payload is never echoed (may be private).
+    InvalidPayload(&'static str),
 }
 
 impl std::fmt::Display for ProcessError {
@@ -67,6 +74,13 @@ impl std::fmt::Display for ProcessError {
             Self::AuthRejected(rejection) => {
                 write!(f, "ChatGPT subscription not proven: {rejection}")
             }
+            Self::UsageBasedBilling => {
+                write!(
+                    f,
+                    "ChatGPT subscription not proven: usage-based billing is not included allowance"
+                )
+            }
+            Self::InvalidPayload(what) => write!(f, "invalid catalog payload: {what}"),
         }
     }
 }
@@ -237,22 +251,24 @@ pub struct RateLimitsFetch {
     pub rate_limits_json: String,
 }
 
-/// Spawn an app-server executable and run one verified rate-limits
-/// read over it: initialize, prove ChatGPT subscription auth via
-/// `account/read`, and only then `account/rateLimits/read`.
-/// API-key, unknown, and contradictory auth are rejected before
-/// any usage is returned (see `codex::AuthRejection`).
-///
-/// `args` are passed verbatim to the executable (the real binary
-/// needs none; test fakes use them for mode selection). `timeout`
-/// bounds the whole session: handshake plus both reads.
-pub fn fetch_rate_limits_json(
+/// Spawn an app-server executable, initialize, and prove ChatGPT
+/// account identity via `account/read`. Shared auth gate for the
+/// rate-limits and catalog reads: rejection poisons through
+/// `ProcessError` and the transport drops (child killed/reaped by
+/// the guard) before any further method is sent.
+fn open_verified_session(
     executable: &Path,
     args: &[String],
     timeout: Duration,
     client_name: &str,
     client_version: &str,
-) -> Result<RateLimitsFetch, ProcessError> {
+) -> Result<
+    (
+        Session<ChildTransport>,
+        crate::codex::VerifiedChatGptAccount,
+    ),
+    ProcessError,
+> {
     let mut child = Command::new(executable)
         .args(args)
         .stdin(Stdio::piped())
@@ -295,15 +311,79 @@ pub fn fetch_rate_limits_json(
     let mut session = Session::new(transport, 1);
     session.initialize(client_name, client_version)?;
     // Auth gate: prove ChatGPT subscription identity before any
-    // usage read. Rejection poisons through ProcessError and the
-    // transport drops (child killed/reaped by the guard).
+    // usage or catalog read. Rejection poisons through
+    // ProcessError and the transport drops (child killed/reaped).
     let account_json = session.account_json()?;
     let account = crate::codex::verified_chatgpt_subscription(&account_json)
         .map_err(ProcessError::AuthRejected)?;
+    Ok((session, account))
+}
+
+/// Spawn an app-server executable and run one verified rate-limits
+/// read over it: initialize, prove ChatGPT subscription auth via
+/// `account/read`, and only then `account/rateLimits/read`.
+/// API-key, unknown, and contradictory auth are rejected before
+/// any usage is returned (see `codex::AuthRejection`).
+///
+/// `args` are passed verbatim to the executable (the real binary
+/// needs none; test fakes use them for mode selection). `timeout`
+/// bounds the whole session: handshake plus both reads.
+pub fn fetch_rate_limits_json(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+) -> Result<RateLimitsFetch, ProcessError> {
+    let (mut session, account) =
+        open_verified_session(executable, args, timeout, client_name, client_version)?;
     let rate_limits_json = session.rate_limits_json()?;
     Ok(RateLimitsFetch {
         account,
         rate_limits_json,
+    })
+}
+
+/// Verified account plus every `model/list` page result payload as
+/// JSON (for `discovery::ModelListPage` deserialization).
+#[derive(Debug)]
+pub struct ModelCatalogFetch {
+    pub account: crate::codex::VerifiedChatGptAccount,
+    pub pages_json: Vec<String>,
+}
+
+/// Spawn an app-server executable and run one verified catalog
+/// discovery over it: initialize, prove ChatGPT subscription auth
+/// via `account/read`, require included (non-usage-based) billing,
+/// and only then walk `model/list` (hidden included for display)
+/// to exhaustion. API-key/unknown/contradictory auth and
+/// usage-based billing are rejected BEFORE any `model/list` call.
+/// `model/list` carries identity/display data only — no billing or
+/// cost is inferred from it here or in `discovery` conversion.
+pub fn fetch_model_catalog_json(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+) -> Result<ModelCatalogFetch, ProcessError> {
+    let (mut session, account) =
+        open_verified_session(executable, args, timeout, client_name, client_version)?;
+    if !account.subscription_included() {
+        return Err(ProcessError::UsageBasedBilling);
+    }
+    let pages_json = session.model_list_pages_json()?;
+    // Validate every page against the discovery schema before
+    // returning it: a malformed/stale-shape page fails closed
+    // with a fixed message, never a partial catalog.
+    for page in &pages_json {
+        serde_json::from_str::<crate::discovery::ModelListPage>(page).map_err(|_| {
+            ProcessError::InvalidPayload("model/list page does not match the catalog schema")
+        })?;
+    }
+    Ok(ModelCatalogFetch {
+        account,
+        pages_json,
     })
 }
 
@@ -329,6 +409,10 @@ for line in sys.stdin:
         continue
     req = json.loads(line)
     method = req.get("method")
+    if len(sys.argv) > 3:
+        cursor = (req.get("params") or {}).get("cursor")
+        with open(sys.argv[3], "a") as fh:
+            fh.write(str(method) + " cursor=" + str(cursor) + "\n")
     if method == "initialized":
         continue
     rid = req.get("id")
@@ -364,6 +448,33 @@ for line in sys.stdin:
         out = {"id": rid, "result": {"rateLimits": {
             "primary": {"usedPercent": 25, "resetsAt": 2000, "windowDurationMins": 300},
             "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}}
+    elif method == "model/list":
+        def model(slug, title, hidden, efforts, is_default=False):
+            return {"id": slug, "model": slug, "displayName": title,
+                    "description": "synthetic fixture", "hidden": hidden,
+                    "isDefault": is_default,
+                    "defaultReasoningEffort": efforts[0] if efforts else "low",
+                    "supportedReasoningEfforts": [
+                        {"description": e + " effort", "reasoningEffort": e} for e in efforts]}
+        cursor = (req.get("params") or {}).get("cursor")
+        if mode == "badpage":
+            out = {"id": rid, "result": {"data": [{"model": "fixture-x"}], "nextCursor": None}}
+        elif mode == "badcursor":
+            out = {"id": rid, "result": {"data": [model("fixture-a", "Fixture A", False, ["low"])], "nextCursor": 123}}
+        elif mode == "loopcursor":
+            out = {"id": rid, "result": {"data": [model("fixture-a", "Fixture A", False, ["low"])], "nextCursor": "same-cursor"}}
+        elif cursor is None:
+            out = {"id": rid, "result": {"data": [
+                model("fixture-a", "Fixture A", False, ["low", "high"], True),
+                model("fixture-hidden", "Fixture Hidden", True, ["low"])],
+                "nextCursor": "cursor-2"}}
+        elif cursor == "cursor-2":
+            out = {"id": rid, "result": {"data": [
+                model("fixture-b", "Fixture B", False, []),
+                model("fixture-a", "Fixture A", False, ["low", "high"], True)],
+                "nextCursor": None}}
+        else:
+            out = {"id": rid, "result": {"data": [], "nextCursor": None}}
     else:
         out = {"id": rid, "error": {"code": -32601, "message": "unknown method"}}
     sys.stdout.write(json.dumps(out) + "\n")
@@ -595,6 +706,178 @@ for line in sys.stdin:
         assert!(
             !probe.success(),
             "flooding child {pid} still alive after cap"
+        );
+    }
+
+    fn fetch_models(
+        fake: &std::path::Path,
+        mode: &str,
+        dump: &std::path::Path,
+        methods: &std::path::Path,
+    ) -> Result<ModelCatalogFetch, ProcessError> {
+        fetch_model_catalog_json(
+            fake,
+            &[
+                mode.to_string(),
+                dump.display().to_string(),
+                methods.display().to_string(),
+            ],
+            Duration::from_secs(10),
+            "ai-session-tracker-core",
+            "0.1.0",
+        )
+    }
+
+    fn recorded_methods(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[test]
+    fn catalog_discovery_walks_cursors_and_preserves_every_model() {
+        use crate::discovery::{ModelListPage, catalog_from_pages};
+        use crate::picker::{Billing, EffortSupport, Resolution, UsageEvidence};
+
+        let fake = write_fake("good");
+        let dump = fake.with_extension("models-env");
+        let methods = fake.with_extension("models-methods");
+        let fetched = fetch_models(&fake, "good", &dump, &methods).unwrap();
+
+        assert_eq!(fetched.account.plan_type, "plus");
+        assert!(fetched.account.subscription_included());
+        assert_eq!(fetched.pages_json.len(), 2);
+        // Exact verified request order + cursor handling.
+        assert_eq!(
+            recorded_methods(&methods),
+            "initialize cursor=None\ninitialized cursor=None\naccount/read cursor=None\nmodel/list cursor=None\nmodel/list cursor=cursor-2\n"
+        );
+
+        let pages: Vec<ModelListPage> = fetched
+            .pages_json
+            .iter()
+            .map(|page| serde_json::from_str(page).unwrap())
+            .collect();
+        // No caller-verified included set and no verified weights
+        // exist for this route: model/list proves neither billing
+        // nor usage, and isDefault proves nothing either.
+        let catalog = catalog_from_pages(
+            &pages,
+            "codex-app-server",
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeMap::new(),
+        );
+        let slugs: Vec<&str> = catalog.iter().map(|m| m.slug.as_str()).collect();
+        assert_eq!(slugs, ["fixture-a", "fixture-hidden", "fixture-b"]);
+        assert_eq!(catalog[0].title, "Fixture A");
+        assert_eq!(
+            catalog[0].efforts,
+            EffortSupport::Known(vec!["low".to_string(), "high".to_string()])
+        );
+        // Hidden row preserved for display, honestly labeled.
+        assert_eq!(catalog[1].title, "Fixture Hidden (hidden)");
+        assert_eq!(catalog[2].title, "Fixture B");
+        assert_eq!(catalog[2].efforts, EffortSupport::Known(Vec::new()));
+        for entry in &catalog {
+            assert_eq!(entry.billing, Billing::Unknown, "{}", entry.slug);
+            assert_eq!(entry.evidence, UsageEvidence::None, "{}", entry.slug);
+            assert_eq!(entry.route, "codex-app-server");
+        }
+        // Unknown billing/evidence: never Auto-eligible, even for
+        // the isDefault model.
+        assert!(matches!(
+            crate::picker::resolve(&catalog, "codex-app-server", None),
+            Resolution::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn catalog_discovery_makes_no_model_call_for_wrong_or_usage_based_auth() {
+        use crate::codex::AuthRejection;
+        for (mode, expected) in [
+            ("apikeyacct", AuthRejection::ApiKey),
+            ("contradictacct", AuthRejection::Contradictory),
+        ] {
+            let fake = write_fake(mode);
+            let dump = fake.with_extension(format!("models-{mode}"));
+            let methods = fake.with_extension(format!("models-{mode}-methods"));
+            let error = fetch_models(&fake, mode, &dump, &methods).unwrap_err();
+            assert!(
+                matches!(&error, ProcessError::AuthRejected(reason) if *reason == expected),
+                "mode {mode}: {error}"
+            );
+            let recorded = recorded_methods(&methods);
+            assert!(recorded.contains("account/read"), "mode {mode}: {recorded}");
+            assert!(
+                !recorded.contains("model/list"),
+                "mode {mode} sent model/list after auth rejection: {recorded}"
+            );
+        }
+
+        let fake = write_fake("usagebasedacct");
+        let dump = fake.with_extension("models-usagebased");
+        let methods = fake.with_extension("models-usagebased-methods");
+        let error = fetch_models(&fake, "usagebasedacct", &dump, &methods).unwrap_err();
+        assert!(
+            matches!(error, ProcessError::UsageBasedBilling),
+            "expected UsageBasedBilling, got: {error}"
+        );
+        let recorded = recorded_methods(&methods);
+        assert!(
+            !recorded.contains("model/list"),
+            "usage-based account reached model/list: {recorded}"
+        );
+    }
+
+    #[test]
+    fn catalog_discovery_fails_closed_on_bad_cursor_loop_and_bad_page() {
+        // Non-string cursor: transport rejects before any catalog.
+        let fake = write_fake("badcursor");
+        let error = fetch_models(
+            &fake,
+            "badcursor",
+            &fake.with_extension("badcursor-env"),
+            &fake.with_extension("badcursor-methods"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::Malformed(_))),
+            "badcursor: {error}"
+        );
+        assert!(
+            !format!("{error}").contains("fixture"),
+            "payload leaked into error: {error}"
+        );
+
+        // Repeating cursor: bounded by MAX_MODEL_LIST_PAGES.
+        let fake = write_fake("loopcursor");
+        let error = fetch_models(
+            &fake,
+            "loopcursor",
+            &fake.with_extension("loopcursor-env"),
+            &fake.with_extension("loopcursor-methods"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::PaginationLimit)),
+            "loopcursor: {error}"
+        );
+
+        // Schema-invalid page (missing required Model fields):
+        // fixed message, no payload echo, no partial catalog.
+        let fake = write_fake("badpage");
+        let error = fetch_models(
+            &fake,
+            "badpage",
+            &fake.with_extension("badpage-env"),
+            &fake.with_extension("badpage-methods"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProcessError::InvalidPayload(_)),
+            "badpage: {error}"
+        );
+        assert!(
+            !format!("{error}").contains("fixture-x"),
+            "payload leaked into error: {error}"
         );
     }
 }
