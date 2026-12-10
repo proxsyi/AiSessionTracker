@@ -636,6 +636,87 @@ mod tests {
     }
 
     #[test]
+    fn explicit_pin_is_never_displaced_by_a_cheaper_auto_candidate() {
+        // Least-allowance Auto would pick the verified cheap model,
+        // but an explicit pin resolves exactly and is not touched.
+        let catalog = vec![
+            model(
+                "verified-cheap",
+                known(&["low"]),
+                UsageEvidence::VerifiedWeight(0.1),
+            ),
+            model(
+                "pinned-heavy",
+                known(&["low", "high"]),
+                UsageEvidence::VerifiedWeight(9.0),
+            ),
+        ];
+        assert_eq!(
+            resolve(&catalog, ROUTE, Some(&pin("pinned-heavy", Some("high")))),
+            Resolution::Pinned {
+                slug: "pinned-heavy".to_string(),
+                effort: Some("high".to_string())
+            }
+        );
+        // Sanity: without the pin, Auto does pick the cheap model.
+        assert_eq!(
+            resolve(&catalog, ROUTE, None),
+            Resolution::Auto {
+                slug: "verified-cheap".to_string(),
+                effort: Some("low".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn equal_verified_weights_break_ties_deterministically_without_name_order() {
+        // Equal comparable weights: non-reasoning wins regardless of
+        // catalog position or slug naming.
+        let mut reasoning_first = model(
+            "aaa-reasoning",
+            known(&["low"]),
+            UsageEvidence::VerifiedWeight(1.0),
+        );
+        reasoning_first.uses_reasoning = true;
+        let plain = model(
+            "zzz-plain",
+            known(&["low"]),
+            UsageEvidence::VerifiedWeight(1.0),
+        );
+        for catalog in [
+            vec![reasoning_first.clone(), plain.clone()],
+            vec![plain.clone(), reasoning_first.clone()],
+        ] {
+            assert_eq!(
+                resolve(&catalog, ROUTE, None),
+                Resolution::Auto {
+                    slug: "zzz-plain".to_string(),
+                    effort: Some("low".to_string())
+                }
+            );
+        }
+        // Fully equal on weight and reasoning: catalog order is the
+        // documented final tie-break (first wins), never name rank.
+        let first = model(
+            "zzz-first",
+            known(&["low"]),
+            UsageEvidence::VerifiedWeight(1.0),
+        );
+        let second = model(
+            "aaa-second",
+            known(&["low"]),
+            UsageEvidence::VerifiedWeight(1.0),
+        );
+        assert_eq!(
+            resolve(&[first, second], ROUTE, None),
+            Resolution::Auto {
+                slug: "zzz-first".to_string(),
+                effort: Some("low".to_string())
+            }
+        );
+    }
+
+    #[test]
     fn picker_options_show_all_discovered_models_labeled() {
         let mut paid = model(
             "b-model",
