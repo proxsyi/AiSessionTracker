@@ -280,7 +280,7 @@ struct SettingsView: View {
             }.labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).tint(ClaudeTheme.accent)
                 .help("Tries your selected model first, then falls back if Claude rejects it.")
             HStack {
-                Button("Use lowest usage") { model = modelOptions.first(where: { $0.contains("haiku") }) ?? model }.claudeGhostButton()
+                Button("Use lowest usage") { model = ClaudeModelPickerCandidates.lowestUsagePick(selected: model, availableModels: appState.availableModels, fallbackModels: UsageChecker.fallbackModels, observedSlugs: appState.observedModels.map(\.slug)) ?? model }.claudeGhostButton()
                 Button("Refresh models") { Task { await appState.refreshUsage() } }.claudeGhostButton().disabled(appState.isRefreshingUsage)
             }
         } effort: {
@@ -294,20 +294,12 @@ struct SettingsView: View {
     }
 
     private var modelOptions: [String] {
-        let selected = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        var options = selected.isEmpty ? [] : [selected]
-        let pool = appState.availableModels + UsageChecker.fallbackModels
-        for slug in pool.sorted(by: { modelRank($0) < modelRank($1) }) where !options.contains(slug) {
-            options.append(slug)
-        }
-        return options
-    }
-
-    private func modelRank(_ slug: String) -> Int {
-        if slug.contains("haiku") { return 0 }
-        if slug.contains("sonnet") { return 1 }
-        if slug.contains("opus") { return 2 }
-        return 3
+        ClaudeModelPickerCandidates.displayOptions(
+            selected: model,
+            availableModels: appState.availableModels,
+            observedSlugs: appState.observedModels.map(\.slug),
+            fallbackModels: UsageChecker.fallbackModels
+        )
     }
 
     private func modelLabel(_ slug: String) -> String {
