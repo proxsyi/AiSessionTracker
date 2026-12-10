@@ -25,7 +25,8 @@ and parity are proven.
 ## Feature parity before dropping standalone maintenance
 
 - Keep each provider's sign-in, counters, history, threshold alerts and
-  independent settings. Inventory the Claude-only Fable window and retain
+  independent settings. Do not carry over the legacy standalone Fable-only
+  quota display. Keep Claude's normal session and weekly counters. Retain
   the GPT-only usage mode without pings, wake scheduling, or admin prompts.
 - Verify dedicated Claude/Codex/ChatGPT chat choices, provider-specific
   schedules, shared helper isolation, closed-lid wake and return-to-sleep,
