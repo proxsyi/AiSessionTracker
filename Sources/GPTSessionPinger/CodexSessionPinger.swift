@@ -103,6 +103,31 @@ final class CodexSessionPinger: ObservableObject {
         let conversationID: String?
     }
 
+    /// Pre-send decision for one scheduled attempt, supplied by the
+    /// injected planner (production: nil provider = existing gates).
+    enum ScheduledDecision: Equatable {
+        /// Send exactly this model/effort (effort nil = no-knob model).
+        case send(model: String, effort: String?)
+        /// Fresh quota exhausted: quiet skip, no failure alert.
+        case skipQuotaExhausted
+        /// No safe target: flows through the existing failure record
+        /// and alert preference, never a silent substitution.
+        case cannotSend(String)
+    }
+
+    /// Result of one (fixture) ping delivery, mirroring the fields
+    /// the production send path consumes from `ChatGPTClient`.
+    struct FixtureSendOutcome {
+        var confirmedModel: String?
+        var confirmedEffort: String?
+        var conversationID: String
+        var parentMessageID: String
+    }
+
+    typealias ScheduledDecisionProvider = (_ usage: GPTUsage?, _ preferences: Preferences) async -> ScheduledDecision
+    typealias FixturePingSender = (_ model: String, _ effort: String, _ message: String, _ conversationID: String, _ parentMessageID: String) async throws -> FixtureSendOutcome
+    typealias PingNotificationHandler = (_ identifier: String, _ title: String, _ body: String) -> Void
+
     private enum Keys {
         static let enabled = "codexSessionPingerEnabled"
         static let model = "codexSessionPingerModel"
@@ -169,6 +194,13 @@ final class CodexSessionPinger: ObservableObject {
     private let settings: SettingsStore
     private let hostAllowsPinging: Bool
     private let refreshUsage: (() async -> GPTUsage?)?
+    /// Offline fixture seams (nil in production — route stays off):
+    /// planner decision for scheduled attempts, fixture sender, and
+    /// notification sink. The dedicated chat identity, schedule,
+    /// records, and alert preferences are shared with production.
+    private let scheduledDecisionProvider: ScheduledDecisionProvider?
+    private let fixturePingSender: FixturePingSender?
+    private let notificationHandler: PingNotificationHandler?
     private let scheduler = TrackerDailyScheduler()
     private var rollingFiveHourPercent: Int?
     private var rollingFiveHourReset: Date?
@@ -185,11 +217,17 @@ final class CodexSessionPinger: ObservableObject {
     private let defaults: UserDefaults
 
     init(settings: SettingsStore, hostAllowsPinging: Bool = false, defaultsOverride: UserDefaults? = nil,
-         refreshUsage: (() async -> GPTUsage?)? = nil) {
+         refreshUsage: (() async -> GPTUsage?)? = nil,
+         scheduledDecisionProvider: ScheduledDecisionProvider? = nil,
+         fixturePingSender: FixturePingSender? = nil,
+         notificationHandler: PingNotificationHandler? = nil) {
         self.defaults = defaultsOverride ?? Self.defaultDefaults
         self.settings = settings
         self.hostAllowsPinging = hostAllowsPinging
         self.refreshUsage = refreshUsage
+        self.scheduledDecisionProvider = scheduledDecisionProvider
+        self.fixturePingSender = fixturePingSender
+        self.notificationHandler = notificationHandler
         let defaults = self.defaults
         let workComposerMigrationVersion = defaults.integer(forKey: Keys.workComposerMigrationVersion)
         let requiresWorkComposerMigration = workComposerMigrationVersion < 1
@@ -294,6 +332,13 @@ final class CodexSessionPinger: ObservableObject {
         Task { _ = await sendPing(manual: true) }
     }
 
+    /// Test seam: drive one scheduled attempt through the same
+    /// `sendPing(manual: false)` the scheduler fires. Production
+    /// scheduling (`runScheduledPing`) is unchanged.
+    func sendScheduledPingForTesting() async -> Bool {
+        await sendPing(manual: false)
+    }
+
     func testConnection(preferences: Preferences? = nil) async -> String {
         guard hostAllowsPinging else { return "Codex session pinging is available only in Session Tracker." }
         guard !isPinging else { return "A Codex ping is already running." }
@@ -389,26 +434,55 @@ final class CodexSessionPinger: ObservableObject {
         guard manual || TrackerSessionTiming.allowsAutomaticPing(now: Date(), lastSuccess: lastSuccess) else { return false }
         isPinging = true
         defer { isPinging = false }
+        var latestUsage: GPTUsage?
         if let refreshUsage {
             guard let usage = await refreshUsage(), Date().timeIntervalSince(usage.fetchedAt) < 60 else {
                 status = "Codex usage limits could not be refreshed. Ping skipped to avoid sending while a limit may be exhausted."
                 reschedule()
                 return false
             }
+            latestUsage = usage
             updateUsage(usage)
         }
-        if usageLimitReached {
+        let requested = preferences ?? self.preferences
+        if usageLimitReached && (manual || scheduledDecisionProvider == nil) {
             status = "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
             reschedule()
             return false
         }
-        let requested = preferences ?? self.preferences
+        var effectiveModel = requested.model
+        var effectiveEffort = requested.reasoningEffort
+        // Partial fixture wiring must never fall through to a live send.
+        if (scheduledDecisionProvider != nil || fixturePingSender != nil) &&
+            (manual || scheduledDecisionProvider == nil || fixturePingSender == nil) {
+            recordFailure("Codex scheduled ping fixture is not configured for this attempt.", manual: manual)
+            reschedule()
+            return false
+        }
+        if !manual, let scheduledDecisionProvider {
+            // Scheduled attempts only; manual pings keep the existing
+            // production path. Quiet skip records nothing and alerts
+            // nobody; cannot-send flows through recordFailure below.
+            switch await scheduledDecisionProvider(latestUsage, requested) {
+            case .skipQuotaExhausted:
+                status = "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
+                reschedule()
+                return false
+            case .cannotSend(let reason):
+                recordFailure(reason, manual: manual)
+                reschedule()
+                return false
+            case .send(let model, let effort):
+                effectiveModel = model
+                effectiveEffort = effort ?? "none"
+            }
+        }
         guard !needsChatRecovery else {
             recordFailure("The first ping's chat was not confirmed. Automatic creation is paused to avoid a duplicate. Check Work before choosing Start fresh chat.", manual: manual)
             reschedule()
             return false
         }
-        guard settings.isConfigured else {
+        guard settings.isConfigured || fixturePingSender != nil else {
             recordFailure("Sign in to ChatGPT before sending a Codex ping.", manual: manual)
             reschedule()
             return false
@@ -420,46 +494,67 @@ final class CodexSessionPinger: ObservableObject {
         var finalError: Error?
         for attempt in 1...maxAttempts {
             do {
-                let auth = try await ChatGPTWebSession.resolve(
-                    savedCredential: settings.sessionKey,
-                    accountID: settings.organizationID,
-                    cookieHeader: settings.effectiveCookieHeader
-                )
-                if conversationID.isEmpty {
-                    // Persist before sending: a crash or uncertain first delivery
-                    // must not silently create another chat on the next launch.
-                    defaults.set(true, forKey: Keys.firstPingPending)
-                }
-                let outcome = try await ChatGPTClient.sendPing(
-                    auth: auth,
-                    cookieHeader: settings.effectiveCookieHeader,
-                    model: requested.model,
-                    modelTitle: settings.pingModelTitle(for: requested.model),
-                    mode: .work,
-                    reasoningEffort: requested.reasoningEffort,
-                    message: requested.message,
-                    conversationID: conversationID,
-                    parentMessageID: parentMessageID,
-                    onConversationIdentified: { [weak self] id in
-                        guard let self else { return }
-                        self.conversationID = id
-                        self.defaults.removeObject(forKey: Keys.firstPingPending)
+                let confirmedModel: String?
+                let confirmedReasoningEffort: String?
+                let confirmedConversationID: String
+                let confirmedParentMessageID: String
+                if let fixturePingSender {
+                    // Offline fixture delivery: exactly one attempt
+                    // (retry loop bypassed below), same dedicated
+                    // chat identity, no web session, no provider call.
+                    let outcome = try await fixturePingSender(
+                        effectiveModel, effectiveEffort, requested.message, conversationID, parentMessageID)
+                    confirmedModel = outcome.confirmedModel
+                    confirmedReasoningEffort = outcome.confirmedEffort
+                    confirmedConversationID = outcome.conversationID
+                    confirmedParentMessageID = outcome.parentMessageID
+                    defaults.removeObject(forKey: Keys.firstPingPending)
+                } else {
+                    let auth = try await ChatGPTWebSession.resolve(
+                        savedCredential: settings.sessionKey,
+                        accountID: settings.organizationID,
+                        cookieHeader: settings.effectiveCookieHeader
+                    )
+                    if conversationID.isEmpty {
+                        // Persist before sending: a crash or uncertain first delivery
+                        // must not silently create another chat on the next launch.
+                        defaults.set(true, forKey: Keys.firstPingPending)
                     }
-                )
-                conversationID = try ChatGPTConversationIdentity.validate(expected: conversationID, observed: outcome.conversationID)
-                parentMessageID = outcome.parentMessageID
+                    let outcome = try await ChatGPTClient.sendPing(
+                        auth: auth,
+                        cookieHeader: settings.effectiveCookieHeader,
+                        model: effectiveModel,
+                        modelTitle: settings.pingModelTitle(for: effectiveModel),
+                        mode: .work,
+                        reasoningEffort: effectiveEffort,
+                        message: requested.message,
+                        conversationID: conversationID,
+                        parentMessageID: parentMessageID,
+                        onConversationIdentified: { [weak self] id in
+                            guard let self else { return }
+                            self.conversationID = id
+                            self.defaults.removeObject(forKey: Keys.firstPingPending)
+                        }
+                    )
+                    confirmedModel = outcome.confirmedModel
+                    confirmedReasoningEffort = outcome.confirmedReasoningEffort
+                    confirmedConversationID = outcome.conversationID
+                    confirmedParentMessageID = outcome.parentMessageID
+                }
+                conversationID = try ChatGPTConversationIdentity.validate(expected: conversationID, observed: confirmedConversationID)
+                parentMessageID = confirmedParentMessageID
                 lastSuccess = Date()
                 defaults.removeObject(forKey: Keys.autoStartRetryAfter)
-                activeModel = outcome.confirmedModel
-                confirmedEffort = outcome.confirmedReasoningEffort
+                activeModel = confirmedModel
+                confirmedEffort = confirmedReasoningEffort
                 let confirmation = Self.modelConfirmationText(
-                    requestedModel: requested.model,
-                    requestedEffort: requested.reasoningEffort,
-                    confirmedModel: outcome.confirmedModel,
-                    confirmedEffort: outcome.confirmedReasoningEffort
+                    requestedModel: effectiveModel,
+                    requestedEffort: effectiveEffort,
+                    confirmedModel: confirmedModel,
+                    confirmedEffort: confirmedReasoningEffort
                 )
                 status = (manual ? "Codex ping sent in its dedicated chat. " : "Scheduled Codex ping sent in its dedicated chat. ") + confirmation
-                addRecord(success: true, summary: "Got reply", model: outcome.confirmedModel)
+                addRecord(success: true, summary: "Got reply", model: confirmedModel)
                 defaults.set(lastSuccess, forKey: Keys.lastSuccess)
                 save()
                 if let alert = TrackerPingAlertPolicy.success(manual: manual, pingSent: notifySessionStarted, scheduledPingSent: notifyOnSuccess) {
@@ -474,7 +569,8 @@ final class CodexSessionPinger: ObservableObject {
             } catch {
                 finalError = error
                 guard !needsChatRecovery else { break }
-                guard attempt < maxAttempts, isRetryable(error) else { break }
+                // Fixture delivery is exactly one attempt, never retried.
+                guard fixturePingSender == nil, attempt < maxAttempts, isRetryable(error) else { break }
                 try? await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 1_000_000_000))
             }
         }
@@ -748,6 +844,10 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     private func notify(identifier: String, title: String, body: String) {
+        if let notificationHandler {
+            notificationHandler(identifier, title, body)
+            return
+        }
         TrackerNotifications.shared.send(provider: .codex, event: identifier, title: title, body: body)
     }
 
