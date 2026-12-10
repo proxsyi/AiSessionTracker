@@ -37,14 +37,28 @@ final class AppState: ObservableObject {
     private var lastModelCatalogRefreshAt: Date?
     private static let modelCatalogRefreshInterval: TimeInterval = 60 * 60
     private let updatesEnabled: Bool
+    /// Internal Codex catalog route (Rust `--models` bridge).
+    /// Nil in production: the web catalog path below is unchanged.
+    /// When injected, a successful non-empty result replaces only
+    /// work-mode rows; nil/empty keeps the existing list untouched.
+    private let codexCatalogProvider: (() async -> [ChatGPTModelOption]?)?
 
-    init(settings: SettingsStore, history: UsageHistoryStore, updatesEnabled: Bool = true) {
+    init(
+        settings: SettingsStore,
+        history: UsageHistoryStore,
+        updatesEnabled: Bool = true,
+        codexCatalogProvider: (() async -> [ChatGPTModelOption]?)? = nil,
+        scheduleRefreshes: Bool = true
+    ) {
         self.settings = settings
         self.history = history
         self.updatesEnabled = updatesEnabled
+        self.codexCatalogProvider = codexCatalogProvider
         if updatesEnabled { scheduleUpdateChecks() }
-        scheduleUsageRefreshes()
-        requestNotificationPermission()
+        if scheduleRefreshes { scheduleUsageRefreshes() }
+        // Fixture-injected instances stay fully offline: no timers,
+        // no permission prompt, no provider traffic from init.
+        if codexCatalogProvider == nil { requestNotificationPermission() }
     }
 
     private func scheduleUsageRefreshes() {
@@ -100,8 +114,17 @@ final class AppState: ObservableObject {
 
     private func refreshModelCatalog() async {
         let now = Date()
+        guard lastModelCatalogRefreshAt.map({ now.timeIntervalSince($0) >= Self.modelCatalogRefreshInterval }) ?? true else { return }
+        if let codexCatalogProvider {
+            // Internal Rust route: no web credentials, no configured
+            // check. Failure/stale/empty keeps the existing list and
+            // every stored pin exactly as-is.
+            guard let models = await codexCatalogProvider(), !models.isEmpty else { return }
+            settings.registerCodexCatalogModels(models)
+            lastModelCatalogRefreshAt = now
+            return
+        }
         guard settings.isConfigured,
-              lastModelCatalogRefreshAt.map({ now.timeIntervalSince($0) >= Self.modelCatalogRefreshInterval }) ?? true,
               let auth = try? await ChatGPTWebSession.resolve(
                 savedCredential: settings.sessionKey,
                 accountID: settings.organizationID,
@@ -114,6 +137,14 @@ final class AppState: ObservableObject {
               !models.isEmpty else { return }
         settings.registerAvailablePingModels(models)
         lastModelCatalogRefreshAt = now
+    }
+
+    /// Test entry point for the internal Codex catalog route.
+    /// `force` bypasses the hourly interval only; all fail-closed
+    /// behavior (keep existing list/pins on nil) is preserved.
+    func refreshCodexModelCatalogForTesting(force: Bool = false) async {
+        if force { lastModelCatalogRefreshAt = nil }
+        await refreshModelCatalog()
     }
 
     func clearAccountData() {

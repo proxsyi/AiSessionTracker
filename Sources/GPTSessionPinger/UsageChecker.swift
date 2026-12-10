@@ -279,6 +279,29 @@ enum UsageChecker {
         }
     }
 
+    /// Injectable Codex catalog refresh backed by the Rust bridge
+    /// `--models` mode. Returns selectable options (provider-hidden
+    /// excluded, billing `.unknown` for every row) or nil when the
+    /// helper fails, the subscription proof is absent/wrong, billing
+    /// is usage-based, or pagination is malformed/truncated/cyclic
+    /// — callers keep their existing list in every nil case.
+    static func refreshCodexCatalogFromRustBridge(
+        bridge: CodexRustBridge,
+        executable: String,
+        arguments: [String] = []
+    ) async -> [ChatGPTModelOption]? {
+        do {
+            let object = try await bridge.fetchModelCatalogJSON(executable: executable, arguments: arguments)
+            guard let proof = verifiedAccountProof(in: object), !proof.usageBasedBilling else {
+                return nil
+            }
+            guard let pages = object["pages"] as? [[String: Any]] else { return nil }
+            return ChatGPTModelCatalog.parseCodexCatalog(pages: pages)
+        } catch {
+            return nil
+        }
+    }
+
     /// Validate the helper's `verifiedAccount` sibling proof summary
     /// (plan type + usage-based flag only; never email/account PII).
     /// Fail closed on absent, mistyped, blank, or `unknown` plan.

@@ -6,12 +6,49 @@ struct ChatGPTThinkingEffort: Equatable, Identifiable, Sendable {
     let title: String
 }
 
+/// Billing/eligibility knowledge for one catalog row. Discovery
+/// (`model/list`) carries no billing data, so Rust-discovered rows
+/// are `.unknown` — preserved for display, never selectable proof
+/// for Auto. Only a per-model caller-verified included set for the
+/// exact route may ever produce `.verifiedIncluded`.
+enum CatalogBillingState: String, Equatable, Sendable {
+    case unknown
+    case verifiedIncluded
+}
+
 struct ChatGPTModelOption: Equatable, Identifiable, Sendable {
     let slug: String
     let title: String
     let reasoningType: String
     let thinkingEfforts: [ChatGPTThinkingEffort]
     let isWorkMode: Bool
+    let catalogBilling: CatalogBillingState
+    /// True only for rows discovered via the Rust `model/list`
+    /// route. Such rows are display/selectable-by-explicit-pin
+    /// only: the legacy name-ranked "lowest usage" helper must
+    /// never pick one (naming is not usage evidence).
+    let discoveredViaRust: Bool
+
+    // Explicit initializer: synthesized memberwise init omits
+    // properties with defaults, which would hide the two fields
+    // above. Defaults preserve every existing call site.
+    init(
+        slug: String,
+        title: String,
+        reasoningType: String,
+        thinkingEfforts: [ChatGPTThinkingEffort],
+        isWorkMode: Bool,
+        catalogBilling: CatalogBillingState = .unknown,
+        discoveredViaRust: Bool = false
+    ) {
+        self.slug = slug
+        self.title = title
+        self.reasoningType = reasoningType
+        self.thinkingEfforts = thinkingEfforts
+        self.isWorkMode = isWorkMode
+        self.catalogBilling = catalogBilling
+        self.discoveredViaRust = discoveredViaRust
+    }
 
     var id: String { slug }
     var usesReasoning: Bool { reasoningType != "none" }
@@ -101,6 +138,107 @@ enum ChatGPTModelCatalog {
         }
     }
 
+    /// Parse Rust `--models` helper pages (`model/list` results)
+    /// into selectable Codex options. Returns nil (unavailable —
+    /// caller keeps its existing list) on any malformed, truncated,
+    /// or cyclic pagination. Rules, mirroring the Rust discovery
+    /// adapter:
+    /// - Pagination must be complete: non-empty pages, distinct
+    ///   non-empty cursors, final page cursor absent/null.
+    /// - Only provider-`hidden` rows are excluded from selectable
+    ///   display; every visible slug/title/effort is preserved
+    ///   exactly (trimmed). Rows without a provable genuine-boolean
+    ///   `hidden` flag, or without the required effort list, are
+    ///   dropped fail-closed.
+    /// - Identical duplicate slugs dedupe; conflicting duplicates
+    ///   (title/hidden/efforts) are excluded entirely.
+    /// - `isDefault`, naming, and order are never consulted: no
+    ///   billing, allowance, or relative-use inference. Every row
+    ///   is `.unknown` billing.
+    static func parseCodexCatalog(pages: [[String: Any]]) -> [ChatGPTModelOption]? {
+        guard !pages.isEmpty else { return nil }
+        var seenCursors = Set<String>()
+        for (index, page) in pages.enumerated() {
+            guard page["data"] is [[String: Any]] else { return nil }
+            let rawCursor = page["nextCursor"]
+            let cursor: String?
+            if rawCursor == nil || rawCursor is NSNull {
+                cursor = nil
+            } else if let text = rawCursor as? String,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cursor = text
+            } else {
+                return nil
+            }
+            if index == pages.count - 1 {
+                guard cursor == nil else { return nil }
+            } else {
+                guard let cursor, seenCursors.insert(cursor).inserted else { return nil }
+            }
+        }
+
+        struct Row {
+            var title: String
+            var hidden: Bool
+            var effortIDs: [String]
+        }
+        var order: [String] = []
+        var rows: [String: Row] = [:]
+        var conflicted = Set<String>()
+        for page in pages {
+            for model in (page["data"] as? [[String: Any]]) ?? [] {
+                guard let rawSlug = model["model"] as? String else { continue }
+                let slug = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !slug.isEmpty else { continue }
+                guard let hiddenNumber = model["hidden"] as? NSNumber,
+                      CFGetTypeID(hiddenNumber) == CFBooleanGetTypeID(),
+                      let effortOptions = model["supportedReasoningEfforts"] as? [[String: Any]] else {
+                    // Unprovable visibility/effort support: fail
+                    // closed for this slug, never guess.
+                    if rows[slug] == nil, !order.contains(slug) { order.append(slug) }
+                    conflicted.insert(slug)
+                    continue
+                }
+                let titleText = ((model["displayName"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                var effortIDs: [String] = []
+                for effort in effortOptions {
+                    guard let rawID = effort["reasoningEffort"] as? String else { continue }
+                    let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !id.isEmpty, !effortIDs.contains(id) else { continue }
+                    effortIDs.append(id)
+                }
+                let row = Row(
+                    title: titleText.isEmpty ? slug : titleText,
+                    hidden: hiddenNumber.boolValue,
+                    effortIDs: effortIDs
+                )
+                if let existing = rows[slug] {
+                    if existing.title != row.title || existing.hidden != row.hidden || existing.effortIDs != row.effortIDs {
+                        conflicted.insert(slug)
+                    }
+                } else {
+                    rows[slug] = row
+                    order.append(slug)
+                }
+            }
+        }
+        var selectable: [ChatGPTModelOption] = []
+        for slug in order {
+            guard !conflicted.contains(slug), let row = rows[slug], !row.hidden else { continue }
+            selectable.append(ChatGPTModelOption(
+                slug: slug,
+                title: row.title,
+                reasoningType: row.effortIDs.isEmpty ? "none" : "reasoning",
+                thinkingEfforts: row.effortIDs.map { ChatGPTThinkingEffort(id: $0, title: $0.capitalized) },
+                isWorkMode: true,
+                catalogBilling: .unknown,
+                discoveredViaRust: true
+            ))
+        }
+        return selectable
+    }
+
     static func fallbackTitle(for slug: String) -> String {
         if slug == lowestUsageModelSlug { return lowestUsageModelTitle }
         if slug == lowestUsageWorkModelSlug { return lowestUsageWorkModelTitle }
@@ -108,7 +246,10 @@ enum ChatGPTModelCatalog {
     }
 
     static func lowestUsageOption(in models: [ChatGPTModelOption], workMode: Bool) -> ChatGPTModelOption? {
-        models.filter { $0.isWorkMode == workMode }.min {
+        // Legacy name-rank helper for web rows only. Rust-discovered
+        // rows carry no usage evidence, so naming/order must never
+        // let this helper select one (explicit pinning still can).
+        models.filter { $0.isWorkMode == workMode && !$0.discoveredViaRust }.min {
             if usageRank($0) != usageRank($1) { return usageRank($0) < usageRank($1) }
             return !$0.usesReasoning && $1.usesReasoning
         }
