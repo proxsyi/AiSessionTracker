@@ -71,6 +71,23 @@ pub struct TokenActivity {
     pub cached_input: Option<u64>,
 }
 
+/// A confirmed quota block is an expected skip, not a failed delivery.
+/// Classify based on the provider's limits or a specific exhaustion response,
+/// not a bare 429, which may be a different retryable throttling condition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PingOutcome {
+    Confirmed,
+    SkippedQuotaExhausted,
+    Failed,
+}
+
+impl PingOutcome {
+    /// The caller still applies the user's existing failure-alert preference.
+    pub fn eligible_for_failure_notification(self) -> bool {
+        matches!(self, Self::Failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +107,13 @@ mod tests {
     fn zero_is_reported_exhaustion_not_missing_data() {
         assert_eq!(quota(Some(0.0)).remaining_at(105, 60), Reading::Known(0.0));
         assert_eq!(quota(None).remaining_at(105, 60), Reading::Unknown);
+    }
+
+    #[test]
+    fn exhausted_quota_does_not_alert_as_a_failure() {
+        assert!(!PingOutcome::SkippedQuotaExhausted.eligible_for_failure_notification());
+        assert!(!PingOutcome::Confirmed.eligible_for_failure_notification());
+        assert!(PingOutcome::Failed.eligible_for_failure_notification());
     }
 
     #[test]

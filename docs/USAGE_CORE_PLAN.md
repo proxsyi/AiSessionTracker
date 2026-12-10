@@ -67,3 +67,23 @@ Never send test pings to rank models or silently substitute a higher-use
 model for a pinned choice. Use a short request with a short reply and no
 tools in the dedicated ping context. Leave regular ChatGPT manual unless
 its own scheduling and quota semantics are separately verified.
+
+## Same appearance and behavior
+
+Keep the current Swift/AppKit presentation unchanged: menu-bar icon and
+rings, tab layouts, styling, labels, controls, keyboard shortcuts, and
+popover behavior. Keep the current combined bundle identity, saved settings,
+logins and histories. Wind down standalone maintenance without removing
+features from the combined experience, except the explicitly dropped separate
+Fable quota. The rewrite changes the usage and ping logic under those screens.
+Before replacing any shipping code, compare the existing and rebuilt menus,
+settings and states side by side, run feature-parity tests and verify a migrated
+profile against a local backup. Don't publish if any unapproved UI or behavior
+diff is found.
+
+If confirmed five-hour or weekly quota exhaustion prevents a scheduled ping,
+record **Skipped — limit reached** in the existing Activity view and send no
+failure notification. Keep separately configured usage-threshold alerts and
+availability alerts intact. Actual delivery or authentication errors continue
+to honor the existing failure-alert preference. An ambiguous throttle is not
+proof of exhaustion. No live notification setting is changed by this prototype.
