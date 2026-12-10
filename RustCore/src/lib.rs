@@ -1,5 +1,6 @@
 //! Provider-neutral usage data. No API calls and no dependency on app credentials.
 
+pub mod claude;
 pub mod codex;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
