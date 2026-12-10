@@ -38,3 +38,32 @@ and parity are proven.
   before hooking up Rust. Verify authentication and wake behavior on the Mac
   before changing distribution; later retire only after a deliberate
   migration plan, not by removing old downloads or replacing running apps.
+
+## Scheduled pings and model selection
+
+Scheduled pings deliberately consume included allowance when enabled: their
+job is to start the provider's next five-hour window at the user's chosen
+times, not to refresh the usage display. Keep the schedule, wake helper,
+and separate provider conversations. Fetch fresh session and weekly limits
+before sending. If the previous window still runs past the slot, wait for
+the reported reset within a bounded grace period or skip and explain. Never
+fabricate a reset from the time a ping was sent. After a confirmed response,
+re-read the limits and record whether the provider actually rolled the
+window. No duplicate send on uncertain delivery or automatic paid fallback.
+
+Discover models and supported efforts per account and per selected ping
+transport, not from the union of catalogs. Codex CLI can use
+[`model/list`](https://learn.chatgpt.com/docs/app-server); the existing
+Codex Work web route has a separate catalog. Use the live Claude account
+catalog where available and don't present an unverified fallback as eligible.
+Show each eligible option with name, minimum effort and ranking evidence.
+
+Default to **Auto (lowest estimated usage)** and re-evaluate on catalog
+refresh and each release. A manually selected model stays pinned. Prefer
+explicit provider quota weights; otherwise use current published model
+rates or tier evidence and the lowest supported effort, clearly labeled
+as estimates. API dollar prices are not a direct measure of plan allowance.
+Never send test pings to rank models or silently substitute a higher-use
+model for a pinned choice. Use a short request with a short reply and no
+tools in the dedicated ping context. Leave regular ChatGPT manual unless
+its own scheduling and quota semantics are separately verified.
