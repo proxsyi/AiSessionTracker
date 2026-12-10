@@ -86,6 +86,14 @@ pub fn initialized_notification() -> String {
         .expect("serializing a constructed Value cannot fail")
 }
 
+/// `account/read` request. `params` omitted (schema-valid:
+/// `GetAccountParams` has only the optional `refreshToken`, which
+/// this route never requests — no token refresh side effects).
+pub fn account_read_request(id: i64) -> String {
+    serde_json::to_string(&json!({"id": id, "method": "account/read"}))
+        .expect("serializing a constructed Value cannot fail")
+}
+
 /// `account/rateLimits/read` request. `params` omitted (schema-valid:
 /// the method requires only `id` and `method`).
 pub fn rate_limits_request(id: i64) -> String {
@@ -530,6 +538,12 @@ impl<T: LineTransport> Session<T> {
         Ok(())
     }
 
+    /// `account/read`; returns the `result` payload as JSON for
+    /// `codex::GetAccountResponse` subscription-auth verification.
+    pub fn account_json(&mut self) -> Result<String, SessionError> {
+        Ok(self.call(account_read_request)?.to_string())
+    }
+
     /// `account/rateLimits/read`; returns the `result` payload as JSON
     /// for `codex::GetAccountRateLimitsResponse::from_json`.
     pub fn rate_limits_json(&mut self) -> Result<String, SessionError> {
@@ -594,6 +608,14 @@ mod tests {
     #[test]
     fn initialized_notification_shape() {
         assert_eq!(initialized_notification(), "{\"method\":\"initialized\"}");
+    }
+
+    #[test]
+    fn account_read_request_omits_optional_params() {
+        assert_eq!(
+            account_read_request(5),
+            "{\"id\":5,\"method\":\"account/read\"}"
+        );
     }
 
     #[test]

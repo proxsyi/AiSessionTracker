@@ -33,7 +33,30 @@ fn main() {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),
     ) {
-        Ok(json) => println!("{json}"),
+        Ok(fetched) => {
+            // Emit the rate-limits result plus a sibling proof summary
+            // (plan + usage-based flag only — never email or other
+            // account PII). Swift fails closed if the proof summary
+            // is absent or marks usage-based billing.
+            match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+                &fetched.rate_limits_json,
+            ) {
+                Ok(mut fields) => {
+                    fields.insert(
+                        "verifiedAccount".to_owned(),
+                        serde_json::json!({
+                            "planType": fetched.account.plan_type,
+                            "usageBasedBilling": fetched.account.usage_based_billing,
+                        }),
+                    );
+                    println!("{}", serde_json::Value::Object(fields));
+                }
+                Err(_) => {
+                    eprintln!("internal: unreadable rate-limits payload");
+                    std::process::exit(1);
+                }
+            }
+        }
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);

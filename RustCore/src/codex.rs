@@ -131,6 +131,233 @@ fn window_quota(window: RateLimitWindow, observed_at_unix: i64) -> Option<Quota>
     })
 }
 
+// ---------------------------------------------------------------------------
+// Subscription-auth proof: `account/read` (`GetAccountResponse`)
+// ---------------------------------------------------------------------------
+//
+// Schema evidence (local `generate-json-schema`, codex-cli 0.166.0,
+// `v2/GetAccountResponse.json`): the response requires
+// `requiresOpenaiAuth` (bool) and carries nullable `account`, a
+// `oneOf` of `apiKey` | `chatgpt` {|email, planType, type|} |
+// `amazonBedrock` | `gcp`. `GetAccountParams` has only an optional
+// `refreshToken`, so the request needs no params. Usage/models from
+// the app-server route are treated as verified ONLY when this proof
+// yields a real ChatGPT subscription account; API-key, other-provider,
+// null, unknown-plan, and contradictory responses are rejected
+// before any rate-limit result is read.
+
+/// Schema-shaped mirror of `GetAccountResponse`. No derived `Debug`:
+/// the account identity may carry an email, which must never be
+/// printed in logs or error values (see manual `Debug` below).
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAccountResponse {
+    pub account: Option<Account>,
+    pub requires_openai_auth: bool,
+}
+
+impl std::fmt::Debug for GetAccountResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GetAccountResponse")
+            .field("account", &self.account)
+            .field("requires_openai_auth", &self.requires_openai_auth)
+            .finish()
+    }
+}
+
+/// Schema `Account` oneOf, discriminated by `type`.
+/// `rename_all` names the variants; `rename_all_fields` camelCases
+/// variant fields (`planType`, `workspaceName`, …) — serde does not
+/// apply the former to the latter.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Account {
+    ApiKey,
+    Chatgpt {
+        email: Option<String>,
+        plan_type: String,
+        #[serde(default)]
+        workspace_name: Option<String>,
+    },
+    AmazonBedrock {
+        #[serde(default)]
+        uses_codex_managed_credentials: bool,
+    },
+    Gcp,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Email is PII: presence may be noted, content never printed.
+            Self::Chatgpt {
+                email,
+                plan_type,
+                workspace_name,
+            } => f
+                .debug_struct("Chatgpt")
+                .field("email", &email.as_ref().map(|_| "<redacted>"))
+                .field("plan_type", plan_type)
+                .field("workspace_name", workspace_name)
+                .finish(),
+            Self::ApiKey => write!(f, "ApiKey"),
+            Self::AmazonBedrock {
+                uses_codex_managed_credentials,
+            } => f
+                .debug_struct("AmazonBedrock")
+                .field(
+                    "uses_codex_managed_credentials",
+                    uses_codex_managed_credentials,
+                )
+                .finish(),
+            Self::Gcp => write!(f, "Gcp"),
+        }
+    }
+}
+
+/// Plan types the schema enumerates, excluding `unknown`: a verified
+/// subscription must name a real plan.
+const KNOWN_PLAN_TYPES: &[&str] = &[
+    "free",
+    "go",
+    "plus",
+    "pro",
+    "prolite",
+    "promax",
+    "team",
+    "self_serve_business_prolite",
+    "self_serve_business_usage_based",
+    "business",
+    "ent26",
+    "enterprise_cbp_automation",
+    "enterprise_cbp_usage_based",
+    "enterprise",
+    "edu",
+    "edu_plus",
+    "edu_pro",
+    "sci",
+    "sci_plus",
+];
+
+/// Schema-enumerated plan types billed by usage rather than by an
+/// included subscription allowance. Identity is still ChatGPT, but
+/// these are excluded from automatic/ping eligibility at the picker
+/// layer — usage-based billing is never treated as included quota.
+const USAGE_BASED_PLAN_TYPES: &[&str] = &[
+    "self_serve_business_usage_based",
+    "enterprise_cbp_usage_based",
+];
+
+/// A ChatGPT account proven by `account/read`. Account identity,
+/// window inclusion, and per-model billing inclusion are distinct
+/// facts: this type proves ONLY identity (and distinguishes
+/// subscription vs usage-based billing). It carries no email (PII)
+/// and no per-model billing claim.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedChatGptAccount {
+    pub plan_type: String,
+    /// True for usage-based plans: identity verified, but NOT an
+    /// included-allowance subscription.
+    pub usage_based_billing: bool,
+}
+
+impl VerifiedChatGptAccount {
+    /// Included-subscription eligibility basis: only non-usage-based
+    /// plans may ever enter automatic/ping selection (per-model
+    /// billing inclusion is still proven separately in `picker`).
+    pub fn subscription_included(&self) -> bool {
+        !self.usage_based_billing
+    }
+}
+
+/// Why `account/read` did not prove a ChatGPT subscription. Fixed
+/// variants only; nothing here echoes server payload content.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AuthRejection {
+    /// Response did not match the schema shape.
+    Malformed,
+    /// `account` was null (signed out).
+    NotSignedIn,
+    /// API-key authentication — metered billing route, never
+    /// eligible for the subscription usage path.
+    ApiKey,
+    /// `amazonBedrock`/`gcp` account — not a ChatGPT subscription.
+    OtherAccountType(&'static str),
+    /// `chatgpt` type contradicted by `requiresOpenaiAuth: false`.
+    Contradictory,
+    /// `chatgpt` account without a usable email identity.
+    IncompleteIdentity,
+    /// Plan type missing from the schema's known plans (incl. `unknown`).
+    UnknownPlan,
+}
+
+impl std::fmt::Display for AuthRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed => write!(f, "account response did not match the expected schema"),
+            Self::NotSignedIn => write!(f, "no account is signed in"),
+            Self::ApiKey => write!(f, "API-key authentication is not a ChatGPT subscription"),
+            Self::OtherAccountType(kind) => {
+                write!(f, "account type {kind} is not a ChatGPT subscription")
+            }
+            Self::Contradictory => write!(f, "account response is contradictory"),
+            Self::IncompleteIdentity => write!(f, "ChatGPT account lacks a usable identity"),
+            Self::UnknownPlan => write!(f, "ChatGPT account plan is not a known subscription plan"),
+        }
+    }
+}
+
+impl GetAccountResponse {
+    /// Deserialize an `account/read` result payload.
+    pub fn from_json(result_json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(result_json)
+    }
+
+    /// Prove a ChatGPT subscription, fail-closed on every other
+    /// shape (see module section above).
+    pub fn verified_chatgpt_subscription(&self) -> Result<VerifiedChatGptAccount, AuthRejection> {
+        match &self.account {
+            None => Err(AuthRejection::NotSignedIn),
+            Some(Account::ApiKey) => Err(AuthRejection::ApiKey),
+            Some(Account::AmazonBedrock { .. }) => {
+                Err(AuthRejection::OtherAccountType("amazonBedrock"))
+            }
+            Some(Account::Gcp) => Err(AuthRejection::OtherAccountType("gcp")),
+            Some(Account::Chatgpt {
+                email, plan_type, ..
+            }) => {
+                if !self.requires_openai_auth {
+                    return Err(AuthRejection::Contradictory);
+                }
+                match email {
+                    Some(email) if !email.trim().is_empty() => {}
+                    _ => return Err(AuthRejection::IncompleteIdentity),
+                }
+                if !KNOWN_PLAN_TYPES.contains(&plan_type.as_str()) {
+                    return Err(AuthRejection::UnknownPlan);
+                }
+                Ok(VerifiedChatGptAccount {
+                    plan_type: plan_type.clone(),
+                    usage_based_billing: USAGE_BASED_PLAN_TYPES.contains(&plan_type.as_str()),
+                })
+            }
+        }
+    }
+}
+
+/// Deserialize-and-prove in one step for the transport/process layer.
+pub fn verified_chatgpt_subscription(
+    result_json: &str,
+) -> Result<VerifiedChatGptAccount, AuthRejection> {
+    GetAccountResponse::from_json(result_json)
+        .map_err(|_| AuthRejection::Malformed)?
+        .verified_chatgpt_subscription()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +518,136 @@ mod tests {
             "only the single-bucket account view converts"
         );
         assert_eq!(quotas[0].remaining_percent, Some(90.0));
+    }
+
+    fn account_json(account: &str, requires: bool) -> String {
+        format!("{{\"account\":{account},\"requiresOpenaiAuth\":{requires}}}")
+    }
+
+    #[test]
+    fn chatgpt_subscription_account_is_verified() {
+        // Exact shape of the locally generated GetAccountResponse
+        // schema (chatgpt variant: email/planType/type required,
+        // workspaceName optional-nullable).
+        let json = account_json(
+            "{\"type\":\"chatgpt\",\"email\":\"a@b.example\",\"planType\":\"plus\",\"workspaceName\":null}",
+            true,
+        );
+        let verified = verified_chatgpt_subscription(&json).unwrap();
+        assert_eq!(verified.plan_type, "plus");
+        assert!(!verified.usage_based_billing);
+        assert!(verified.subscription_included());
+    }
+
+    #[test]
+    fn usage_based_plan_verifies_identity_but_is_not_included_subscription() {
+        for plan in [
+            "self_serve_business_usage_based",
+            "enterprise_cbp_usage_based",
+        ] {
+            let json = account_json(
+                &format!(
+                    "{{\"type\":\"chatgpt\",\"email\":\"a@b.example\",\"planType\":\"{plan}\"}}"
+                ),
+                true,
+            );
+            let verified = verified_chatgpt_subscription(&json).unwrap();
+            assert_eq!(verified.plan_type, plan);
+            assert!(verified.usage_based_billing, "{plan} is usage-based");
+            assert!(
+                !verified.subscription_included(),
+                "{plan} must be excluded from automatic/ping eligibility"
+            );
+        }
+    }
+
+    #[test]
+    fn account_debug_never_prints_email_pii() {
+        let json = account_json(
+            "{\"type\":\"chatgpt\",\"email\":\"secret-person@example.com\",\"planType\":\"pro\"}",
+            true,
+        );
+        let response = GetAccountResponse::from_json(&json).unwrap();
+        let rendered = format!("{response:?}");
+        assert!(
+            !rendered.contains("secret-person@example.com"),
+            "email leaked: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn api_key_and_other_provider_accounts_are_rejected() {
+        assert_eq!(
+            verified_chatgpt_subscription(&account_json("{\"type\":\"apiKey\"}", true)),
+            Err(AuthRejection::ApiKey)
+        );
+        assert_eq!(
+            verified_chatgpt_subscription(&account_json("{\"type\":\"amazonBedrock\"}", true)),
+            Err(AuthRejection::OtherAccountType("amazonBedrock"))
+        );
+        assert_eq!(
+            verified_chatgpt_subscription(&account_json("{\"type\":\"gcp\"}", true)),
+            Err(AuthRejection::OtherAccountType("gcp"))
+        );
+        assert_eq!(
+            verified_chatgpt_subscription(&account_json("null", true)),
+            Err(AuthRejection::NotSignedIn)
+        );
+    }
+
+    #[test]
+    fn contradictory_or_incomplete_chatgpt_accounts_are_rejected() {
+        // chatgpt type but OpenAI auth not required: contradiction.
+        assert_eq!(
+            verified_chatgpt_subscription(&account_json(
+                "{\"type\":\"chatgpt\",\"email\":\"a@b.example\",\"planType\":\"plus\"}",
+                false,
+            )),
+            Err(AuthRejection::Contradictory)
+        );
+        // Null / blank / absent email identity. (Absent deserializes
+        // as None for Option fields; still incomplete identity.)
+        for account in [
+            "{\"type\":\"chatgpt\",\"email\":null,\"planType\":\"pro\"}",
+            "{\"type\":\"chatgpt\",\"email\":\"\",\"planType\":\"pro\"}",
+            "{\"type\":\"chatgpt\",\"planType\":\"pro\"}",
+        ] {
+            let json = account_json(account, true);
+            assert_eq!(
+                verified_chatgpt_subscription(&json),
+                Err(AuthRejection::IncompleteIdentity),
+                "account {account} must not verify"
+            );
+        }
+        // Schema `unknown` plan and unlisted plans never verify.
+        for plan in ["unknown", "lifetime-plus"] {
+            let json = account_json(
+                &format!(
+                    "{{\"type\":\"chatgpt\",\"email\":\"a@b.example\",\"planType\":\"{plan}\"}}"
+                ),
+                true,
+            );
+            assert_eq!(
+                verified_chatgpt_subscription(&json),
+                Err(AuthRejection::UnknownPlan),
+                "plan {plan} must not verify"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_account_responses_are_rejected() {
+        for json in [
+            "{}",
+            "{\"account\":{\"type\":\"oauth\"},\"requiresOpenaiAuth\":true}",
+            "not json",
+        ] {
+            assert_eq!(
+                verified_chatgpt_subscription(json),
+                Err(AuthRejection::Malformed),
+                "must reject: {json}"
+            );
+        }
     }
 }
