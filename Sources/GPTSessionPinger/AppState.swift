@@ -117,10 +117,16 @@ final class AppState: ObservableObject {
         guard lastModelCatalogRefreshAt.map({ now.timeIntervalSince($0) >= Self.modelCatalogRefreshInterval }) ?? true else { return }
         if let codexCatalogProvider {
             // Internal Rust route: no web credentials, no configured
-            // check. Failure/stale/empty keeps the existing list and
-            // every stored pin exactly as-is.
-            guard let models = await codexCatalogProvider(), !models.isEmpty else { return }
-            settings.registerCodexCatalogModels(models)
+            // check. Nil (unavailable/malformed/wrong proof) keeps
+            // last-known rows untouched. A non-nil empty result is
+            // an authoritative completed-empty catalog: clear only
+            // Codex rows, preserving ChatGPT rows and all pins.
+            guard let models = await codexCatalogProvider() else { return }
+            if models.isEmpty {
+                settings.clearCodexCatalogModels()
+            } else {
+                settings.registerCodexCatalogModels(models)
+            }
             lastModelCatalogRefreshAt = now
             return
         }
