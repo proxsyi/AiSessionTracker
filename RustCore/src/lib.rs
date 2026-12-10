@@ -1,5 +1,7 @@
 //! Provider-neutral usage data. No API calls and no dependency on app credentials.
 
+pub mod codex;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
     Claude,
