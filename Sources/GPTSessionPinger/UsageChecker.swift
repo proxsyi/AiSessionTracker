@@ -112,11 +112,36 @@ enum UsageError: Error, LocalizedError {
     }
 }
 
+/// Which route supplies Codex usage in `UsageChecker.fetchUsage`.
+/// `.web` is the production default and remains untouched/live.
+/// `.rustFixture` is an explicit test-only injection of the Rust
+/// bridge against a fake app-server — live production stays
+/// disabled until parity is independently proven.
+enum CodexUsageRoute {
+    case web
+    case rustFixture(bridge: CodexRustBridge, executable: String, arguments: [String])
+}
+
 /// Reads only account data returned by ChatGPT's consumer web session. Usage
 /// limits vary by plan and model; absent fields remain unavailable rather than
 /// being inferred from message history.
 enum UsageChecker {
-    static func fetchUsage(sessionKey: String, organizationID: String, cookieHeader: String? = nil) async throws -> GPTUsage {
+    static func fetchUsage(sessionKey: String, organizationID: String, cookieHeader: String? = nil, codexRoute: CodexUsageRoute = .web) async throws -> GPTUsage {
+        if case .rustFixture(let bridge, let executable, let arguments) = codexRoute {
+            // Offline fixture route: existing refresh entry supplies
+            // the same GPTUsageTrack shapes (IDs, titles, windows)
+            // the web path and history store consume. No web
+            // credentials are consulted in this mode.
+            let refreshed = await refreshCodexTracksFromRustBridge(
+                bridge: bridge, executable: executable, arguments: arguments)
+            return GPTUsage(
+                tracks: refreshed.tracks,
+                blockedFeatures: [],
+                planType: refreshed.planType,
+                fetchedAt: Date(),
+                sourceWarnings: refreshed.warning.map { [$0] } ?? []
+            )
+        }
         guard let cookies = cookieHeader?.trimmingCharacters(in: .whitespacesAndNewlines), !cookies.isEmpty else {
             throw UsageError.missingCredentials
         }
@@ -219,23 +244,54 @@ enum UsageChecker {
 
     /// Injectable Codex usage-refresh entry point backed by the Rust
     /// transport bridge. Production does NOT call this yet (the web
-    /// session path in `fetchUsage` remains authoritative); tests
-    /// inject a bridge pointed at `ais-codex-transport` + a fake
-    /// app-server. Failure is a warning string, matching the existing
-    /// per-source partial-failure behavior — never a throw that could
-    /// blank the other sources.
+    /// session path in `fetchUsage` remains authoritative under the
+    /// default `.web` route); the explicit `.rustFixture` route and
+    /// tests inject a bridge pointed at `ais-codex-transport` + a
+    /// fake app-server. Failure is a warning string, matching the
+    /// existing per-source partial-failure behavior — never a throw
+    /// that could blank the other sources.
+    ///
+    /// Positive subscription proof is required before any track is
+    /// eligible: the helper output must carry a `verifiedAccount`
+    /// sibling (Rust proved `account/read` ChatGPT subscription
+    /// auth before reading rate limits) with a known non-`unknown`
+    /// plan and `usageBasedBilling == false`. Absent/malformed proof
+    /// or usage-based billing yields no tracks and a fixed warning;
+    /// identity, window inclusion, and per-model billing remain
+    /// distinct layers (billing is proven separately in the picker).
     static func refreshCodexTracksFromRustBridge(
         bridge: CodexRustBridge,
         executable: String,
         arguments: [String] = []
-    ) async -> (tracks: [GPTUsageTrack], warning: String?) {
+    ) async -> (tracks: [GPTUsageTrack], warning: String?, planType: String?) {
         do {
             let object = try await bridge.fetchRateLimitsJSON(executable: executable, arguments: arguments)
+            guard let proof = verifiedAccountProof(in: object) else {
+                return ([], "Codex usage could not be verified as a ChatGPT subscription.", nil)
+            }
+            guard !proof.usageBasedBilling else {
+                return ([], "Codex usage is on usage-based billing, not an included subscription.", nil)
+            }
             let tracks = codexTracks(fromAppServerRateLimits: object)
-            return (tracks, tracks.isEmpty ? "Codex usage returned no windows." : nil)
+            return (tracks, tracks.isEmpty ? "Codex usage returned no windows." : nil, proof.planType)
         } catch {
-            return ([], "Codex usage could not be refreshed: \(error.localizedDescription)")
+            return ([], "Codex usage could not be refreshed: \(error.localizedDescription)", nil)
         }
+    }
+
+    /// Validate the helper's `verifiedAccount` sibling proof summary
+    /// (plan type + usage-based flag only; never email/account PII).
+    /// Fail closed on absent, mistyped, blank, or `unknown` plan.
+    private static func verifiedAccountProof(in object: [String: Any]) -> (planType: String, usageBasedBilling: Bool)? {
+        guard let proof = object["verifiedAccount"] as? [String: Any],
+              let planType = proof["planType"] as? String,
+              !planType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              planType != "unknown",
+              let rawFlag = proof["usageBasedBilling"] as? NSNumber,
+              CFGetTypeID(rawFlag) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return (planType, rawFlag.boolValue)
     }
 
     /// Convert an app-server `account/rateLimits/read` result

@@ -54,6 +54,9 @@ const MAX_OUTBOUND_BYTES: usize = 8192;
 pub enum ProcessError {
     Spawn(std::io::Error),
     Session(SessionError),
+    /// `account/read` did not prove a ChatGPT subscription; no
+    /// rate-limit result was read or returned.
+    AuthRejected(crate::codex::AuthRejection),
 }
 
 impl std::fmt::Display for ProcessError {
@@ -61,6 +64,9 @@ impl std::fmt::Display for ProcessError {
         match self {
             Self::Spawn(error) => write!(f, "failed to launch app-server process: {error}"),
             Self::Session(error) => write!(f, "{error}"),
+            Self::AuthRejected(rejection) => {
+                write!(f, "ChatGPT subscription not proven: {rejection}")
+            }
         }
     }
 }
@@ -220,20 +226,33 @@ fn read_line_bounded(reader: &mut BufReader<impl Read>, cap: usize) -> Option<Fr
     }
 }
 
-/// Spawn an app-server executable and run one rate-limits read over
-/// it, returning the `account/rateLimits/read` result payload as JSON
-/// (for `codex::GetAccountRateLimitsResponse::from_json`).
+/// Verified account plus the `account/rateLimits/read` result
+/// payload as JSON (for `codex::GetAccountRateLimitsResponse`).
+/// Account identity is proven BEFORE any rate-limit read; the
+/// account value distinguishes subscription vs usage-based billing
+/// (see `codex::VerifiedChatGptAccount`) and carries no email PII.
+#[derive(Debug)]
+pub struct RateLimitsFetch {
+    pub account: crate::codex::VerifiedChatGptAccount,
+    pub rate_limits_json: String,
+}
+
+/// Spawn an app-server executable and run one verified rate-limits
+/// read over it: initialize, prove ChatGPT subscription auth via
+/// `account/read`, and only then `account/rateLimits/read`.
+/// API-key, unknown, and contradictory auth are rejected before
+/// any usage is returned (see `codex::AuthRejection`).
 ///
 /// `args` are passed verbatim to the executable (the real binary
 /// needs none; test fakes use them for mode selection). `timeout`
-/// bounds the whole session: handshake plus read.
+/// bounds the whole session: handshake plus both reads.
 pub fn fetch_rate_limits_json(
     executable: &Path,
     args: &[String],
     timeout: Duration,
     client_name: &str,
     client_version: &str,
-) -> Result<String, ProcessError> {
+) -> Result<RateLimitsFetch, ProcessError> {
     let mut child = Command::new(executable)
         .args(args)
         .stdin(Stdio::piped())
@@ -275,7 +294,17 @@ pub fn fetch_rate_limits_json(
     };
     let mut session = Session::new(transport, 1);
     session.initialize(client_name, client_version)?;
-    session.rate_limits_json().map_err(ProcessError::from)
+    // Auth gate: prove ChatGPT subscription identity before any
+    // usage read. Rejection poisons through ProcessError and the
+    // transport drops (child killed/reaped by the guard).
+    let account_json = session.account_json()?;
+    let account = crate::codex::verified_chatgpt_subscription(&account_json)
+        .map_err(ProcessError::AuthRejected)?;
+    let rate_limits_json = session.rate_limits_json()?;
+    Ok(RateLimitsFetch {
+        account,
+        rate_limits_json,
+    })
 }
 
 #[cfg(test)]
@@ -305,6 +334,20 @@ for line in sys.stdin:
     rid = req.get("id")
     if method == "initialize":
         out = {"id": rid, "result": {}}
+    elif method == "account/read":
+        if mode == "apikeyacct":
+            account = {"type": "apiKey"}
+            requires = True
+        elif mode == "contradictacct":
+            account = {"type": "chatgpt", "email": "a@b.example", "planType": "plus"}
+            requires = False
+        elif mode == "usagebasedacct":
+            account = {"type": "chatgpt", "email": "a@b.example", "planType": "self_serve_business_usage_based", "workspaceName": None}
+            requires = True
+        else:
+            account = {"type": "chatgpt", "email": "a@b.example", "planType": "plus", "workspaceName": None}
+            requires = True
+        out = {"id": rid, "result": {"account": account, "requiresOpenaiAuth": requires}}
     elif method == "account/rateLimits/read":
         if mode == "badutf8":
             sys.stdout.buffer.write(b"\xff\xfe\n")
@@ -341,7 +384,7 @@ for line in sys.stdin:
         mode: &str,
         dump: &std::path::Path,
         timeout: Duration,
-    ) -> Result<String, ProcessError> {
+    ) -> Result<RateLimitsFetch, ProcessError> {
         fetch_rate_limits_json(
             fake,
             &[mode.to_string(), dump.display().to_string()],
@@ -359,8 +402,10 @@ for line in sys.stdin:
         unsafe { std::env::set_var("AIS_TEST_SENTINEL_API_KEY", "must-not-reach-child") };
         let fake = write_fake("good");
         let dump = fake.with_extension("env");
-        let json = fetch(&fake, "good", &dump, Duration::from_secs(10)).unwrap();
-        let response = GetAccountRateLimitsResponse::from_json(&json).unwrap();
+        let fetched = fetch(&fake, "good", &dump, Duration::from_secs(10)).unwrap();
+        assert_eq!(fetched.account.plan_type, "plus");
+        assert!(fetched.account.subscription_included());
+        let response = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json).unwrap();
         let quotas = response.quotas(100);
         assert_eq!(quotas.len(), 2);
         assert_eq!(quotas[0].window, crate::Window::Session);
@@ -454,6 +499,44 @@ for line in sys.stdin:
     fn reader_rejects_invalid_utf8_and_incomplete_final_frame() {
         assert_eq!(frame_from(b"\xff\xfe\n", 16), Some(Frame::InvalidUtf8));
         assert_eq!(frame_from(b"{\"id\":1", 16), Some(Frame::Incomplete));
+    }
+
+    #[test]
+    fn api_key_and_contradictory_auth_rejected_before_any_usage_read() {
+        use crate::codex::AuthRejection;
+        for (mode, expected) in [
+            ("apikeyacct", AuthRejection::ApiKey),
+            ("contradictacct", AuthRejection::Contradictory),
+        ] {
+            let fake = write_fake(mode);
+            let dump = fake.with_extension(mode);
+            let error = fetch(&fake, mode, &dump, Duration::from_secs(10)).unwrap_err();
+            assert!(
+                matches!(&error, ProcessError::AuthRejected(rejection) if *rejection == expected),
+                "mode {mode}: {error}"
+            );
+            // No usage payload rides along in the error surface.
+            let rendered = format!("{error}");
+            assert!(
+                !rendered.contains("usedPercent"),
+                "usage leaked: {rendered}"
+            );
+            let _ = expected;
+        }
+    }
+
+    #[test]
+    fn usage_based_account_identity_verified_but_not_subscription_included() {
+        let fake = write_fake("usagebasedacct");
+        let dump = fake.with_extension("usagebasedacct");
+        let fetched = fetch(&fake, "usagebasedacct", &dump, Duration::from_secs(10)).unwrap();
+        assert_eq!(fetched.account.plan_type, "self_serve_business_usage_based");
+        assert!(fetched.account.usage_based_billing);
+        assert!(!fetched.account.subscription_included());
+        // Rate-limit payload still readable for display; eligibility
+        // exclusion is applied by callers via subscription_included().
+        let response = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json).unwrap();
+        assert_eq!(response.quotas(100).len(), 2);
     }
 
     #[test]

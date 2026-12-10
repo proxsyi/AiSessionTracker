@@ -50,10 +50,12 @@ extension CodexRustBridgeError: LocalizedError {
 /// - Errors returned to callers are fixed sanitized cases; no
 ///   helper/child stderr content ever reaches the UI layer.
 ///
-/// NOT wired into `UsageChecker` production refresh yet (the web
-/// session path remains authoritative). The injectable entry point
-/// `UsageChecker.refreshCodexTracksFromRustBridge` exercises this
-/// bridge in tests against offline fakes.
+/// Production default is NOT this bridge: `UsageChecker.fetchUsage`
+/// defaults to the `.web` route and the web session path remains
+/// authoritative. The explicit `.rustFixture` route (tests only,
+/// live production disabled) and the injectable entry point
+/// `UsageChecker.refreshCodexTracksFromRustBridge` exercise this
+/// bridge against offline fakes.
 struct CodexRustBridge {
     var helperPath: String
     var timeout: TimeInterval = 15
@@ -98,44 +100,21 @@ struct CodexRustBridge {
             // stdout EOF have been observed (claimed atomically in
             // BridgeState), or when the watchdog/launch path claims
             // first. The watchdog is cancelled exclusively by the
-            // claiming path.
-            var deadline: DispatchWorkItem!
-            func finishFromEvent() {
-                // `deadline` is captured by reference via the local
-                // below; Swift closures capture the variable, and it
-                // is assigned before any handler can fire.
-                guard state.claimEventFinish() else { return }
-                deadline.cancel()
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                if state.stdoutTooLarge {
-                    continuation.resume(throwing: CodexRustBridgeError.outputTooLarge)
-                } else if state.terminationStatus == 0 {
-                    if let object = try? JSONSerialization.jsonObject(with: state.stdoutData) as? [String: Any] {
-                        continuation.resume(returning: object)
-                    } else {
-                        continuation.resume(throwing: CodexRustBridgeError.invalidOutput)
-                    }
-                } else {
-                    // Fixed case only — helper stderr content is
-                    // never surfaced (not even sanitized).
-                    continuation.resume(throwing: CodexRustBridgeError.helperFailed)
-                }
-            }
-
-            func finishNow(_ error: CodexRustBridgeError) {
-                guard state.claimFinish() else { return }
-                deadline.cancel()
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                continuation.resume(throwing: error)
-            }
+            // claiming path. Completion lives in BridgeFinisher (a
+            // Sendable class) rather than concurrently-executed
+            // local functions, which Swift 6 rejects.
+            let finisher = BridgeFinisher(
+                state: state,
+                continuation: continuation,
+                stdoutPipe: stdoutPipe,
+                stderrPipe: stderrPipe
+            )
 
             stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
                 if chunk.isEmpty {
                     state.markStdoutEOF()
-                    finishFromEvent()
+                    finisher.finishFromEvent()
                     return
                 }
                 if case .tooLarge = state.appendStdout(chunk, cap: maxOutput) {
@@ -151,10 +130,11 @@ struct CodexRustBridge {
                 }
             }
 
-            deadline = DispatchWorkItem {
+            let deadline = DispatchWorkItem {
                 process.terminate()
-                finishNow(.timedOut)
+                finisher.finishNow(.timedOut)
             }
+            finisher.setDeadline(deadline)
             DispatchQueue.global(qos: .userInitiated).asyncAfter(
                 deadline: .now() + timeout + 5, execute: deadline)
 
@@ -164,13 +144,13 @@ struct CodexRustBridge {
                 // watchdog must still fire. Completion requires
                 // both events; whichever arrives second claims it.
                 state.markTerminated(status: finished.terminationStatus)
-                finishFromEvent()
+                finisher.finishFromEvent()
             }
 
             do {
                 try process.run()
             } catch {
-                finishNow(.launchFailed)
+                finisher.finishNow(.launchFailed)
             }
         }
     }
@@ -250,5 +230,74 @@ private final class BridgeState: @unchecked Sendable {
     var stdoutData: Data {
         lock.lock(); defer { lock.unlock() }
         return stdout
+    }
+}
+
+/// Single-shot completion for one bridge invocation. A class (not
+/// concurrently-executed local functions, which Swift 6 rejects):
+/// readability handlers, the termination handler, and the watchdog
+/// may all call in concurrently; `BridgeState` claims exactly one
+/// finish, and only the claiming path cancels the watchdog.
+private final class BridgeFinisher: @unchecked Sendable {
+    private let state: BridgeState
+    private let continuation: CheckedContinuation<[String: Any], Error>
+    private let stdoutPipe: Pipe
+    private let stderrPipe: Pipe
+    private let lock = NSLock()
+    private var deadline: DispatchWorkItem?
+
+    init(
+        state: BridgeState,
+        continuation: CheckedContinuation<[String: Any], Error>,
+        stdoutPipe: Pipe,
+        stderrPipe: Pipe
+    ) {
+        self.state = state
+        self.continuation = continuation
+        self.stdoutPipe = stdoutPipe
+        self.stderrPipe = stderrPipe
+    }
+
+    func setDeadline(_ item: DispatchWorkItem) {
+        lock.lock(); defer { lock.unlock() }
+        deadline = item
+    }
+
+    private func cancelDeadline() {
+        lock.lock()
+        let item = deadline
+        lock.unlock()
+        item?.cancel()
+    }
+
+    private func detachHandlers() {
+        stdoutPipe.fileHandleForReading.readabilityHandler = nil
+        stderrPipe.fileHandleForReading.readabilityHandler = nil
+    }
+
+    func finishFromEvent() {
+        guard state.claimEventFinish() else { return }
+        cancelDeadline()
+        detachHandlers()
+        if state.stdoutTooLarge {
+            continuation.resume(throwing: CodexRustBridgeError.outputTooLarge)
+        } else if state.terminationStatus == 0 {
+            if let object = try? JSONSerialization.jsonObject(with: state.stdoutData) as? [String: Any] {
+                continuation.resume(returning: object)
+            } else {
+                continuation.resume(throwing: CodexRustBridgeError.invalidOutput)
+            }
+        } else {
+            // Fixed case only — helper stderr content is
+            // never surfaced (not even sanitized).
+            continuation.resume(throwing: CodexRustBridgeError.helperFailed)
+        }
+    }
+
+    func finishNow(_ error: CodexRustBridgeError) {
+        guard state.claimFinish() else { return }
+        cancelDeadline()
+        detachHandlers()
+        continuation.resume(throwing: error)
     }
 }

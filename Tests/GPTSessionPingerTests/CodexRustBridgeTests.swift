@@ -53,12 +53,32 @@ final class CodexRustBridgeTests: XCTestCase {
                 continue
             req = json.loads(line)
             method = req.get("method")
+            if len(sys.argv) > 3:
+                with open(sys.argv[3], "a") as fh:
+                    fh.write(str(method) + "\\n")
             if method == "initialized":
                 continue
             rid = req.get("id")
             if method == "initialize":
                 out = {"id": rid, "result": {}}
+            elif method == "account/read":
+                if mode == "apikeyacct":
+                    account = {"type": "apiKey"}
+                    requires = True
+                elif mode == "contradictacct":
+                    account = {"type": "chatgpt", "email": "a@b.example", "planType": "plus"}
+                    requires = False
+                elif mode == "usagebasedacct":
+                    account = {"type": "chatgpt", "email": "a@b.example", "planType": "self_serve_business_usage_based", "workspaceName": None}
+                    requires = True
+                else:
+                    account = {"type": "chatgpt", "email": "a@b.example", "planType": "plus", "workspaceName": None}
+                    requires = True
+                out = {"id": rid, "result": {"account": account, "requiresOpenaiAuth": requires}}
             elif method == "account/rateLimits/read":
+                if mode == "malformedquota":
+                    print(json.dumps({"id": rid, "result": ["UNTRUSTED_VALUE"]}), flush=True)
+                    continue
                 if mode == "flood":
                     sys.stdout.write("x" * 1200000 + "\\n")
                     sys.stdout.flush()
@@ -165,10 +185,11 @@ final class CodexRustBridgeTests: XCTestCase {
         }
         let (executable, dump) = try writeFake(mode: "good")
         let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
-        let (tracks, warning) = await UsageChecker.refreshCodexTracksFromRustBridge(
+        let (tracks, warning, planType) = await UsageChecker.refreshCodexTracksFromRustBridge(
             bridge: bridge, executable: executable, arguments: ["good", dump])
 
         XCTAssertNil(warning)
+        XCTAssertEqual(planType, "plus")
         XCTAssertEqual(tracks.count, 2)
         XCTAssertEqual(tracks[0].preferenceID, "codex-rolling-5h")
         XCTAssertEqual(tracks[0].usedPercent, 25)
@@ -183,6 +204,103 @@ final class CodexRustBridgeTests: XCTestCase {
         XCTAssertEqual(usage.rollingFiveHourPercent, 25)
         XCTAssertEqual(usage.weeklyPercent, 60)
         XCTAssertFalse(usage.blocksCodexPing)
+    }
+
+    private func methodsPath(for dump: String) -> String {
+        URL(fileURLWithPath: dump)
+            .deletingPathExtension()
+            .appendingPathExtension("methods")
+            .path
+    }
+
+    func testApiKeyAccountRejectedBeforeAnyRateLimitsCall() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "apikeyacct")
+        let methods = methodsPath(for: dump)
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let (tracks, warning, planType) = await UsageChecker.refreshCodexTracksFromRustBridge(
+            bridge: bridge, executable: executable, arguments: ["apikeyacct", dump, methods])
+
+        XCTAssertTrue(tracks.isEmpty, "API-key auth must never yield verified tracks")
+        XCTAssertNil(planType)
+        XCTAssertEqual(warning, "Codex usage could not be refreshed: Rust transport helper failed.")
+
+        // The fake proves the gate order: account/read happened,
+        // account/rateLimits/read NEVER did after rejection.
+        let called = try String(contentsOfFile: methods, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        XCTAssertEqual(called.first, "initialize")
+        XCTAssertTrue(called.contains("account/read"), "auth proof must be attempted: \(called)")
+        XCTAssertFalse(called.contains("account/rateLimits/read"),
+                       "rate limits must not be read after auth rejection: \(called)")
+    }
+
+    func testNonobjectRateLimitsResponseFailsClosed() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "malformedquota")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        do {
+            _ = try await bridge.fetchRateLimitsJSON(executable: executable, arguments: ["malformedquota", dump])
+            XCTFail("non-object response must never return verified usage")
+        } catch let error as CodexRustBridgeError {
+            XCTAssertEqual(error, .helperFailed)
+            XCTAssertFalse(String(describing: error).contains("UNTRUSTED_VALUE"))
+        }
+    }
+
+    func testUsageBasedAccountExcludedFromVerifiedTracks() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "usagebasedacct")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let (tracks, warning, planType) = await UsageChecker.refreshCodexTracksFromRustBridge(
+            bridge: bridge, executable: executable, arguments: ["usagebasedacct", dump])
+
+        XCTAssertTrue(tracks.isEmpty, "usage-based billing is not included-subscription eligibility")
+        XCTAssertNil(planType)
+        XCTAssertEqual(warning, "Codex usage is on usage-based billing, not an included subscription.")
+    }
+
+    func testFixtureRouteFeedsExistingLabelsAndHistoryUnchanged() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "good")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        // Empty web credentials on purpose: the fixture route must
+        // not consult the web session at all.
+        let usage = try await UsageChecker.fetchUsage(
+            sessionKey: "", organizationID: "",
+            codexRoute: .rustFixture(bridge: bridge, executable: executable, arguments: ["good", dump]))
+
+        // Existing label/preference inputs, unchanged.
+        XCTAssertEqual(usage.tracks.map(\.preferenceID), ["codex-rolling-5h", "codex-weekly"])
+        XCTAssertEqual(usage.rollingFiveHourPercent, 25)
+        XCTAssertEqual(usage.weeklyPercent, 60)
+        XCTAssertEqual(usage.planType, "plus")
+        XCTAssertTrue(usage.sourceWarnings.isEmpty)
+
+        // Existing history/chart path: weekly samples keyed by the
+        // same preference ID, 60s-spaced records both retained.
+        // (UsageHistoryStore is main-actor isolated.)
+        let fileURL = tempDir.appendingPathComponent("usage-history-fixture.json")
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let (sampleCount, percents) = await MainActor.run { () -> (Int, [Int]) in
+            let store = UsageHistoryStore(fileURL: fileURL)
+            store.record(usage, now: start)
+            store.record(usage, now: start.addingTimeInterval(61))
+            return (
+                store.samples.count,
+                store.points(for: "codex-weekly", since: start.addingTimeInterval(-1)).map(\.percent)
+            )
+        }
+        XCTAssertEqual(sampleCount, 2)
+        XCTAssertEqual(percents, [60, 60])
     }
 
     private func writeFakeHelper(name: String, script: String) throws -> String {
@@ -244,7 +362,7 @@ final class CodexRustBridgeTests: XCTestCase {
             var reaped = (kill(pid, 0) == -1)
             var attempts = 0
             while !reaped && attempts < 40 {
-                Thread.sleep(forTimeInterval: 0.05)
+                try await Task.sleep(nanoseconds: 50_000_000)
                 reaped = (kill(pid, 0) == -1)
                 attempts += 1
             }
