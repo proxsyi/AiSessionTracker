@@ -75,10 +75,23 @@ struct CodexRustBridge {
     }
 
     func fetchRateLimitsJSON(executable: String, arguments: [String] = []) async throws -> [String: Any] {
+        try await runHelper(arguments: [executable, "\(max(1, Int(timeout)))"] + arguments)
+    }
+
+    /// Auth-gated paginated `model/list` discovery via the helper's
+    /// `--models` mode. The helper proves ChatGPT subscription auth
+    /// (`account/read`, non-usage-based) before any model call and
+    /// validates every page against the catalog schema; Swift
+    /// re-validates proof + pagination in `UsageChecker`.
+    func fetchModelCatalogJSON(executable: String, arguments: [String] = []) async throws -> [String: Any] {
+        try await runHelper(arguments: ["--models", executable, "\(max(1, Int(timeout)))"] + arguments)
+    }
+
+    private func runHelper(arguments: [String]) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: helperPath)
-            process.arguments = [executable, "\(max(1, Int(timeout)))"] + arguments
+            process.arguments = arguments
 
             var environment: [String: String] = [:]
             for key in Self.environmentAllowlist {

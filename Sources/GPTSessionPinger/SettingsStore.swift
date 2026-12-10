@@ -231,6 +231,19 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// Register Rust-discovered Codex (work-mode) models, replacing
+    /// only the work-mode rows and preserving non-work (ChatGPT)
+    /// rows. Selections are never touched: a stored pin that is
+    /// absent from discovery stays selected (SettingsView surfaces
+    /// it explicitly) — no silent fallback, no Auto inference from
+    /// discovery order, naming, or `isDefault`.
+    func registerCodexCatalogModels(_ models: [ChatGPTModelOption]) {
+        guard !models.isEmpty else { return }
+        let workModels = models.filter { $0.isWorkMode }
+        guard !workModels.isEmpty else { return }
+        availablePingModels = availablePingModels.filter { !$0.isWorkMode } + workModels
+    }
+
     func pingModelOption(for slug: String) -> ChatGPTModelOption? {
         availablePingModels.first(where: { $0.slug == slug })
     }
