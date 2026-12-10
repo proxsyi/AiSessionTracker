@@ -1,6 +1,7 @@
 //! Provider-neutral usage data. No API calls and no dependency on app credentials.
 
 pub mod claude;
+pub mod claude_models;
 pub mod codex;
 pub mod discovery;
 pub mod history;
