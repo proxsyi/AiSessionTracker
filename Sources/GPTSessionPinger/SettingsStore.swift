@@ -244,6 +244,14 @@ final class SettingsStore: ObservableObject {
         availablePingModels = availablePingModels.filter { !$0.isWorkMode } + workModels
     }
 
+    /// Clear only Codex (work-mode) rows. Used solely for an
+    /// authoritative completed-empty catalog from Rust; ChatGPT
+    /// rows and every stored pin/selection are preserved. Never
+    /// call on unavailable/stale refreshes — those retain rows.
+    func clearCodexCatalogModels() {
+        availablePingModels = availablePingModels.filter { !$0.isWorkMode }
+    }
+
     func pingModelOption(for slug: String) -> ChatGPTModelOption? {
         availablePingModels.first(where: { $0.slug == slug })
     }

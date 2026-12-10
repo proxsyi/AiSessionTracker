@@ -138,105 +138,58 @@ enum ChatGPTModelCatalog {
         }
     }
 
-    /// Parse Rust `--models` helper pages (`model/list` results)
-    /// into selectable Codex options. Returns nil (unavailable —
-    /// caller keeps its existing list) on any malformed, truncated,
-    /// or cyclic pagination. Rules, mirroring the Rust discovery
-    /// adapter:
-    /// - Pagination must be complete: non-empty pages, distinct
-    ///   non-empty cursors, final page cursor absent/null.
-    /// - Only provider-`hidden` rows are excluded from selectable
-    ///   display; every visible slug/title/effort is preserved
-    ///   exactly (trimmed). Rows without a provable genuine-boolean
-    ///   `hidden` flag, or without the required effort list, are
-    ///   dropped fail-closed.
-    /// - Identical duplicate slugs dedupe; conflicting duplicates
-    ///   (title/hidden/efforts) are excluded entirely.
-    /// - `isDefault`, naming, and order are never consulted: no
-    ///   billing, allowance, or relative-use inference. Every row
-    ///   is `.unknown` billing.
-    static func parseCodexCatalog(pages: [[String: Any]]) -> [ChatGPTModelOption]? {
-        guard !pages.isEmpty else { return nil }
-        var seenCursors = Set<String>()
-        for (index, page) in pages.enumerated() {
-            guard page["data"] is [[String: Any]] else { return nil }
-            let rawCursor = page["nextCursor"]
-            let cursor: String?
-            if rawCursor == nil || rawCursor is NSNull {
-                cursor = nil
-            } else if let text = rawCursor as? String,
-                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                cursor = text
-            } else {
+    /// Decode the Rust helper's versioned typed catalog result
+    /// (`catalog` object from `--models`). Rust is the single source
+    /// of validation/normalization; Swift performs no raw provider
+    /// payload rules here — it only checks the contract shape:
+    /// `schemaVersion == 1` (genuine number), `status == "complete"`,
+    /// unique non-empty slugs/titles, well-formed effort id/title
+    /// pairs. Any deviation returns nil (unavailable — caller keeps
+    /// last-known rows). A complete result with zero models returns
+    /// `[]`: the authoritative-empty case, distinct from nil.
+    /// Every row is billing `.unknown`; no ranking/selection logic.
+    static func decodeCodexCatalogResult(_ catalog: [String: Any]) -> [ChatGPTModelOption]? {
+        guard let version = catalog["schemaVersion"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(),
+              version.doubleValue == 1,
+              version.intValue == 1,
+              (catalog["status"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == "complete",
+              let models = catalog["models"] as? [[String: Any]] else {
+            return nil
+        }
+        var options: [ChatGPTModelOption] = []
+        var seenSlugs = Set<String>()
+        for model in models {
+            guard let slug = (model["slug"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !slug.isEmpty,
+                  seenSlugs.insert(slug).inserted,
+                  let title = (model["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty,
+                  let efforts = model["efforts"] as? [[String: Any]] else {
                 return nil
             }
-            if index == pages.count - 1 {
-                guard cursor == nil else { return nil }
-            } else {
-                guard let cursor, seenCursors.insert(cursor).inserted else { return nil }
+            var thinkingEfforts: [ChatGPTThinkingEffort] = []
+            for effort in efforts {
+                guard let id = (effort["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !id.isEmpty,
+                      !thinkingEfforts.contains(where: { $0.id == id }),
+                      let effortTitle = (effort["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !effortTitle.isEmpty else {
+                    return nil
+                }
+                thinkingEfforts.append(ChatGPTThinkingEffort(id: id, title: effortTitle))
             }
-        }
-
-        struct Row {
-            var title: String
-            var hidden: Bool
-            var effortIDs: [String]
-        }
-        var order: [String] = []
-        var rows: [String: Row] = [:]
-        var conflicted = Set<String>()
-        for page in pages {
-            for model in (page["data"] as? [[String: Any]]) ?? [] {
-                guard let rawSlug = model["model"] as? String else { continue }
-                let slug = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !slug.isEmpty else { continue }
-                guard let hiddenNumber = model["hidden"] as? NSNumber,
-                      CFGetTypeID(hiddenNumber) == CFBooleanGetTypeID(),
-                      let effortOptions = model["supportedReasoningEfforts"] as? [[String: Any]] else {
-                    // Unprovable visibility/effort support: fail
-                    // closed for this slug, never guess.
-                    if rows[slug] == nil, !order.contains(slug) { order.append(slug) }
-                    conflicted.insert(slug)
-                    continue
-                }
-                let titleText = ((model["displayName"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                var effortIDs: [String] = []
-                for effort in effortOptions {
-                    guard let rawID = effort["reasoningEffort"] as? String else { continue }
-                    let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !id.isEmpty, !effortIDs.contains(id) else { continue }
-                    effortIDs.append(id)
-                }
-                let row = Row(
-                    title: titleText.isEmpty ? slug : titleText,
-                    hidden: hiddenNumber.boolValue,
-                    effortIDs: effortIDs
-                )
-                if let existing = rows[slug] {
-                    if existing.title != row.title || existing.hidden != row.hidden || existing.effortIDs != row.effortIDs {
-                        conflicted.insert(slug)
-                    }
-                } else {
-                    rows[slug] = row
-                    order.append(slug)
-                }
-            }
-        }
-        var selectable: [ChatGPTModelOption] = []
-        for slug in order {
-            guard !conflicted.contains(slug), let row = rows[slug], !row.hidden else { continue }
-            selectable.append(ChatGPTModelOption(
+            options.append(ChatGPTModelOption(
                 slug: slug,
-                title: row.title,
-                reasoningType: row.effortIDs.isEmpty ? "none" : "reasoning",
-                thinkingEfforts: row.effortIDs.map { ChatGPTThinkingEffort(id: $0, title: $0.capitalized) },
+                title: title,
+                reasoningType: thinkingEfforts.isEmpty ? "none" : "reasoning",
+                thinkingEfforts: thinkingEfforts,
                 isWorkMode: true,
                 catalogBilling: .unknown,
                 discoveredViaRust: true
             ))
         }
-        return selectable
+        return options
     }
 
     static func fallbackTitle(for slug: String) -> String {

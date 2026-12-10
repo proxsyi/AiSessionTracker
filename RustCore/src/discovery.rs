@@ -251,6 +251,341 @@ pub fn catalog_from_pages(
     }
 }
 
+/// Version of the typed catalog result emitted by the helper's
+/// `--models` mode. Swift decodes exactly this shape; it never
+/// re-implements raw `model/list` payload rules.
+pub const CATALOG_RESULT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedEffort {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedCatalogModel {
+    pub slug: String,
+    pub title: String,
+    pub efforts: Vec<NormalizedEffort>,
+}
+
+/// Typed, normalized, versioned catalog result. `status` is always
+/// `"complete"` on success: pagination finished, every page
+/// validated. An authoritative empty catalog is `models: []` with
+/// status complete — distinct from any error, which the helper
+/// reports by exiting nonzero with no result (Swift then retains
+/// its last-known rows as unverified).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogResult {
+    pub schema_version: u32,
+    pub status: String,
+    pub models: Vec<NormalizedCatalogModel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NormalizeError {
+    NoPages,
+    Truncated,
+    CyclicCursor,
+    BlankSlug,
+    UnknownEffortSupport,
+    ConflictingDuplicate,
+}
+
+impl std::fmt::Display for NormalizeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            NormalizeError::NoPages => "catalog discovery returned no pages",
+            NormalizeError::Truncated => "catalog pagination is incomplete",
+            NormalizeError::CyclicCursor => "catalog pagination cursor repeats",
+            NormalizeError::BlankSlug => "catalog model has an empty slug",
+            NormalizeError::UnknownEffortSupport => "catalog model effort support is unprovable",
+            NormalizeError::ConflictingDuplicate => "catalog duplicate model rows conflict",
+        };
+        f.write_str(message)
+    }
+}
+
+fn normalized_title(model: &DiscoveredModel, slug: &str) -> String {
+    let title = model.display_name.trim();
+    if title.is_empty() {
+        slug.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+fn effort_title(option: &ReasoningEffortOption, id: &str) -> String {
+    let description = option.description.trim();
+    if !description.is_empty() {
+        return description.to_string();
+    }
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
+        None => id.to_string(),
+    }
+}
+
+/// Validate + normalize a completed paginated discovery into the
+/// typed, selectable catalog result. This is the single source of
+/// catalog rules:
+///
+/// - Pagination must be complete: at least one page, distinct
+///   non-empty cursors, final page cursor absent. An authoritative
+///   empty catalog (one page, no data, no cursor) succeeds with
+///   zero models.
+/// - Provider-`hidden` rows are excluded from selectable output
+///   (after duplicate/conflict validation).
+/// - Blank slugs and unprovable effort support fail closed.
+/// - Identical duplicates dedupe; conflicting duplicates (title,
+///   hidden flag, or effort support) fail the whole result.
+/// - `isDefault`, naming, and order are never consulted: no
+///   billing, allowance, or relative-use inference. Every row
+///   remains billing-unknown to consumers.
+pub fn complete_catalog_result(pages: &[ModelListPage]) -> Result<CatalogResult, NormalizeError> {
+    if pages.is_empty() {
+        return Err(NormalizeError::NoPages);
+    }
+    let mut cursors = BTreeSet::new();
+    for (index, page) in pages.iter().enumerate() {
+        let last = index + 1 == pages.len();
+        match (&page.next_cursor, last) {
+            (None, true) => {}
+            (None, false) => return Err(NormalizeError::Truncated),
+            (Some(_), true) => return Err(NormalizeError::Truncated),
+            (Some(cursor), false) => {
+                if cursor.trim().is_empty() {
+                    return Err(NormalizeError::Truncated);
+                }
+                if !cursors.insert(cursor.clone()) {
+                    return Err(NormalizeError::CyclicCursor);
+                }
+            }
+        }
+    }
+
+    struct Row {
+        title: String,
+        hidden: bool,
+        efforts: Vec<NormalizedEffort>,
+        support: EffortSupport,
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut rows: BTreeMap<String, Row> = BTreeMap::new();
+    for page in pages {
+        for model in &page.data {
+            let slug = model.model.trim().to_string();
+            if slug.is_empty() {
+                return Err(NormalizeError::BlankSlug);
+            }
+            let support = effort_support(model);
+            let EffortSupport::Known(ids) = &support else {
+                return Err(NormalizeError::UnknownEffortSupport);
+            };
+            let mut efforts: Vec<NormalizedEffort> = Vec::new();
+            for option in &model.supported_reasoning_efforts {
+                let id = option.reasoning_effort.trim();
+                if id.is_empty() || efforts.iter().any(|e| e.id == id) {
+                    continue;
+                }
+                efforts.push(NormalizedEffort {
+                    id: id.to_string(),
+                    title: effort_title(option, id),
+                });
+            }
+            debug_assert_eq!(
+                efforts.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+                *ids
+            );
+            let row = Row {
+                title: normalized_title(model, &slug),
+                hidden: model.hidden,
+                efforts,
+                support,
+            };
+            match rows.get(&slug) {
+                Some(existing) => {
+                    if existing.title != row.title
+                        || existing.hidden != row.hidden
+                        || existing.support != row.support
+                    {
+                        return Err(NormalizeError::ConflictingDuplicate);
+                    }
+                }
+                None => {
+                    order.push(slug.clone());
+                    rows.insert(slug, row);
+                }
+            }
+        }
+    }
+
+    let models = order
+        .into_iter()
+        .filter_map(|slug| {
+            let row = rows.get(&slug)?;
+            if row.hidden {
+                return None;
+            }
+            Some(NormalizedCatalogModel {
+                slug,
+                title: row.title.clone(),
+                efforts: row.efforts.clone(),
+            })
+        })
+        .collect();
+    Ok(CatalogResult {
+        schema_version: CATALOG_RESULT_SCHEMA_VERSION,
+        status: "complete".to_string(),
+        models,
+    })
+}
+
+#[cfg(test)]
+mod completed_catalog_tests {
+    use super::*;
+
+    fn page(models: Vec<DiscoveredModel>, next_cursor: Option<&str>) -> ModelListPage {
+        ModelListPage {
+            data: models,
+            next_cursor: next_cursor.map(str::to_string),
+        }
+    }
+
+    fn model(slug: &str, title: &str, hidden: bool, efforts: &[&str]) -> DiscoveredModel {
+        DiscoveredModel {
+            model: slug.to_string(),
+            display_name: title.to_string(),
+            description: "synthetic".to_string(),
+            hidden,
+            is_default: slug == "a-default",
+            default_reasoning_effort: efforts.first().map(|e| e.to_string()).unwrap_or_default(),
+            supported_reasoning_efforts: efforts
+                .iter()
+                .map(|e| ReasoningEffortOption {
+                    description: format!("{e} effort"),
+                    reasoning_effort: (*e).to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn complete_walk_normalizes_and_excludes_only_hidden() {
+        let pages = vec![
+            page(
+                vec![
+                    model("a-default", "Alpha", false, &["low", "high"]),
+                    model("ghost", "Ghost", true, &["low"]),
+                ],
+                Some("cursor-2"),
+            ),
+            page(
+                vec![
+                    model("a-default", "Alpha", false, &["low", "high"]),
+                    model("plain", "", false, &[]),
+                ],
+                None,
+            ),
+        ];
+        let result = complete_catalog_result(&pages).expect("complete");
+        assert_eq!(result.schema_version, 1);
+        assert_eq!(result.status, "complete");
+        let slugs: Vec<&str> = result.models.iter().map(|m| m.slug.as_str()).collect();
+        assert_eq!(slugs, ["a-default", "plain"]);
+        assert_eq!(result.models[0].title, "Alpha");
+        assert_eq!(
+            result.models[0].efforts,
+            vec![
+                NormalizedEffort {
+                    id: "low".into(),
+                    title: "low effort".into()
+                },
+                NormalizedEffort {
+                    id: "high".into(),
+                    title: "high effort".into()
+                },
+            ]
+        );
+        // Blank display name falls back to the exact slug; no-knob model.
+        assert_eq!(result.models[1].title, "plain");
+        assert!(result.models[1].efforts.is_empty());
+        // Serialized contract is the camelCase typed shape.
+        let json = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(json["schemaVersion"], 1);
+        assert_eq!(json["models"][0]["efforts"][0]["id"], "low");
+    }
+
+    #[test]
+    fn authoritative_empty_catalog_is_complete_with_no_models() {
+        let result = complete_catalog_result(&[page(vec![], None)]).expect("complete empty");
+        assert_eq!(result.status, "complete");
+        assert!(result.models.is_empty());
+        // No pages at all is unavailable, not an empty catalog.
+        assert_eq!(complete_catalog_result(&[]), Err(NormalizeError::NoPages));
+    }
+
+    #[test]
+    fn truncated_cyclic_and_blank_inputs_fail_closed() {
+        let truncated = vec![page(vec![model("a", "A", false, &["low"])], Some("c2"))];
+        assert_eq!(
+            complete_catalog_result(&truncated),
+            Err(NormalizeError::Truncated)
+        );
+        let middle_missing = vec![
+            page(vec![model("a", "A", false, &["low"])], None),
+            page(vec![model("b", "B", false, &["low"])], None),
+        ];
+        assert_eq!(
+            complete_catalog_result(&middle_missing),
+            Err(NormalizeError::Truncated)
+        );
+        let cyclic = vec![
+            page(vec![model("a", "A", false, &["low"])], Some("same")),
+            page(vec![model("b", "B", false, &["low"])], Some("same")),
+            page(vec![model("c", "C", false, &["low"])], None),
+        ];
+        assert_eq!(
+            complete_catalog_result(&cyclic),
+            Err(NormalizeError::CyclicCursor)
+        );
+        let blank_slug = vec![page(vec![model("  ", "A", false, &["low"])], None)];
+        assert_eq!(
+            complete_catalog_result(&blank_slug),
+            Err(NormalizeError::BlankSlug)
+        );
+        let blank_efforts = vec![page(vec![model("a", "A", false, &["", "  "])], None)];
+        assert_eq!(
+            complete_catalog_result(&blank_efforts),
+            Err(NormalizeError::UnknownEffortSupport)
+        );
+    }
+
+    #[test]
+    fn conflicting_duplicates_fail_the_whole_result() {
+        let pages = vec![
+            page(vec![model("x", "X", false, &["low"])], Some("c2")),
+            page(vec![model("x", "X", false, &["high"])], None),
+        ];
+        assert_eq!(
+            complete_catalog_result(&pages),
+            Err(NormalizeError::ConflictingDuplicate)
+        );
+        let hidden_conflict = vec![
+            page(vec![model("x", "X", false, &["low"])], Some("c2")),
+            page(vec![model("x", "X", true, &["low"])], None),
+        ];
+        assert_eq!(
+            complete_catalog_result(&hidden_conflict),
+            Err(NormalizeError::ConflictingDuplicate)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

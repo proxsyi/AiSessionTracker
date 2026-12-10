@@ -73,6 +73,8 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             elif method == "model/list":
                 if mode == "badpage":
                     out = {"id": rid, "result": {"data": [{"model": "fixture-x"}], "nextCursor": None}}
+                elif mode == "emptycatalog":
+                    out = {"id": rid, "result": {"data": [], "nextCursor": None}}
                 else:
                     out = {"id": rid, "result": {"data": [
                         model("gpt-fixture-a", "Fixture A", False, ["low", "high"]),
@@ -173,5 +175,65 @@ final class CodexCatalogConsumptionTests: XCTestCase {
         await second.refreshCodexModelCatalogForTesting()
         XCTAssertEqual(settings.availablePingModels, before)
         XCTAssertEqual(settings.pingModel, "my-stored-pin")
+    }
+
+    /// Authoritative completed-empty catalog: clears only Codex
+    /// rows; the ChatGPT (web) row and the stored pin survive.
+    /// Distinct from unavailable refresh, which retains rows
+    /// (covered by the malformed-page test above).
+    func testAuthoritativeEmptyCatalogClearsOnlyCodexRows() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (appState, settings) = try makeAppState(mode: "good", pinnedModel: "my-stored-pin")
+        settings.registerAvailablePingModels([
+            ChatGPTModelOption(slug: "web-chat-model", title: "Web Chat", reasoningType: "none", thinkingEfforts: [], isWorkMode: false)
+        ])
+        settings.pingModel = "my-stored-pin"
+        await appState.refreshCodexModelCatalogForTesting()
+        XCTAssertEqual(settings.availablePingModels.filter { $0.isWorkMode }.map(\.slug), ["gpt-fixture-a", "gpt-fixture-b"])
+        XCTAssertTrue(settings.availablePingModels.contains { $0.slug == "web-chat-model" })
+
+        let emptyFake = try writeFake(mode: "emptycatalog")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let second = AppState(
+            settings: settings,
+            history: UsageHistoryStore(fileURL: tempDir.appendingPathComponent("usage-history.json")),
+            updatesEnabled: false,
+            codexCatalogProvider: {
+                await UsageChecker.refreshCodexCatalogFromRustBridge(
+                    bridge: bridge, executable: emptyFake, arguments: ["emptycatalog"])
+            },
+            scheduleRefreshes: false
+        )
+        await second.refreshCodexModelCatalogForTesting()
+        XCTAssertEqual(settings.availablePingModels.map(\.slug), ["web-chat-model"])
+        XCTAssertEqual(settings.pingModel, "my-stored-pin")
+    }
+
+    /// Typed-decoder contract: wrong version/status/shape fails
+    /// closed (nil = unavailable); complete-empty decodes to [].
+    func testTypedDecoderRejectsWrongVersionStatusAndDuplicates() {
+        let good: [String: Any] = [
+            "schemaVersion": 1, "status": "complete",
+            "models": [["slug": "a", "title": "A", "efforts": [["id": "low", "title": "Low"]]]]
+        ]
+        XCTAssertEqual(ChatGPTModelCatalog.decodeCodexCatalogResult(good)?.map(\.slug), ["a"])
+
+        var wrongVersion = good; wrongVersion["schemaVersion"] = 2
+        XCTAssertNil(ChatGPTModelCatalog.decodeCodexCatalogResult(wrongVersion))
+        var boolVersion = good; boolVersion["schemaVersion"] = true as NSNumber
+        XCTAssertNil(ChatGPTModelCatalog.decodeCodexCatalogResult(boolVersion))
+        var wrongStatus = good; wrongStatus["status"] = "partial"
+        XCTAssertNil(ChatGPTModelCatalog.decodeCodexCatalogResult(wrongStatus))
+        var dupSlug = good
+        dupSlug["models"] = [
+            ["slug": "a", "title": "A", "efforts": []],
+            ["slug": "a", "title": "A2", "efforts": []]
+        ]
+        XCTAssertNil(ChatGPTModelCatalog.decodeCodexCatalogResult(dupSlug))
+
+        let empty: [String: Any] = ["schemaVersion": 1, "status": "complete", "models": [] as [[String: Any]]]
+        XCTAssertEqual(ChatGPTModelCatalog.decodeCodexCatalogResult(empty), [])
     }
 }

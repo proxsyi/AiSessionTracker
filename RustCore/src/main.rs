@@ -2,7 +2,8 @@
 //!
 //! Usage: `ais-codex-transport <executable> <timeout_secs> [executable args...]`
 //!    or `ais-codex-transport --models <executable> <timeout_secs> [args...]`
-//!       (auth-gated paginated model/list; prints pages JSON)
+//!       (auth-gated paginated model/list; prints the versioned
+//!        typed catalog result — Rust owns validation/normalization)
 //!    or `ais-codex-transport --plan` (plan JSON on stdin, plan JSON
 //!    on stdout; no child process, no provider contact).
 //!
@@ -17,6 +18,7 @@
 //! into the production usage refresh path; offline parity must be
 //! proven first (Swift bridge test).
 
+use ai_session_tracker_core::discovery::{ModelListPage, complete_catalog_result};
 use ai_session_tracker_core::picker::{
     Billing, CatalogModel, EffortSupport, PinnedChoice, UsageEvidence,
 };
@@ -217,6 +219,36 @@ fn run_plan(input_json: &str) -> Result<serde_json::Value, String> {
     )
 }
 
+/// Render the `--models` typed result from already-validated page
+/// JSON. Rust owns validation/normalization (`complete_catalog_result`);
+/// Swift only decodes this versioned shape. Any normalization failure
+/// is an error (helper exits 1, Swift retains last-known rows) —
+/// never a partial or guessed catalog. Error strings are fixed and
+/// carry no provider payload.
+fn render_models_output(
+    plan_type: &str,
+    usage_based_billing: bool,
+    pages_json: &[String],
+) -> Result<String, String> {
+    let mut pages = Vec::with_capacity(pages_json.len());
+    for page in pages_json {
+        pages.push(
+            serde_json::from_str::<ModelListPage>(page)
+                .map_err(|_| "internal: unreadable catalog payload".to_string())?,
+        );
+    }
+    let catalog =
+        complete_catalog_result(&pages).map_err(|error| format!("invalid catalog: {error}"))?;
+    Ok(serde_json::json!({
+        "verifiedAccount": {
+            "planType": plan_type,
+            "usageBasedBilling": usage_based_billing,
+        },
+        "catalog": serde_json::to_value(catalog).map_err(|_| "internal: unreadable catalog payload".to_string())?,
+    })
+    .to_string())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--plan") {
@@ -256,27 +288,17 @@ fn main() {
             env!("CARGO_PKG_VERSION"),
         ) {
             Ok(fetched) => {
-                // Pages were schema-validated in the process layer;
-                // re-parse only to embed them as JSON values.
-                let pages: Vec<serde_json::Value> = fetched
-                    .pages_json
-                    .iter()
-                    .filter_map(|page| serde_json::from_str(page).ok())
-                    .collect();
-                if pages.len() != fetched.pages_json.len() {
-                    eprintln!("internal: unreadable catalog payload");
-                    std::process::exit(1);
+                match render_models_output(
+                    &fetched.account.plan_type,
+                    fetched.account.usage_based_billing,
+                    &fetched.pages_json,
+                ) {
+                    Ok(output) => println!("{output}"),
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(1);
+                    }
                 }
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "verifiedAccount": {
-                            "planType": fetched.account.plan_type,
-                            "usageBasedBilling": fetched.account.usage_based_billing,
-                        },
-                        "pages": pages,
-                    })
-                );
             }
             Err(error) => {
                 eprintln!("{error}");
@@ -491,5 +513,48 @@ mod tests {
         let mut input: serde_json::Value = serde_json::from_str(&original).unwrap();
         input["provider"] = serde_json::json!("codex");
         assert!(run_plan(&input.to_string()).is_err());
+    }
+
+    #[test]
+    fn models_output_is_versioned_typed_and_excludes_hidden() {
+        let page = r#"{"data":[
+            {"id":"a","model":"fixture-a","displayName":"Fixture A","description":"d","hidden":false,"isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"description":"Low","reasoningEffort":"low"}]},
+            {"id":"h","model":"fixture-hidden","displayName":"Hidden","description":"d","hidden":true,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"description":"Low","reasoningEffort":"low"}]}
+        ],"nextCursor":null}"#;
+        let output = render_models_output("plus", false, &[page.to_string()]).expect("render");
+        let value: serde_json::Value = serde_json::from_str(&output).expect("json");
+        assert_eq!(value["verifiedAccount"]["planType"], "plus");
+        assert_eq!(value["catalog"]["schemaVersion"], 1);
+        assert_eq!(value["catalog"]["status"], "complete");
+        assert_eq!(
+            value["catalog"]["models"].as_array().expect("models").len(),
+            1
+        );
+        assert_eq!(value["catalog"]["models"][0]["slug"], "fixture-a");
+        assert_eq!(value["catalog"]["models"][0]["efforts"][0]["id"], "low");
+        assert!(value.get("pages").is_none());
+    }
+
+    #[test]
+    fn models_output_empty_catalog_is_complete_and_conflicts_error() {
+        let empty = r#"{"data":[],"nextCursor":null}"#;
+        let output = render_models_output("plus", false, &[empty.to_string()]).expect("render");
+        let value: serde_json::Value = serde_json::from_str(&output).expect("json");
+        assert_eq!(value["catalog"]["status"], "complete");
+        assert_eq!(
+            value["catalog"]["models"].as_array().expect("models").len(),
+            0
+        );
+
+        let conflict_a = r#"{"data":[{"id":"x","model":"x","displayName":"X","description":"d","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"description":"Low","reasoningEffort":"low"}]}],"nextCursor":"c2"}"#;
+        let conflict_b = r#"{"data":[{"id":"x","model":"x","displayName":"X","description":"d","hidden":false,"isDefault":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"description":"High","reasoningEffort":"high"}]}],"nextCursor":null}"#;
+        let error = render_models_output(
+            "plus",
+            false,
+            &[conflict_a.to_string(), conflict_b.to_string()],
+        )
+        .expect_err("conflict must fail");
+        assert!(error.contains("conflict"), "{error}");
+        assert!(render_models_output("plus", false, &[]).is_err());
     }
 }

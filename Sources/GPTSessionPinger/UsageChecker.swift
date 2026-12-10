@@ -295,8 +295,8 @@ enum UsageChecker {
             guard let proof = verifiedAccountProof(in: object), !proof.usageBasedBilling else {
                 return nil
             }
-            guard let pages = object["pages"] as? [[String: Any]] else { return nil }
-            return ChatGPTModelCatalog.parseCodexCatalog(pages: pages)
+            guard let catalog = object["catalog"] as? [String: Any] else { return nil }
+            return ChatGPTModelCatalog.decodeCodexCatalogResult(catalog)
         } catch {
             return nil
         }
