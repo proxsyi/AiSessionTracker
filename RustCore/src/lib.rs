@@ -3,6 +3,7 @@
 pub mod claude;
 pub mod codex;
 pub mod history;
+pub mod picker;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
