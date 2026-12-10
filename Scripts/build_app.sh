@@ -14,6 +14,16 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 
 swift build -c release
 
+# Rust transport helper (Codex app-server stdio). REQUIRED: a fresh
+# locked build from the in-repo RustCore crate, bundled beside the
+# wake helper. Fails the build if cargo is unavailable or the helper
+# cannot be produced — never package a stale or missing binary. The
+# production usage path does not call it yet; the bundle must still
+# ship a signature-valid copy of exactly what was built.
+command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo is required to build ais-codex-transport." >&2; exit 1; }
+(cd RustCore && cargo build --release --locked --bin ais-codex-transport)
+test -x RustCore/target/release/ais-codex-transport || { echo "ERROR: ais-codex-transport helper was not built." >&2; exit 1; }
+
 # The combined tracker is a third, separately identified product. Building it
 # never removes either standalone app from dist or /Applications.
 rm -rf "${DIST_APP_DIR}"
@@ -23,6 +33,10 @@ mkdir -p "${APP_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/CombinedSessionTracker" "${APP_DIR}/Contents/MacOS/CombinedSessionTracker"
 cp "${BUILD_DIR}/SessionPingerWakeHelper" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
 chmod 755 "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
+# Required helper: unconditional copy so a missing build fails here
+# (set -e) instead of silently shipping an app without it.
+cp "RustCore/target/release/ais-codex-transport" "${APP_DIR}/Contents/Resources/ais-codex-transport"
+chmod 755 "${APP_DIR}/Contents/Resources/ais-codex-transport"
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
@@ -53,15 +67,18 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
     echo "Signing with identity: ${SIGN_IDENTITY}"
     if [[ "${DISTRIBUTION:-0}" == "1" ]]; then
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
+        codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     else
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
+        codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     fi
 else
     echo "WARNING: code-signing identity \"${SIGN_IDENTITY}\" not found -- using ad-hoc signing."
     echo "         The keychain will re-prompt on every update until this identity exists."
     codesign --force --sign - "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
+    codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-transport"
     codesign --force --sign - "${APP_DIR}"
 fi
 

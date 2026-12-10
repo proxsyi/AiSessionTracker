@@ -12,6 +12,10 @@ struct GPTUsageTrack: Identifiable, Equatable {
     var scope: GPTUsageScope
     var title: String
     var usedPercent: Int?
+    /// Exact provider-reported used percentage with fraction
+    /// preserved, when the source provides one (app-server path).
+    /// `usedPercent` stays the Int display value; nil for web tracks.
+    var usedPercentFraction: Double? = nil
     var remaining: Int?
     var limit: Int?
     var resetsAt: Date?
@@ -211,6 +215,88 @@ enum UsageChecker {
             fetchedAt: Date(),
             sourceWarnings: sourceWarnings
         )
+    }
+
+    /// Injectable Codex usage-refresh entry point backed by the Rust
+    /// transport bridge. Production does NOT call this yet (the web
+    /// session path in `fetchUsage` remains authoritative); tests
+    /// inject a bridge pointed at `ais-codex-transport` + a fake
+    /// app-server. Failure is a warning string, matching the existing
+    /// per-source partial-failure behavior — never a throw that could
+    /// blank the other sources.
+    static func refreshCodexTracksFromRustBridge(
+        bridge: CodexRustBridge,
+        executable: String,
+        arguments: [String] = []
+    ) async -> (tracks: [GPTUsageTrack], warning: String?) {
+        do {
+            let object = try await bridge.fetchRateLimitsJSON(executable: executable, arguments: arguments)
+            let tracks = codexTracks(fromAppServerRateLimits: object)
+            return (tracks, tracks.isEmpty ? "Codex usage returned no windows." : nil)
+        } catch {
+            return ([], "Codex usage could not be refreshed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Convert an app-server `account/rateLimits/read` result
+    /// (`rateLimits.primary/secondary` camelCase) into track shapes.
+    ///
+    /// Validation is strict — invalid windows are SKIPPED, never
+    /// clamped, rounded into validity, or guessed:
+    /// - `windowDurationMins` must be exactly 300 (5h session) or
+    ///   10080 (weekly); anything else (missing, fraction, other) is
+    ///   an unidentified/metered window and is dropped. Seconds come
+    ///   from a fixed table, never untrusted multiplication.
+    /// - `usedPercent` must be a finite JSON number in 0...100
+    ///   (bools/strings rejected). Fractions are preserved in
+    ///   `usedPercentFraction`; genuine 0 stays 0. Out-of-range is
+    ///   dropped, not clamped to a reliable-looking 0/100.
+    /// - `resetsAt` must be a finite non-negative epoch, else nil.
+    static func codexTracks(fromAppServerRateLimits object: [String: Any]) -> [GPTUsageTrack] {
+        guard let rateLimits = object["rateLimits"] as? [String: Any] else { return [] }
+        return ["primary", "secondary"].compactMap { key in
+            guard let window = rateLimits[key] as? [String: Any],
+                  let seconds = validatedWindowSeconds(window["windowDurationMins"]),
+                  let used = finiteJSONNumber(window["usedPercent"]),
+                  (0.0...100.0).contains(used) else {
+                return nil
+            }
+            let resetsAt = finiteJSONNumber(window["resetsAt"]).flatMap { $0 >= 0 ? Date(timeIntervalSince1970: $0) : nil }
+            return GPTUsageTrack(
+                id: "codex-\(key)-\(seconds)",
+                scope: .codex,
+                title: usageWindowTitle(prefix: "Codex / agentic", seconds: seconds),
+                usedPercent: Int(used),
+                usedPercentFraction: used,
+                remaining: nil,
+                limit: nil,
+                resetsAt: resetsAt,
+                windowSeconds: seconds,
+                isBlocked: used >= 100,
+                modelSlug: nil
+            )
+        }
+    }
+
+    /// Finite JSON number, or nil. Booleans (NSNumber-bridged) and
+    /// non-numeric types are rejected; NaN/infinity cannot pass.
+    private static func finiteJSONNumber(_ value: Any?) -> Double? {
+        guard let value, let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let double = number.doubleValue
+        return double.isFinite ? double : nil
+    }
+
+    /// Only the two provider-known windows, via a fixed table.
+    private static func validatedWindowSeconds(_ minutes: Any?) -> Int? {
+        guard let minutes = finiteJSONNumber(minutes) else { return nil }
+        switch minutes {
+        case 300: return 18_000
+        case 10080: return 604_800
+        default: return nil
+        }
     }
 
     static func fetchServiceStatus() async -> GPTServiceStatus? {
