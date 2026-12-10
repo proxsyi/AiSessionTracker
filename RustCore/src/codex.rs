@@ -14,12 +14,13 @@
 //! - Each `RateLimitWindow` requires `usedPercent` (int32) and optionally
 //!   carries `resetsAt` (unix seconds) and `windowDurationMins`.
 //!
-//! # Parsing boundary
+//! # Parsing
 //!
-//! This crate is dependency-free, so raw JSON text parsing is out of scope and
-//! intentionally not hand-rolled. The caller parses the response body into
-//! these typed structs (for example with serde derives at the integration
-//! site) and passes them here. No provider request is made by this module.
+//! The mirror structs carry serde derives, so the caller (see
+//! `transport`) deserializes response JSON directly into them; the
+//! conversion API below is unchanged. Envelope-level strictness
+//! (duplicate/unknown keys, id correlation, line limits) lives in
+//! `transport`, not here. No provider request is made by this module.
 //!
 //! # Conversion rules
 //!
@@ -39,6 +40,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
+
 use crate::{Provenance, Provider, Quota, Window};
 
 /// Five-hour rolling window duration reported by the backend, in minutes.
@@ -47,7 +50,8 @@ const SESSION_WINDOW_MINS: i64 = 300;
 const WEEKLY_WINDOW_MINS: i64 = 10080;
 
 /// Schema-shaped mirror of one `RateLimitWindow`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RateLimitWindow {
     /// Percent of the window already used. Required by the schema.
     pub used_percent: i32,
@@ -59,7 +63,8 @@ pub struct RateLimitWindow {
 
 /// Schema-shaped mirror of `RateLimitSnapshot`. Every field is optional in
 /// the schema; absent fields stay absent rather than being defaulted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RateLimitSnapshot {
     pub primary: Option<RateLimitWindow>,
     pub secondary: Option<RateLimitWindow>,
@@ -69,7 +74,8 @@ pub struct RateLimitSnapshot {
 }
 
 /// Schema-shaped mirror of `GetAccountRateLimitsResponse`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GetAccountRateLimitsResponse {
     /// Backward-compatible single-bucket account view.
     pub rate_limits: RateLimitSnapshot,
@@ -92,6 +98,11 @@ impl RateLimitSnapshot {
 }
 
 impl GetAccountRateLimitsResponse {
+    /// Deserialize a `GetAccountRateLimitsResponse` result payload.
+    pub fn from_json(result_json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(result_json)
+    }
+
     /// Convert the single-bucket account view (`rateLimits`) to quotas.
     /// Buckets in `rateLimitsByLimitId` are not account-wide by assumption
     /// and are left unmapped in this slice.
