@@ -34,6 +34,11 @@ final class AppState: ObservableObject {
     @Published var serviceStatus: ClaudeServiceStatus?
     /// Model slugs detected as available for this account (empty until fetched).
     @Published var availableModels: [String] = []
+    /// Rows from an injected Claude observed-model catalog playback
+    /// (offline/test-only; empty in production). Display data with
+    /// unknown billing: never written to `availableModels`, never
+    /// used as ping candidates or for lowest-usage ranking.
+    @Published var observedModels: [ClaudeObservedModel] = []
     /// The model the last successful ping actually used.
     @Published var activeModel: String?
     /// Result line for the Settings "Send test notification" button.
@@ -77,9 +82,14 @@ final class AppState: ObservableObject {
     private let fixturePingSender: FixturePingSender?
     private let notificationHandler: PingNotificationHandler?
     private let usageRefreshOverride: UsageRefreshOverride?
+    /// Offline Claude observed-catalog playback (nil in production).
+    /// A non-empty result replaces only `observedModels`; nil/empty
+    /// keeps prior rows, the stored pin, and `availableModels`.
+    private let claudeCatalogProvider: (() async -> [ClaudeObservedModel]?)?
     private var isOfflineFixture: Bool {
         scheduledDecisionProvider != nil || fixturePingSender != nil ||
-            usageRefreshOverride != nil || notificationHandler != nil
+            usageRefreshOverride != nil || notificationHandler != nil ||
+            claudeCatalogProvider != nil
     }
 
     init(settings: SettingsStore, stats: StatsStore, updatesEnabled: Bool = true,
@@ -87,7 +97,8 @@ final class AppState: ObservableObject {
          scheduledDecisionProvider: ScheduledDecisionProvider? = nil,
          fixturePingSender: FixturePingSender? = nil,
          notificationHandler: PingNotificationHandler? = nil,
-         usageRefreshOverride: UsageRefreshOverride? = nil) {
+         usageRefreshOverride: UsageRefreshOverride? = nil,
+         claudeCatalogProvider: (() async -> [ClaudeObservedModel]?)? = nil) {
         self.settings = settings
         self.stats = stats
         self.updatesEnabled = updatesEnabled
@@ -96,6 +107,7 @@ final class AppState: ObservableObject {
         self.fixturePingSender = fixturePingSender
         self.notificationHandler = notificationHandler
         self.usageRefreshOverride = usageRefreshOverride
+        self.claudeCatalogProvider = claudeCatalogProvider
         guard !isOfflineFixture else { return }
         scheduler.onFire = { [weak self] in
             Task { await self?.runScheduledPing() }
@@ -112,6 +124,18 @@ final class AppState: ObservableObject {
         NotificationCenter.default.addObserver(self, selector: #selector(handleTimeZoneChange), name: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil)
         if updatesEnabled { scheduleUpdateChecks() }
         scheduleUsageRefreshes()
+    }
+
+    /// Test entry point for the injected Claude observed-catalog
+    /// playback. Nil (unavailable/malformed) or empty results keep
+    /// prior observed rows, the stored model pin, and
+    /// `availableModels` exactly as-is; observed rows never become
+    /// ping candidates.
+    func refreshClaudeCatalogForTesting() async {
+        guard let claudeCatalogProvider,
+              let rows = await claudeCatalogProvider(),
+              !rows.isEmpty else { return }
+        observedModels = rows
     }
 
     deinit {

@@ -34,7 +34,7 @@
 //!   to pass in API calls". Alias resolution is never substituted.
 
 use crate::picker::{Billing, CatalogModel, EffortSupport, UsageEvidence};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Route tag for models normalized from a Claude Code observation.
 pub const CLAUDE_CODE_ROUTE: &str = "claude-code";
@@ -281,6 +281,43 @@ pub fn normalize_initialization_result(
     normalize_rows(rows, ClaudeModelSource::InitializationResult)
 }
 
+/// Render a normalized observation as the versioned typed result the
+/// Swift shell decodes (shape-check only; all validation already
+/// happened here). `effortSupport` distinguishes a known empty
+/// no-knob list from unknown support; `efforts` is empty for unknown.
+/// `accountSpecificProven` carries the observation's flag verbatim
+/// (always `false` from the pure parsers above).
+pub fn typed_catalog_result(observation: &ClaudeModelObservation) -> Value {
+    let models: Vec<Value> = observation
+        .entries
+        .iter()
+        .map(|entry| {
+            let (efforts, effort_support): (Vec<String>, &str) = match &entry.model.efforts {
+                EffortSupport::Known(levels) => (levels.clone(), "known"),
+                EffortSupport::Unknown => (Vec::new(), "unknown"),
+            };
+            json!({
+                "slug": entry.model.slug,
+                "title": entry.model.title,
+                "description": entry.description,
+                "resolvedModel": entry.resolved_model,
+                "efforts": efforts,
+                "effortSupport": effort_support,
+                "supportsAdaptiveThinking": entry.supports_adaptive_thinking,
+                "supportsFastMode": entry.supports_fast_mode,
+                "supportsAutoMode": entry.supports_auto_mode,
+            })
+        })
+        .collect();
+    json!({
+        "schemaVersion": 1,
+        "status": "complete",
+        "source": observation.source.label(),
+        "accountSpecificProven": observation.account_specific_proven,
+        "models": models,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +549,45 @@ mod tests {
             normalize_supported_models(&fixture),
             Err(ClaudeModelsError::MalformedRow)
         );
+    }
+
+    #[test]
+    fn typed_catalog_result_pins_the_swift_envelope_shape() {
+        let observation = normalize_supported_models(&good_supported_models()).unwrap();
+        let rendered = typed_catalog_result(&observation);
+        // This exact shape is mirrored by the Swift playback fixture
+        // (ClaudeCatalogPlaybackTests); change both together.
+        let expected = json!({
+            "schemaVersion": 1,
+            "status": "complete",
+            "source": "sdk-supportedModels",
+            "accountSpecificProven": false,
+            "models": [
+                {
+                    "slug": "claude-sonnet-4-5",
+                    "title": "Sonnet 4.5",
+                    "description": "Synthetic fixture description",
+                    "resolvedModel": null,
+                    "efforts": ["low", "medium", "high"],
+                    "effortSupport": "known",
+                    "supportsAdaptiveThinking": true,
+                    "supportsFastMode": null,
+                    "supportsAutoMode": null
+                },
+                {
+                    "slug": "sonnet",
+                    "title": "Sonnet (alias)",
+                    "description": "Alias fixture entry",
+                    "resolvedModel": "claude-sonnet-4-5",
+                    "efforts": [],
+                    "effortSupport": "known",
+                    "supportsAdaptiveThinking": null,
+                    "supportsFastMode": null,
+                    "supportsAutoMode": null
+                }
+            ]
+        });
+        assert_eq!(rendered, expected);
     }
 
     #[test]
