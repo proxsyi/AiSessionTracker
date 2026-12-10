@@ -251,13 +251,15 @@ pub struct RateLimitsFetch {
     pub rate_limits_json: String,
 }
 
-/// Test-only record of the most recently spawned child PID on this
-/// thread, set by `open_verified_session` immediately after a
-/// successful `Command::spawn`. Lets deadline/cleanup tests assert
-/// on the exact parent-observed PID instead of relying on the child
-/// writing a `.pid` file first — under load a short deadline can
-/// kill the child before Python starts, making the file race. This
-/// changes no production behavior (compiled out of release builds).
+// Test-only record of the most recently spawned child PID on this
+// thread, set by `open_verified_session` immediately after a
+// successful `Command::spawn`. Lets deadline/cleanup tests assert
+// on the exact parent-observed PID instead of relying on the child
+// writing a `.pid` file first — under load a short deadline can
+// kill the child before Python starts, making the file race. This
+// changes no production behavior (compiled out of release builds).
+// (Plain comments, not doc comments: `thread_local!` items cannot
+// carry doc comments without an unused-doc-comment warning.)
 #[cfg(test)]
 thread_local! {
     static LAST_SPAWNED_CHILD_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
