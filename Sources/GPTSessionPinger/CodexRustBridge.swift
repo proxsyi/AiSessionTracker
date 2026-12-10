@@ -1,0 +1,254 @@
+import Foundation
+
+/// Errors are FIXED, sanitized values only: no case carries helper
+/// stderr, child output, or any other untrusted string. Child stderr
+/// is discarded by the helper (`Stdio::null`) and never forwarded;
+/// helper stderr is drained and dropped here (byte count only).
+enum CodexRustBridgeError: Error, Equatable {
+    case helperMissing
+    case launchFailed
+    case timedOut
+    case outputTooLarge
+    case helperFailed
+    case invalidOutput
+}
+
+extension CodexRustBridgeError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .helperMissing: return "Rust transport helper is not bundled."
+        case .launchFailed: return "Rust transport helper could not be launched."
+        case .timedOut: return "Rust transport helper timed out."
+        case .outputTooLarge: return "Rust transport helper output exceeded its bound."
+        case .helperFailed: return "Rust transport helper failed."
+        case .invalidOutput: return "Rust transport helper returned unreadable output."
+        }
+    }
+}
+
+/// Swift bridge to the Rust `ais-codex-transport` helper — the real
+/// build boundary for the Rust app-server transport.
+///
+/// Safety contract, enforced here in addition to the helper's own:
+/// - Output capture is byte-bounded; exceeding the cap terminates
+///   the helper and fails closed.
+/// - A watchdog terminates the helper (which also self-terminates
+///   its app-server child); no unbounded wait anywhere. The
+///   watchdog stays ACTIVE until completion is claimed — it is
+///   cancelled only by the claiming path, never merely because the
+///   process exited.
+/// - Completion is event-driven: BOTH process termination and
+///   stdout EOF must have been observed before returning, so final
+///   buffered output cannot be dropped by racing termination, and
+///   a descendant holding stdout open cannot hang the bridge (the
+///   watchdog fires instead). No polling, no blocking reads in
+///   handlers.
+/// - The helper environment is an ALLOWLIST (PATH/LANG/LC_ALL/
+///   TMPDIR only), so a local sign-in problem can never silently
+///   fall back to metered API billing. The helper additionally
+///   spawns its child with a cleared environment.
+/// - Errors returned to callers are fixed sanitized cases; no
+///   helper/child stderr content ever reaches the UI layer.
+///
+/// NOT wired into `UsageChecker` production refresh yet (the web
+/// session path remains authoritative). The injectable entry point
+/// `UsageChecker.refreshCodexTracksFromRustBridge` exercises this
+/// bridge in tests against offline fakes.
+struct CodexRustBridge {
+    var helperPath: String
+    var timeout: TimeInterval = 15
+    var maxOutputBytes = 1_048_576
+
+    /// Allowlist (not denylist): the helper sees ONLY these inherited
+    /// keys. Everything else — API keys, tokens, endpoints — is
+    /// dropped, so no environment-based API billing fallback can be
+    /// triggered through the bridge.
+    private static let environmentAllowlist = ["PATH", "LANG", "LC_ALL", "TMPDIR"]
+
+    /// Bundled helper location installed by Scripts/build_app.sh
+    /// (`Contents/Resources/ais-codex-transport`, beside the wake
+    /// helper). Nil when running unbundled (tests point elsewhere).
+    static func bundledHelperPath() -> String? {
+        Bundle.main.path(forResource: "ais-codex-transport", ofType: nil)
+    }
+
+    func fetchRateLimitsJSON(executable: String, arguments: [String] = []) async throws -> [String: Any] {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: helperPath)
+            process.arguments = [executable, "\(max(1, Int(timeout)))"] + arguments
+
+            var environment: [String: String] = [:]
+            for key in Self.environmentAllowlist {
+                if let value = ProcessInfo.processInfo.environment[key] {
+                    environment[key] = value
+                }
+            }
+            process.environment = environment
+
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardOutput = stdoutPipe
+            process.standardError = stderrPipe
+
+            let state = BridgeState()
+            let maxOutput = maxOutputBytes
+
+            // Event-driven completion: resume only once BOTH exit and
+            // stdout EOF have been observed (claimed atomically in
+            // BridgeState), or when the watchdog/launch path claims
+            // first. The watchdog is cancelled exclusively by the
+            // claiming path.
+            var deadline: DispatchWorkItem!
+            func finishFromEvent() {
+                // `deadline` is captured by reference via the local
+                // below; Swift closures capture the variable, and it
+                // is assigned before any handler can fire.
+                guard state.claimEventFinish() else { return }
+                deadline.cancel()
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                if state.stdoutTooLarge {
+                    continuation.resume(throwing: CodexRustBridgeError.outputTooLarge)
+                } else if state.terminationStatus == 0 {
+                    if let object = try? JSONSerialization.jsonObject(with: state.stdoutData) as? [String: Any] {
+                        continuation.resume(returning: object)
+                    } else {
+                        continuation.resume(throwing: CodexRustBridgeError.invalidOutput)
+                    }
+                } else {
+                    // Fixed case only — helper stderr content is
+                    // never surfaced (not even sanitized).
+                    continuation.resume(throwing: CodexRustBridgeError.helperFailed)
+                }
+            }
+
+            func finishNow(_ error: CodexRustBridgeError) {
+                guard state.claimFinish() else { return }
+                deadline.cancel()
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(throwing: error)
+            }
+
+            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    state.markStdoutEOF()
+                    finishFromEvent()
+                    return
+                }
+                if case .tooLarge = state.appendStdout(chunk, cap: maxOutput) {
+                    process.terminate()
+                }
+            }
+            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                // Drain so a verbose helper cannot wedge on a full
+                // stderr pipe; count bytes only, retain nothing.
+                let chunk = handle.availableData
+                if !chunk.isEmpty {
+                    state.discardStderr(chunk.count)
+                }
+            }
+
+            deadline = DispatchWorkItem {
+                process.terminate()
+                finishNow(.timedOut)
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                deadline: .now() + timeout + 5, execute: deadline)
+
+            process.terminationHandler = { finished in
+                // Do NOT cancel the watchdog here: if a descendant
+                // keeps stdout open, EOF never arrives and the
+                // watchdog must still fire. Completion requires
+                // both events; whichever arrives second claims it.
+                state.markTerminated(status: finished.terminationStatus)
+                finishFromEvent()
+            }
+
+            do {
+                try process.run()
+            } catch {
+                finishNow(.launchFailed)
+            }
+        }
+    }
+}
+
+private final class BridgeState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stdout = Data()
+    private var finished = false
+    private var tooLarge = false
+    private var stdoutEOF = false
+    private var terminated = false
+    private var status: Int32 = -1
+
+    /// Bytes of helper stderr discarded unread. Content is never
+    /// retained, so it can never be forwarded to the UI layer.
+    /// Written only via `discardStderr` under the lock.
+    private(set) var discardedStderrBytes = 0
+
+    /// All shared flags are lock-synchronized; no unsynchronized
+    /// reads of mutable state anywhere.
+    var stdoutTooLarge: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return tooLarge
+    }
+
+    var terminationStatus: Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return status
+    }
+
+    func discardStderr(_ byteCount: Int) {
+        lock.lock(); defer { lock.unlock() }
+        discardedStderrBytes += byteCount
+    }
+
+    func markStdoutEOF() {
+        lock.lock(); defer { lock.unlock() }
+        stdoutEOF = true
+    }
+
+    func markTerminated(status: Int32) {
+        lock.lock(); defer { lock.unlock() }
+        terminated = true
+        self.status = status
+    }
+
+    /// Claim completion for the watchdog/launch paths (single-shot).
+    func claimFinish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if finished { return false }
+        finished = true
+        return true
+    }
+
+    /// Claim completion for the event path: only once BOTH process
+    /// termination and stdout EOF have been observed (single-shot).
+    func claimEventFinish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard terminated, stdoutEOF, !finished else { return false }
+        finished = true
+        return true
+    }
+
+    enum AppendOutcome { case ok, tooLarge }
+
+    func appendStdout(_ chunk: Data, cap: Int) -> AppendOutcome {
+        lock.lock(); defer { lock.unlock() }
+        if stdout.count + chunk.count > cap {
+            tooLarge = true
+            return .tooLarge
+        }
+        stdout.append(chunk)
+        return .ok
+    }
+
+    var stdoutData: Data {
+        lock.lock(); defer { lock.unlock() }
+        return stdout
+    }
+}

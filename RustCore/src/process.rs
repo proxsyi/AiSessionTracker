@@ -1,0 +1,517 @@
+//! Production process ownership for the app-server stdio transport.
+//!
+//! [`ChildTransport`] is the real `LineTransport` implementation the
+//! Swift shell reaches through the `ais-codex-transport` helper
+//! binary. It exists to satisfy the transport contract documented on
+//! `LineTransport`:
+//!
+//! - **Bounded lines before allocation**: the reader thread assembles
+//!   each line chunk-by-chunk and stops accumulating past
+//!   [`MAX_LINE_BYTES`]; an overlong line is delivered downstream as a
+//!   synthetic over-cap line so the strict parser rejects it as
+//!   `TooLong` instead of the reader buffering unboundedly.
+//! - **Real deadline**: every receive waits at most until one overall
+//!   deadline (`recv_timeout`); expiry surfaces as EOF (`Closed` in
+//!   the session, which then poisons itself).
+//! - **Child cleanup**: the child is held in a guard whose `Drop`
+//!   kills and reaps it, on success, error, and panic paths alike.
+//! - **No environment-based API billing fallback**: the child is
+//!   spawned with `env_clear()` plus a minimal `PATH` only. No API
+//!   keys or provider endpoints are inherited, so a missing local
+//!   sign-in can never silently become metered API usage.
+//!
+//! Production routing stays OFF: nothing in the shipped app calls
+//! this yet. It is exercised offline against fake app-server
+//! executables in tests (and by one Swift bridge test).
+
+use crate::transport::{LineTransport, MAX_LINE_BYTES, Session, SessionError};
+use std::io::{BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Frames per in-flight queue between reader thread and session.
+/// The queue is BOUNDED (backpressure): a child flooding lines
+/// faster than the session consumes cannot grow memory; the reader
+/// thread blocks instead, and the overall deadline still applies.
+const MAX_QUEUED_FRAMES: usize = 64;
+
+/// Strict cumulative outbound bound for this one-shot protocol:
+/// total bytes ever written to the child across the whole session.
+/// 8 KiB is far below OS pipe capacity (16 KiB+), so writes can
+/// never block on a wedged peer — the bound is enforced BEFORE any
+/// bytes of an over-budget line are written (no partial lines).
+/// One-shot usage (initialize + initialized + one read) needs
+/// ~200 bytes; even 100 model/list pages fit comfortably.
+const MAX_OUTBOUND_BYTES: usize = 8192;
+
+/// Failures from owning a child process. Session variants are already
+/// redacted (see `transport::SessionError`); spawn failures carry only
+/// the OS error, never environment or payload contents.
+#[derive(Debug)]
+pub enum ProcessError {
+    Spawn(std::io::Error),
+    Session(SessionError),
+}
+
+impl std::fmt::Display for ProcessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(error) => write!(f, "failed to launch app-server process: {error}"),
+            Self::Session(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessError {}
+
+impl From<SessionError> for ProcessError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        // Bounded reap: a killed child exits promptly; never wait
+        // forever in teardown. SIGKILL cannot be caught, so the
+        // deadline is defensive only.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+pub struct ChildTransport {
+    stdin: ChildStdin,
+    lines: Receiver<Frame>,
+    deadline: Instant,
+    broken: bool,
+    outbound_bytes: usize,
+    _child: ChildGuard,
+}
+
+/// Cumulative-outbound accounting: a line (plus its newline) may be
+/// written only if it fits ENTIRELY within the remaining budget.
+fn outbound_fits(used: usize, line_len: usize) -> bool {
+    used.saturating_add(line_len).saturating_add(1) <= MAX_OUTBOUND_BYTES
+}
+
+impl LineTransport for ChildTransport {
+    fn send_line(&mut self, line: &str) {
+        if self.broken {
+            return;
+        }
+        // Writes obey the same overall deadline as reads: never
+        // start a write at/past it (a wedged peer on the other end
+        // of a full pipe must not extend the session unboundedly).
+        if Instant::now() >= self.deadline {
+            self.broken = true;
+            return;
+        }
+        // Cumulative bound, checked before writing anything: an
+        // over-budget line writes zero bytes (never a partial
+        // line), keeping total outbound strictly below pipe
+        // capacity so write_all cannot block on a wedged peer.
+        if !outbound_fits(self.outbound_bytes, line.len()) {
+            self.broken = true;
+            return;
+        }
+        self.outbound_bytes += line.len() + 1;
+        if self.stdin.write_all(line.as_bytes()).is_err()
+            || self.stdin.write_all(b"\n").is_err()
+            || self.stdin.flush().is_err()
+        {
+            self.broken = true;
+        }
+    }
+
+    fn recv_line(&mut self) -> Option<String> {
+        if self.broken {
+            return None;
+        }
+        let remaining = self.deadline.checked_duration_since(Instant::now())?;
+        match self.lines.recv_timeout(remaining) {
+            Ok(frame) => Some(frame.into_line()),
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
+        }
+    }
+}
+
+/// One framed unit from the reader thread. Failure frames are
+/// terminal: the reader stops after sending one, and the session
+/// poisons on the resulting strict-parse error.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Frame {
+    Line(String),
+    /// Cap exceeded — returned IMMEDIATELY when accumulation crosses
+    /// the cap, without waiting for a newline.
+    TooLong,
+    /// Line bytes were not valid UTF-8. Never lossily repaired.
+    InvalidUtf8,
+    /// EOF arrived mid-line (no terminating newline): an incomplete
+    /// final frame is rejected, never accepted as a short line.
+    Incomplete,
+}
+
+impl Frame {
+    /// Map to the string handed to the strict envelope parser.
+    /// Failure frames become lines the parser rejects on sight
+    /// (`TooLong` via the pre-parse length cap; the others as
+    /// malformed JSON), so no invalid content is ever trusted.
+    fn into_line(self) -> String {
+        match self {
+            Frame::Line(line) => line,
+            Frame::TooLong => "x".repeat(MAX_LINE_BYTES + 1),
+            Frame::InvalidUtf8 | Frame::Incomplete => "{\"id\":".to_string(),
+        }
+    }
+}
+
+/// Read one frame, accumulating at most `cap` bytes. Returns `None`
+/// only on clean EOF at a frame boundary. Fails IMMEDIATELY at the
+/// cap (no waiting for a newline), rejects invalid UTF-8, and
+/// rejects an unterminated final frame at EOF.
+fn read_line_bounded(reader: &mut BufReader<impl Read>, cap: usize) -> Option<Frame> {
+    use std::io::BufRead;
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().ok()?;
+        if chunk.is_empty() {
+            // EOF: clean only at a frame boundary.
+            return if out.is_empty() {
+                None
+            } else {
+                Some(Frame::Incomplete)
+            };
+        }
+        match chunk.iter().position(|&byte| byte == b'\n') {
+            Some(pos) => {
+                out.extend_from_slice(&chunk[..pos]);
+                reader.consume(pos + 1);
+                if out.len() > cap {
+                    return Some(Frame::TooLong);
+                }
+                return Some(match String::from_utf8(out) {
+                    Ok(text) => Frame::Line(text.trim_end_matches('\r').to_string()),
+                    Err(_) => Frame::InvalidUtf8,
+                });
+            }
+            None => {
+                let len = chunk.len();
+                out.extend_from_slice(chunk);
+                reader.consume(len);
+                if out.len() > cap {
+                    // Fail immediately at the cap; do not wait for
+                    // a newline (or EOF) that may never come.
+                    return Some(Frame::TooLong);
+                }
+            }
+        }
+    }
+}
+
+/// Spawn an app-server executable and run one rate-limits read over
+/// it, returning the `account/rateLimits/read` result payload as JSON
+/// (for `codex::GetAccountRateLimitsResponse::from_json`).
+///
+/// `args` are passed verbatim to the executable (the real binary
+/// needs none; test fakes use them for mode selection). `timeout`
+/// bounds the whole session: handshake plus read.
+pub fn fetch_rate_limits_json(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+) -> Result<String, ProcessError> {
+    let mut child = Command::new(executable)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // No environment-based API billing fallback: nothing is
+        // inherited except a minimal PATH for executable lookup.
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+        .spawn()
+        .map_err(ProcessError::Spawn)?;
+    let stdin = child.stdin.take().expect("stdin piped");
+    let stdout = child.stdout.take().expect("stdout piped");
+
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Frame>(MAX_QUEUED_FRAMES);
+    thread::spawn(move || {
+        let mut reader = BufReader::with_capacity(8192, stdout);
+        while let Some(frame) = read_line_bounded(&mut reader, MAX_LINE_BYTES) {
+            let terminal = !matches!(frame, Frame::Line(_));
+            if sender.send(frame).is_err() {
+                break;
+            }
+            if terminal {
+                // Failure frames end the stream: the session will
+                // poison on the parse error; reading on would only
+                // queue bytes nobody may trust.
+                break;
+            }
+        }
+    });
+
+    let transport = ChildTransport {
+        stdin,
+        lines: receiver,
+        deadline: Instant::now() + timeout,
+        broken: false,
+        outbound_bytes: 0,
+        _child: ChildGuard(child),
+    };
+    let mut session = Session::new(transport, 1);
+    session.initialize(client_name, client_version)?;
+    session.rate_limits_json().map_err(ProcessError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::GetAccountRateLimitsResponse;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FAKE_SCRIPT: &str = r#"#!/usr/bin/python3
+import sys, json, os, time
+mode = sys.argv[1] if len(sys.argv) > 1 else "good"
+if len(sys.argv) > 2:
+    with open(sys.argv[2], "w") as fh:
+        fh.write(str(os.getpid()) + "\n")
+        fh.write("\n".join(sorted(os.environ)))
+if mode == "hang":
+    time.sleep(60)
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    if method == "initialized":
+        continue
+    rid = req.get("id")
+    if method == "initialize":
+        out = {"id": rid, "result": {}}
+    elif method == "account/rateLimits/read":
+        if mode == "badutf8":
+            sys.stdout.buffer.write(b"\xff\xfe\n")
+            sys.stdout.flush()
+            continue
+        if mode == "partial":
+            sys.stdout.write('{"id":%s,"result":{' % rid)
+            sys.stdout.flush()
+            sys.exit(0)
+        if mode == "flood":
+            sys.stdout.write("x" * 1200000 + "\n")
+            sys.stdout.flush()
+            continue
+        out = {"id": rid, "result": {"rateLimits": {
+            "primary": {"usedPercent": 25, "resetsAt": 2000, "windowDurationMins": 300},
+            "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}}
+    else:
+        out = {"id": rid, "error": {"code": -32601, "message": "unknown method"}}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#;
+
+    fn write_fake(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ais-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fake-app-server");
+        std::fs::write(&path, FAKE_SCRIPT).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn fetch(
+        fake: &std::path::Path,
+        mode: &str,
+        dump: &std::path::Path,
+        timeout: Duration,
+    ) -> Result<String, ProcessError> {
+        fetch_rate_limits_json(
+            fake,
+            &[mode.to_string(), dump.display().to_string()],
+            timeout,
+            "ai-session-tracker-core",
+            "0.1.0",
+        )
+    }
+
+    #[test]
+    fn rate_limits_against_fake_executable_without_inherited_environment() {
+        // SAFETY (test-only): the child is spawned with env_clear(),
+        // so no other test's subprocess can observe this variable;
+        // mutation window is confined to this test.
+        unsafe { std::env::set_var("AIS_TEST_SENTINEL_API_KEY", "must-not-reach-child") };
+        let fake = write_fake("good");
+        let dump = fake.with_extension("env");
+        let json = fetch(&fake, "good", &dump, Duration::from_secs(10)).unwrap();
+        let response = GetAccountRateLimitsResponse::from_json(&json).unwrap();
+        let quotas = response.quotas(100);
+        assert_eq!(quotas.len(), 2);
+        assert_eq!(quotas[0].window, crate::Window::Session);
+        assert_eq!(quotas[0].remaining_percent, Some(75.0));
+        assert_eq!(quotas[1].window, crate::Window::Weekly);
+        assert_eq!(quotas[1].remaining_percent, Some(40.0));
+
+        let contents = std::fs::read_to_string(&dump).unwrap();
+        assert!(
+            !contents.contains("AIS_TEST_SENTINEL_API_KEY"),
+            "child environment leaked parent env: {contents}"
+        );
+        unsafe { std::env::remove_var("AIS_TEST_SENTINEL_API_KEY") };
+    }
+
+    #[test]
+    fn deadline_times_out_and_kills_hanging_child() {
+        let fake = write_fake("hang");
+        let dump = fake.with_extension("pid");
+        let started = Instant::now();
+        let error = fetch(&fake, "hang", &dump, Duration::from_millis(300)).unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::Closed)),
+            "expected closed-by-deadline, got: {error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "deadline not enforced"
+        );
+
+        // Child cleanup: the fake's pid must be gone, not orphaned.
+        let pid = std::fs::read_to_string(&dump)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .to_string();
+        let probe = Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!probe.success(), "child {pid} still alive after deadline");
+    }
+
+    #[test]
+    fn outbound_bound_is_below_pipe_capacity_and_never_partials() {
+        // Strictly below OS pipe capacity (16 KiB on macOS): with a
+        // wedged reader, cumulative writes within this bound can
+        // never fill the pipe, so write_all cannot block.
+        assert!(MAX_OUTBOUND_BYTES < 16 * 1024);
+        // A line fits only entirely within the remaining budget…
+        assert!(outbound_fits(0, MAX_OUTBOUND_BYTES - 1));
+        assert!(!outbound_fits(0, MAX_OUTBOUND_BYTES));
+        // …accounting accumulates across lines (one-shot protocol).
+        assert!(outbound_fits(MAX_OUTBOUND_BYTES - 10, 9));
+        assert!(!outbound_fits(MAX_OUTBOUND_BYTES - 10, 10));
+        // Saturation-safe at the top of the range.
+        assert!(!outbound_fits(usize::MAX, usize::MAX));
+    }
+
+    fn frame_from(bytes: &[u8], cap: usize) -> Option<Frame> {
+        let mut reader = BufReader::new(std::io::Cursor::new(bytes.to_vec()));
+        read_line_bounded(&mut reader, cap)
+    }
+
+    #[test]
+    fn reader_frames_clean_lines_and_clean_eof() {
+        assert_eq!(
+            frame_from(b"abc\ndef\n", 16),
+            Some(Frame::Line("abc".to_string()))
+        );
+        assert_eq!(frame_from(b"", 16), None);
+    }
+
+    #[test]
+    fn reader_fails_immediately_at_cap_without_newline() {
+        // No newline and no EOF needed beyond the cap: accumulation
+        // crossing the cap returns TooLong at once.
+        assert_eq!(frame_from(b"abcdef", 4), Some(Frame::TooLong));
+        assert_eq!(frame_from(b"abcde\n", 4), Some(Frame::TooLong));
+        assert_eq!(
+            frame_from(b"abcd\n", 4),
+            Some(Frame::Line("abcd".to_string()))
+        );
+    }
+
+    #[test]
+    fn reader_rejects_invalid_utf8_and_incomplete_final_frame() {
+        assert_eq!(frame_from(b"\xff\xfe\n", 16), Some(Frame::InvalidUtf8));
+        assert_eq!(frame_from(b"{\"id\":1", 16), Some(Frame::Incomplete));
+    }
+
+    #[test]
+    fn invalid_utf8_child_output_is_rejected_never_lossily_accepted() {
+        let fake = write_fake("badutf8");
+        let dump = fake.with_extension("badutf8");
+        let error = fetch(&fake, "badutf8", &dump, Duration::from_secs(10)).unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::Malformed(_))),
+            "expected Malformed, got: {error}"
+        );
+    }
+
+    #[test]
+    fn incomplete_final_frame_from_child_is_rejected() {
+        let fake = write_fake("partial");
+        let dump = fake.with_extension("partial");
+        let started = Instant::now();
+        let error = fetch(&fake, "partial", &dump, Duration::from_secs(10)).unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::Malformed(_))),
+            "expected Malformed, got: {error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "incomplete frame not detected promptly"
+        );
+    }
+
+    #[test]
+    fn overlong_child_line_is_rejected_by_strict_parser() {
+        let fake = write_fake("flood");
+        let dump = fake.with_extension("flood");
+        let error = fetch(&fake, "flood", &dump, Duration::from_secs(10)).unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(SessionError::TooLong { .. })),
+            "expected TooLong, got: {error}"
+        );
+
+        // Output-cap teardown must also leave no child behind: the
+        // session poisons on TooLong, the transport drops, and the
+        // guard kills + reaps the flooding child.
+        let pid = std::fs::read_to_string(&dump)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .to_string();
+        let probe = Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            !probe.success(),
+            "flooding child {pid} still alive after cap"
+        );
+    }
+}

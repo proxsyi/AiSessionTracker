@@ -6,6 +6,7 @@ pub mod discovery;
 pub mod history;
 pub mod picker;
 pub mod ping;
+pub mod process;
 pub mod schedule;
 pub mod transport;
 
