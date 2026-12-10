@@ -558,7 +558,18 @@ impl<T: LineTransport> Session<T> {
     pub fn model_list_pages_json(&mut self) -> Result<Vec<String>, SessionError> {
         let mut pages = Vec::new();
         let mut cursor: Option<String> = None;
+        // Cursors already sent: a repeated cursor is cyclic/stale
+        // pagination, detected immediately instead of looping to
+        // the page cap (or the process layer's outbound bound).
+        let mut seen_cursors: Vec<String> = Vec::new();
         loop {
+            if let Some(sent_cursor) = &cursor {
+                if seen_cursors.contains(sent_cursor) {
+                    self.failure = Some(SessionError::PaginationLimit);
+                    return Err(SessionError::PaginationLimit);
+                }
+                seen_cursors.push(sent_cursor.clone());
+            }
             let result = self.call(|id| model_list_request(id, cursor.as_deref(), true, None))?;
             let next_cursor = match result.get("nextCursor") {
                 None | Some(Value::Null) => None,
@@ -1031,7 +1042,10 @@ mod tests {
             session.model_list_pages_json().unwrap_err(),
             SessionError::PaginationLimit
         );
-        assert_eq!(session.transport().sent.len(), MAX_MODEL_LIST_PAGES);
+        // Cyclic cursor detected on the repeat: first page (no
+        // cursor) plus one request with cursor "again" — never a
+        // third identical request.
+        assert_eq!(session.transport().sent.len(), 2);
     }
 
     // -- unusable state, notice bound, redaction ------------------------------
