@@ -5,6 +5,7 @@ pub mod codex;
 pub mod history;
 pub mod picker;
 pub mod ping;
+pub mod schedule;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
