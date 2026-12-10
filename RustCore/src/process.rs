@@ -251,6 +251,28 @@ pub struct RateLimitsFetch {
     pub rate_limits_json: String,
 }
 
+/// Test-only record of the most recently spawned child PID on this
+/// thread, set by `open_verified_session` immediately after a
+/// successful `Command::spawn`. Lets deadline/cleanup tests assert
+/// on the exact parent-observed PID instead of relying on the child
+/// writing a `.pid` file first — under load a short deadline can
+/// kill the child before Python starts, making the file race. This
+/// changes no production behavior (compiled out of release builds).
+#[cfg(test)]
+thread_local! {
+    static LAST_SPAWNED_CHILD_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn reset_observed_child_pid() {
+    LAST_SPAWNED_CHILD_PID.with(|pid| pid.set(None));
+}
+
+#[cfg(test)]
+fn observed_child_pid() -> Option<u32> {
+    LAST_SPAWNED_CHILD_PID.with(|pid| pid.get())
+}
+
 /// Spawn an app-server executable, initialize, and prove ChatGPT
 /// account identity via `account/read`. Shared auth gate for the
 /// rate-limits and catalog reads: rejection poisons through
@@ -280,6 +302,8 @@ fn open_verified_session(
         .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
         .spawn()
         .map_err(ProcessError::Spawn)?;
+    #[cfg(test)]
+    LAST_SPAWNED_CHILD_PID.with(|pid| pid.set(Some(child.id())));
     let stdin = child.stdin.take().expect("stdin piped");
     let stdout = child.stdout.take().expect("stdout piped");
 
@@ -392,6 +416,7 @@ mod tests {
     use super::*;
     use crate::codex::GetAccountRateLimitsResponse;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     const FAKE_SCRIPT: &str = r#"#!/usr/bin/python3
 import sys, json, os, time
@@ -481,9 +506,25 @@ for line in sys.stdin:
     sys.stdout.flush()
 "#;
 
+    // Each fake-script creation gets its own unique directory.
+    // Parallel tests previously shared `ais-<pid>-<tag>` (same tag
+    // across tests), so a concurrent rewrite could truncate the
+    // script while another test was executing it (nondeterministic
+    // "malformed line" failures). Monotonic counter + create_dir
+    // retry makes every fixture path private to its test.
+    static FAKE_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     fn write_fake(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ais-{}-{tag}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = loop {
+            let n = FAKE_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                std::env::temp_dir().join(format!("ais-{}-{tag}-{}", std::process::id(), n));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create fake dir {}: {error}", candidate.display()),
+            }
+        };
         let path = dir.join("fake-app-server");
         std::fs::write(&path, FAKE_SCRIPT).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -536,6 +577,7 @@ for line in sys.stdin:
     fn deadline_times_out_and_kills_hanging_child() {
         let fake = write_fake("hang");
         let dump = fake.with_extension("pid");
+        reset_observed_child_pid();
         let started = Instant::now();
         let error = fetch(&fake, "hang", &dump, Duration::from_millis(300)).unwrap_err();
         assert!(
@@ -547,13 +589,12 @@ for line in sys.stdin:
             "deadline not enforced"
         );
 
-        // Child cleanup: the fake's pid must be gone, not orphaned.
-        let pid = std::fs::read_to_string(&dump)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .trim()
+        // Child cleanup: the parent-observed PID from spawn (same
+        // thread) must be gone, not orphaned. Not read from the
+        // child's .pid file: under load the 300ms deadline can kill
+        // the child before Python writes it.
+        let pid = observed_child_pid()
+            .expect("spawn must record the child PID for this test")
             .to_string();
         let probe = Command::new("/bin/kill")
             .args(["-0", &pid])
