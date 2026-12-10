@@ -5,11 +5,12 @@
 //! Field shapes verified against the locally generated schema for the
 //! installed Codex CLI (0.166.0, `app-server generate-json-schema`,
 //! `v2/ModelListResponse.json`); no provider request was made. Like the
-//! other adapters in this crate, this is a dependency-free typed mirror:
-//! raw JSON parsing is the caller's boundary, and only the fields the
-//! conversion consumes are modeled. Unmodeled optional response fields
-//! (service tiers, upgrade info, access programs, modalities, …) do not
-//! affect catalog conversion.
+//! other adapters in this crate, this is a typed mirror with serde
+//! derives for the fields the conversion consumes; unmodeled optional
+//! response fields (service tiers, upgrade info, access programs,
+//! modalities, …) are tolerated by serde and do not affect catalog
+//! conversion. Envelope-level strictness (duplicate/unknown keys, id
+//! correlation, line limits) lives in `transport`, not here.
 //!
 //! # `model/list` is neither billing nor usage evidence
 //!
@@ -59,7 +60,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::picker::{Billing, CatalogModel, EffortSupport, UsageEvidence};
 
 /// One `supportedReasoningEfforts` entry (`ReasoningEffortOption`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReasoningEffortOption {
     pub description: String,
     pub reasoning_effort: String,
@@ -67,7 +69,8 @@ pub struct ReasoningEffortOption {
 
 /// One discovered model (`Model` in the schema). Only the fields the
 /// catalog conversion consumes are modeled.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiscoveredModel {
     /// Canonical slug (`model` field), e.g. `gpt-5.3-mini`.
     pub model: String,
@@ -80,7 +83,8 @@ pub struct DiscoveredModel {
 }
 
 /// One `model/list` response page (`ModelListResponse`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelListPage {
     pub data: Vec<DiscoveredModel>,
     /// Opaque pagination cursor; the caller passes it to the next call.
