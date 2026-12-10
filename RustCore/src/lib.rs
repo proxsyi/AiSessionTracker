@@ -2,6 +2,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod discovery;
 pub mod history;
 pub mod picker;
 pub mod ping;
