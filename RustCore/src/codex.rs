@@ -369,10 +369,6 @@ pub enum CodexAllowanceFetchError {
     Transport(crate::transport::SessionError),
     Malformed,
     AccountMismatch,
-    /// The response carried no usable account identity, so no
-    /// observation can be truthfully bound to the selected
-    /// account. Fail closed; never stamp the caller's scope.
-    UnboundIdentity,
 }
 
 impl From<crate::transport::SessionError> for CodexAllowanceFetchError {
@@ -381,23 +377,197 @@ impl From<crate::transport::SessionError> for CodexAllowanceFetchError {
     }
 }
 
-/// Read `account/rateLimits/read` over an initialized session and
-/// convert the reported windows to typed observations bound to
-/// the account identified by the response itself. The response
-/// must carry a non-blank `accountId`; it becomes the stamped
-/// scope only after matching the caller's selected scope. An
-/// absent or blank identity fails closed as
-/// [`CodexAllowanceFetchError::UnboundIdentity`] — the caller's
-/// selected scope is a cross-check, never a source of identity,
-/// and no claim is made that the protocol always provides one.
-/// Absent windows stay absent in the result. This seam does not
-/// prove subscription auth — callers run the existing
-/// `account/read` verification first.
-pub fn fetch_codex_allowance_observations<T: LineTransport>(
+/// Outcome of one read-only allowance read. `Bound` snapshots are
+/// tied to the account identity the response itself reported;
+/// `SessionOnly` readings carry reported quotas with no account
+/// binding at all — they can never be stamped, stored under a
+/// selected account, or fed to ranking/auto/ping selection.
+///
+/// The kind is private and the only constructor is the fetch path
+/// below: external callers cannot manufacture a `Bound` read (with
+/// any scope, even an empty observation list) and there is no
+/// public serializer that attaches an arbitrary scope. `Debug`
+/// never prints the response-reported scope.
+#[derive(Clone, PartialEq)]
+pub struct CodexAllowanceRead {
+    kind: CodexAllowanceReadKind,
+}
+
+#[derive(Clone, PartialEq)]
+enum CodexAllowanceReadKind {
+    Bound {
+        account_scope: String,
+        observations: Vec<CodexAllowanceObservation>,
+    },
+    SessionOnly {
+        quotas: Vec<Quota>,
+    },
+}
+
+impl std::fmt::Debug for CodexAllowanceRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            CodexAllowanceReadKind::Bound { observations, .. } => f
+                .debug_struct("CodexAllowanceRead::Bound")
+                .field("account_scope", &"<redacted>")
+                .field("observations", observations)
+                .finish(),
+            CodexAllowanceReadKind::SessionOnly { quotas } => f
+                .debug_struct("CodexAllowanceRead::SessionOnly")
+                .field("quotas", quotas)
+                .finish(),
+        }
+    }
+}
+
+impl CodexAllowanceRead {
+    fn bound(account_scope: String, observations: Vec<CodexAllowanceObservation>) -> Self {
+        Self {
+            kind: CodexAllowanceReadKind::Bound {
+                account_scope,
+                observations,
+            },
+        }
+    }
+
+    fn session_only(quotas: Vec<Quota>) -> Self {
+        Self {
+            kind: CodexAllowanceReadKind::SessionOnly { quotas },
+        }
+    }
+
+    /// Response-reported scope for bound reads; `None` for
+    /// session-only readings, which have no identity to expose.
+    pub fn bound_account_scope(&self) -> Option<&str> {
+        match &self.kind {
+            CodexAllowanceReadKind::Bound { account_scope, .. } => Some(account_scope),
+            CodexAllowanceReadKind::SessionOnly { .. } => None,
+        }
+    }
+
+    /// Validated observations for bound reads; `None` for
+    /// session-only readings, so unbound data cannot
+    /// accidentally flow into persistence or ranking inputs.
+    pub fn bound_observations(&self) -> Option<&[CodexAllowanceObservation]> {
+        match &self.kind {
+            CodexAllowanceReadKind::Bound { observations, .. } => Some(observations),
+            CodexAllowanceReadKind::SessionOnly { .. } => None,
+        }
+    }
+
+    /// Session-only quotas; `None` for bound reads.
+    pub fn session_only_quotas(&self) -> Option<&[Quota]> {
+        match &self.kind {
+            CodexAllowanceReadKind::Bound { .. } => None,
+            CodexAllowanceReadKind::SessionOnly { quotas } => Some(quotas),
+        }
+    }
+
+    pub fn is_bound(&self) -> bool {
+        matches!(self.kind, CodexAllowanceReadKind::Bound { .. })
+    }
+
+    /// Render the typed helper envelope consumed by the Swift
+    /// decoder front-door. This is the only public serializer,
+    /// and it serializes reads produced by the verified fetch
+    /// path above. Bound envelopes carry the validated
+    /// `accountScope`; session-only envelopes carry no identity
+    /// key whatsoever.
+    pub fn envelope(&self) -> serde_json::Value {
+        match &self.kind {
+            CodexAllowanceReadKind::Bound {
+                account_scope,
+                observations,
+            } => bound_allowance_envelope(account_scope, observations),
+            CodexAllowanceReadKind::SessionOnly { quotas } => {
+                session_only_allowance_envelope(quotas)
+            }
+        }
+    }
+}
+
+fn allowance_window_name(window: Window) -> Option<&'static str> {
+    match window {
+        Window::Session => Some("session"),
+        Window::Weekly => Some("weekly"),
+        _ => None,
+    }
+}
+
+fn allowance_row(
+    window: Window,
+    remaining_percent: f64,
+    resets_at_unix: Option<i64>,
+    observed_at_unix: i64,
+) -> Option<serde_json::Value> {
+    let name = allowance_window_name(window)?;
+    if !remaining_percent.is_finite() || !(0.0..=100.0).contains(&remaining_percent) {
+        return None;
+    }
+    Some(serde_json::json!({
+        "window": name,
+        "remainingPercent": remaining_percent,
+        "resetsAtUnix": resets_at_unix,
+        "observedAtUnix": observed_at_unix,
+    }))
+}
+
+/// Versioned envelope for validated account-bound snapshots
+/// (mirrored by the Swift `CodexAllowanceEnvelopeDecoder` tests).
+/// Private: public scope-attaching serialization would let
+/// callers forge a bound snapshot without response verification.
+fn bound_allowance_envelope(
+    account_scope: &str,
+    observations: &[CodexAllowanceObservation],
+) -> serde_json::Value {
+    serde_json::json!({
+        "schemaVersion": CODEX_ALLOWANCE_SCHEMA_VERSION,
+        "status": "complete",
+        "route": CODEX_TERMINAL_ROUTE,
+        "accountScope": account_scope,
+        "observations": observations
+            .iter()
+            .filter_map(|o| {
+                allowance_row(o.window, o.remaining_percent, o.resets_at_unix, o.observed_at_unix)
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Versioned envelope for strictly session-only readings: same
+/// row shape, `sessionOnly` status, and deliberately no
+/// `accountScope` key. Private for the same reason as above —
+/// only `CodexAllowanceRead::envelope` serializes reads.
+fn session_only_allowance_envelope(quotas: &[Quota]) -> serde_json::Value {
+    serde_json::json!({
+        "schemaVersion": CODEX_ALLOWANCE_SCHEMA_VERSION,
+        "status": "sessionOnly",
+        "route": CODEX_TERMINAL_ROUTE,
+        "observations": quotas
+            .iter()
+            .filter_map(|q| {
+                let remaining = q.remaining_percent?;
+                allowance_row(q.window, remaining, q.resets_at_unix, q.observed_at_unix)
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Read `account/rateLimits/read` over an initialized session.
+/// Identity comes from the response, never from the caller: a
+/// non-blank `accountId` becomes the bound scope only after
+/// matching the caller's selected scope (mismatch fails the whole
+/// read); an absent or blank identity yields strictly
+/// session-only readings with no account binding. No claim is
+/// made that the protocol always provides an account id. Absent
+/// windows stay absent. This seam does not prove subscription
+/// auth — callers run the existing `account/read` verification
+/// first.
+pub fn fetch_codex_allowance_read<T: LineTransport>(
     session: &mut Session<T>,
     expected_account_scope: &str,
     observed_at_unix: i64,
-) -> Result<Vec<CodexAllowanceObservation>, CodexAllowanceFetchError> {
+) -> Result<CodexAllowanceRead, CodexAllowanceFetchError> {
     let expected_scope = expected_account_scope.trim();
     if expected_scope.is_empty() {
         return Err(CodexAllowanceFetchError::EmptyScope);
@@ -405,33 +575,39 @@ pub fn fetch_codex_allowance_observations<T: LineTransport>(
     let result_json = session.rate_limits_json()?;
     let response = GetAccountRateLimitsResponse::from_json(&result_json)
         .map_err(|_| CodexAllowanceFetchError::Malformed)?;
-    // Identity comes from the response, never from the caller.
-    let account_scope = match response.account_id.as_deref().map(str::trim) {
-        Some(scope) if !scope.is_empty() => scope.to_string(),
-        _ => return Err(CodexAllowanceFetchError::UnboundIdentity),
+    let quotas = response.quotas(observed_at_unix);
+    let reported_scope = response
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty());
+    let Some(account_scope) = reported_scope else {
+        return Ok(CodexAllowanceRead::session_only(quotas));
     };
     if account_scope != expected_scope {
         return Err(CodexAllowanceFetchError::AccountMismatch);
     }
-    Ok(response
-        .quotas(observed_at_unix)
-        .into_iter()
-        .filter_map(|quota| {
-            let remaining = quota.remaining_percent?;
-            remaining
-                .is_finite()
-                .then_some((quota.window, remaining, quota.resets_at_unix))
-        })
-        .map(|(window, remaining_percent, resets_at_unix)| {
-            CodexAllowanceObservation::from_reported(
-                &account_scope,
-                window,
-                remaining_percent,
-                resets_at_unix,
-                observed_at_unix,
-            )
-        })
-        .collect())
+    Ok(CodexAllowanceRead::bound(
+        account_scope.to_string(),
+        quotas
+            .into_iter()
+            .filter_map(|quota| {
+                let remaining = quota.remaining_percent?;
+                remaining
+                    .is_finite()
+                    .then_some((quota.window, remaining, quota.resets_at_unix))
+            })
+            .map(|(window, remaining_percent, resets_at_unix)| {
+                CodexAllowanceObservation::from_reported(
+                    account_scope,
+                    window,
+                    remaining_percent,
+                    resets_at_unix,
+                    observed_at_unix,
+                )
+            })
+            .collect(),
+    ))
 }
 
 fn window_quota(window: RateLimitWindow, observed_at_unix: i64) -> Option<Quota> {
@@ -1029,8 +1205,14 @@ mod tests {
         let mut session = allowance_session(
             r#"{"rateLimits":{"primary":{"usedPercent":30,"resetsAt":4600,"windowDurationMins":300},"secondary":{"usedPercent":80,"windowDurationMins":10080}},"accountId":"acct-fixture"}"#,
         );
-        let fetched =
-            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap();
+        let fetched = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        assert!(
+            fetched.is_bound(),
+            "identity-bearing response must read as Bound"
+        );
+        assert_eq!(fetched.bound_account_scope(), Some("acct-fixture"));
+        assert!(fetched.session_only_quotas().is_none());
+        let fetched = fetched.bound_observations().unwrap();
         assert_eq!(fetched.len(), 2);
         let session_obs = fetched
             .iter()
@@ -1046,9 +1228,42 @@ mod tests {
         assert_eq!(weekly_obs.resets_at_unix, None, "absent reset stays absent");
 
         let mut book = CodexAllowanceBook::new(CODEX_TERMINAL_ROUTE, "acct-fixture").unwrap();
-        book.accept_all(&fetched, 1000, 3600).unwrap();
+        book.accept_all(fetched, 1000, 3600).unwrap();
         assert!(book.observation(Window::Session, 1000, 3600).is_some());
         assert!(book.observation(Window::Weekly, 1000, 3600).is_some());
+    }
+
+    #[test]
+    fn envelopes_pin_the_swift_decoder_contract() {
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":30,"resetsAt":4600,"windowDurationMins":300}},"accountId":"acct-fixture"}"#,
+        );
+        let bound = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        let envelope = bound.envelope();
+        assert_eq!(envelope["schemaVersion"], 1);
+        assert_eq!(envelope["status"], "complete");
+        assert_eq!(envelope["route"], CODEX_TERMINAL_ROUTE);
+        assert_eq!(envelope["accountScope"], "acct-fixture");
+        let rows = envelope["observations"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["window"], "session");
+        assert_eq!(rows[0]["remainingPercent"], 70.0);
+        assert_eq!(rows[0]["resetsAtUnix"], 4600);
+        assert_eq!(rows[0]["observedAtUnix"], 1000);
+
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":30,"resetsAt":4600,"windowDurationMins":300}}}"#,
+        );
+        let session_only = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        let envelope = session_only.envelope();
+        assert_eq!(envelope["schemaVersion"], 1);
+        assert_eq!(envelope["status"], "sessionOnly");
+        assert_eq!(envelope["route"], CODEX_TERMINAL_ROUTE);
+        assert!(
+            envelope.get("accountScope").is_none(),
+            "session-only envelope must carry no identity key"
+        );
+        assert_eq!(envelope["observations"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -1056,15 +1271,14 @@ mod tests {
         let mut session = allowance_session(
             r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":"acct-other-SECRET-MARKER"}"#,
         );
-        let err =
-            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap_err();
+        let err = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap_err();
         assert_eq!(err, CodexAllowanceFetchError::AccountMismatch);
         assert!(!format!("{err:?}").contains("SECRET-MARKER"));
 
         let mut session = allowance_session("{}");
         let sent_before = session.transport().sent.len();
         assert_eq!(
-            fetch_codex_allowance_observations(&mut session, "  ", 1000),
+            fetch_codex_allowance_read(&mut session, "  ", 1000),
             Err(CodexAllowanceFetchError::EmptyScope)
         );
         assert_eq!(
@@ -1079,20 +1293,24 @@ mod tests {
         let mut session = allowance_session(
             r#"{"rateLimits":{"primary":{"usedPercent":"SECRET-MARKER","windowDurationMins":300}}}"#,
         );
-        let err =
-            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap_err();
+        let err = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap_err();
         assert_eq!(err, CodexAllowanceFetchError::Malformed);
         assert!(!format!("{err:?}").contains("SECRET-MARKER"));
 
-        // Valid but windowless snapshot (identity present): no
-        // observations, no guesses. Without a usable identity the
-        // same payload fails closed as unbound instead of being
-        // stamped with the caller's selected scope.
+        // Valid but windowless snapshot (identity present): bound
+        // authoritative absence — zero observations, scope retained.
+        // Without a usable identity the same payloads are strictly
+        // session-only readings, never stamped with caller's scope.
         let mut session = allowance_session(r#"{"rateLimits":{},"accountId":"acct-fixture"}"#);
+        let windowless = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
         assert!(
-            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000)
-                .unwrap()
-                .is_empty()
+            windowless.is_bound(),
+            "windowless identified read must be Bound empty"
+        );
+        assert_eq!(windowless.bound_account_scope(), Some("acct-fixture"));
+        assert!(
+            windowless.bound_observations().unwrap().is_empty(),
+            "authoritative absence: bound with zero observations"
         );
         for payload in [
             r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}"#,
@@ -1100,20 +1318,83 @@ mod tests {
             r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":null}"#,
         ] {
             let mut session = allowance_session(payload);
-            assert_eq!(
-                fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000),
-                Err(CodexAllowanceFetchError::UnboundIdentity),
-                "absent/blank identity must fail closed: {payload}"
+            let read = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+            assert!(
+                !read.is_bound(),
+                "identity-less read must be SessionOnly: {payload}"
             );
+            assert_eq!(read.bound_account_scope(), None);
+            assert_eq!(
+                read.bound_observations(),
+                None,
+                "unbound readings expose no observations to persist or rank: {payload}"
+            );
+            // Truthful partial data, explicitly unbound: one
+            // reported quota, no scope anywhere to stamp.
+            let quotas = read.session_only_quotas().unwrap();
+            assert_eq!(quotas.len(), 1, "payload: {payload}");
+            assert_eq!(quotas[0].window, Window::Session);
+            assert_eq!(quotas[0].remaining_percent, Some(90.0));
         }
         // Malformed identity type is a malformed payload, not unbound.
         let mut session = allowance_session(
             r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":12345}"#,
         );
         assert_eq!(
-            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000),
+            fetch_codex_allowance_read(&mut session, "acct-fixture", 1000),
             Err(CodexAllowanceFetchError::Malformed)
         );
+    }
+
+    #[test]
+    fn bound_read_debug_redacts_response_scope() {
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":300}},"accountId":"acct-SECRET-MARKER"}"#,
+        );
+        let read = fetch_codex_allowance_read(&mut session, "acct-SECRET-MARKER", 1000).unwrap();
+        let debug = format!("{read:?}");
+        assert!(
+            !debug.contains("SECRET-MARKER") && !debug.contains("acct-SECRET"),
+            "read Debug must not show the response scope: {debug}"
+        );
+        assert!(debug.contains("<redacted>"));
+        // The validated scope is available only via the explicit
+        // accessor / serialized envelope, never via Debug.
+        assert_eq!(read.bound_account_scope(), Some("acct-SECRET-MARKER"));
+        let observations = read.bound_observations().unwrap();
+        assert!(!format!("{observations:?}").contains("SECRET-MARKER"));
+    }
+
+    #[test]
+    fn session_only_read_cannot_enter_book_or_ranking_inputs() {
+        // Seed a book from a bound read (the only persistence path:
+        // `bound_observations()` into the book).
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":300}},"accountId":"acct-fixture"}"#,
+        );
+        let bound = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        let mut book = CodexAllowanceBook::new(CODEX_TERMINAL_ROUTE, "acct-fixture").unwrap();
+        book.accept_all(bound.bound_observations().unwrap(), 1000, 3600)
+            .unwrap();
+
+        // A later identity-less read (would report 1% remaining if
+        // it were wrongly trusted) exposes nothing a consumer can
+        // persist or rank, so the verified book value is untouched.
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":99,"windowDurationMins":300}}}"#,
+        );
+        let session_only = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        assert!(!session_only.is_bound());
+        assert_eq!(session_only.bound_observations(), None);
+        assert_eq!(session_only.bound_account_scope(), None);
+        let stored = book
+            .observation(Window::Session, 1000, 3600)
+            .expect("bound value remains stored");
+        assert_eq!(stored.remaining_percent, 70.0);
+        assert_eq!(stored.account_scope, "acct-fixture");
+        let envelope = session_only.envelope();
+        assert_eq!(envelope["status"], "sessionOnly");
+        assert!(envelope.get("accountScope").is_none());
     }
 
     #[test]
