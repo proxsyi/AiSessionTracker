@@ -433,11 +433,22 @@ fn display_model_name(slug: &str) -> String {
     slug.replace('-', " ").to_uppercase()
 }
 fn capitalize(word: &str) -> String {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-        .unwrap_or_default()
+    let mut title = String::with_capacity(word.len());
+    let mut starts_word = true;
+    for character in word.chars() {
+        if character.is_alphanumeric() {
+            if starts_word {
+                title.extend(character.to_uppercase());
+            } else {
+                title.extend(character.to_lowercase());
+            }
+            starts_word = false;
+        } else {
+            title.push(character);
+            starts_word = character != '\'' && character != '’';
+        }
+    }
+    title
 }
 
 #[cfg(test)]
@@ -542,6 +553,30 @@ mod tests {
         assert_eq!(parsed.tracks.len(), 1);
         assert_eq!(parsed.tracks[0].remaining, Some(17));
         assert_eq!(parsed.tracks[0].used_percent, None);
+    }
+
+    #[test]
+    fn fallback_feature_titles_match_swift_capitalized_casing() {
+        let payload = serde_json::json!({
+            "limits_progress": [{"feature_name": "WEB_SEARCH", "remaining": 1, "limit": 2}]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        assert_eq!(parsed.tracks[0].title, "Web Search");
+    }
+
+    #[test]
+    fn fallback_feature_titles_capitalize_after_punctuation() {
+        for (feature, expected) in [
+            ("WEB-SEARCH", "Web-Search"),
+            ("MIXED.case", "Mixed.Case"),
+            ("O'REILLY", "O'reilly"),
+        ] {
+            let payload = serde_json::json!({
+                "limits_progress": [{"feature_name": feature, "remaining": 1, "limit": 2}]
+            });
+            let parsed = parse_conversation_init(&payload, 100);
+            assert_eq!(parsed.tracks[0].title, expected, "{feature}");
+        }
     }
 
     #[test]
