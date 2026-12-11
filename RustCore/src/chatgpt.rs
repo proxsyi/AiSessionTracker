@@ -546,6 +546,47 @@ mod tests {
     }
 
     #[test]
+    fn boolean_relative_reset_aliases_share_observation_anchor_across_track_families() {
+        let observed_at = 1_800_000_000;
+        let fixtures = [
+            serde_json::json!({
+                "model_limits": {"gpt-5": {"remaining": 1, "limit": 4, "reset_after": true}},
+                "limits_progress": [{"feature_name": "deep_research", "remaining": 1, "reset_after_seconds": false}],
+                "message_usage": {"remaining_messages": 1, "message_limit": 4, "reset_after": true}
+            }),
+            serde_json::json!({
+                "model_limits": {"gpt-5-mini": {"remaining": 1, "limit": 4, "reset_after_seconds": false}},
+                "limits_progress": [{"feature_name": "image_gen", "remaining": 1, "reset_after": true}],
+                "messages_usage": {"remaining_messages": 1, "message_limit": 4, "reset_after_seconds": false}
+            }),
+        ];
+        let tracks: Vec<_> = fixtures
+            .iter()
+            .flat_map(|payload| parse_conversation_init(payload, observed_at).tracks)
+            .collect();
+        let expected = [
+            ("model-gpt-5", observed_at + 1),
+            ("feature-deep-research", observed_at),
+            ("chatgpt-message-usage", observed_at + 1),
+            ("model-gpt-5-mini", observed_at),
+            ("feature-image-generation", observed_at + 1),
+            ("chatgpt-message-usage", observed_at),
+        ];
+
+        assert_eq!(tracks.len(), expected.len());
+        for (id, reset) in expected {
+            assert_eq!(
+                tracks
+                    .iter()
+                    .filter(|track| track.id == id && track.resets_at_unix == Some(reset))
+                    .count(),
+                1,
+                "expected exactly one anchored reset for {id} at {reset}"
+            );
+        }
+    }
+
+    #[test]
     fn relative_reset_after_seconds_uses_the_supplied_observation_time() {
         let payload = serde_json::json!({
             "limits_progress": [{"feature_name": "deep_research", "remaining": 2, "reset_after_seconds": 3600}]

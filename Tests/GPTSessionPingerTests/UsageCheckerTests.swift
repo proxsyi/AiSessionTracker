@@ -243,6 +243,37 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(globalReset, observedAt.addingTimeInterval(120))
     }
 
+    func testChatGPTBooleanRelativeResetAliasesShareAnInjectedObservationTime() throws {
+        let observedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let fixtures = [
+            Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_after":true}},"limits_progress":[{"feature_name":"deep_research","remaining":1,"reset_after_seconds":false}],"message_usage":{"remaining_messages":1,"message_limit":4,"reset_after":true}}"#.utf8),
+            Data(#"{"model_limits":{"gpt-5-mini":{"remaining":1,"limit":4,"reset_after_seconds":false}},"limits_progress":[{"feature_name":"image_gen","remaining":1,"reset_after":true}],"messages_usage":{"remaining_messages":1,"message_limit":4,"reset_after_seconds":false}}"#.utf8)
+        ]
+        let expected: [(String, TimeInterval)] = [
+            ("model-gpt-5", 1),
+            ("feature-deep-research", 0),
+            ("chatgpt-message-usage", 1),
+            ("model-gpt-5-mini", 0),
+            ("feature-image-generation", 1),
+            ("chatgpt-message-usage", 0)
+        ]
+
+        let tracks = try fixtures.flatMap { data in
+            UsageChecker.parseChatGPTTracks(
+                try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]),
+                observedAt: observedAt
+            )
+        }
+
+        XCTAssertEqual(tracks.count, expected.count)
+        for (id, offset) in expected {
+            XCTAssertEqual(
+                tracks.filter { $0.id == id && $0.resetsAt == observedAt.addingTimeInterval(offset) }.count,
+                1
+            )
+        }
+    }
+
     func testChatGPTBooleanResetValuesUseNSNumberAndWallClockDates() throws {
         let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_at":true},"gpt-5-mini":{"remaining":1,"limit":4,"reset_at":false},"gpt-4.1":{"remaining":1,"limit":4,"reset_after":true},"gpt-4.1-mini":{"remaining":1,"limit":4,"reset_after":false},"gpt-4o":{"remaining":1,"limit":4,"resets_at":true},"gpt-4o-mini":{"remaining":1,"limit":4,"reset_time":false},"gpt-4.1-nano":{"remaining":1,"limit":4,"reset_after_seconds":true}}}"#.utf8)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
