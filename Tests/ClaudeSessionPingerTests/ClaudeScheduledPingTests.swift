@@ -261,6 +261,33 @@ final class ClaudeScheduledPingTests: XCTestCase {
         XCTAssertTrue(spy.notifications.contains("ping-failure"), "real errors keep the existing failure alert")
     }
 
+    /// In-flight rejection after a ready preflight: the plan said
+    /// "send", then delivery throws the production bare-throttle
+    /// error (`PingError.rateLimited`, what ClaudeClient raises on
+    /// 429). A bare 429 is ambiguous — Rust contract classifies it
+    /// `AmbiguousThrottle` → Failed, not the confirmed-exhaustion
+    /// quiet skip — so the existing failure record + alert must
+    /// fire exactly once, with no fixture retry (production
+    /// backoff/retry timing unchanged).
+    func testInFlightThrottleAfterReadyPreflightStillAlertsOnce() async throws {
+        guard helperAvailable else { throw XCTSkip("Rust helper not built") }
+        let spy = Spy()
+        spy.sendError = PingError.rateLimited
+        let appState = try makeAppState(usage: fixtureUsage(sessionUsed: 25, weeklyUsed: 90), spy: spy)
+
+        _ = await appState.sendScheduledPingForTesting()
+
+        XCTAssertEqual(spy.plans, ["send"], "preflight said ready before the rejection")
+        XCTAssertEqual(spy.sends.count, 1, "fixture delivery is exactly one attempt, never retried")
+        XCTAssertEqual(appState.stats.records.count, 1)
+        XCTAssertEqual(appState.stats.records.first?.success, false)
+        XCTAssertEqual(appState.lastError, PingError.rateLimited.localizedDescription)
+        XCTAssertTrue(
+            spy.notifications.contains("ping-failure"),
+            "bare in-flight throttle keeps the existing failure alert"
+        )
+    }
+
     func testPaidOnlyPinCannotSendWithoutFallbackAndAlerts() async throws {
         guard helperAvailable else { throw XCTSkip("Rust helper not built") }
         let spy = Spy()
