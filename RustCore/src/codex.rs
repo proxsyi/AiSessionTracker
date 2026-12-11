@@ -42,7 +42,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{Provenance, Provider, Quota, Window};
+use crate::{
+    Provenance, Provider, Quota, Window,
+    transport::{LineTransport, Session},
+};
 
 /// Five-hour rolling window duration reported by the backend, in minutes.
 const SESSION_WINDOW_MINS: i64 = 300;
@@ -109,6 +112,326 @@ impl GetAccountRateLimitsResponse {
     pub fn quotas(&self, observed_at_unix: i64) -> Vec<Quota> {
         self.rate_limits.quotas(observed_at_unix)
     }
+}
+
+/// Selected terminal route this seam accepts observations for.
+pub const CODEX_TERMINAL_ROUTE: &str = "codex-terminal";
+/// Current allowance-observation schema version; anything else
+/// fails closed at acceptance.
+pub const CODEX_ALLOWANCE_SCHEMA_VERSION: u32 = 1;
+/// Hard freshness ceiling for accepted observations, applied on
+/// top of the caller's own max-age bound.
+const MAX_ALLOWANCE_FRESHNESS_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// One typed read-only allowance/reset observation for the
+/// selected Codex terminal route and account scope. Built from
+/// reported rate-limit windows only; missing windows stay absent,
+/// never substituted.
+#[derive(Clone, PartialEq)]
+pub struct CodexAllowanceObservation {
+    route: String,
+    /// Account scope taken verbatim from the response's own
+    /// validated `accountId` — never caller-stamped.
+    account_scope: String,
+    window: Window,
+    remaining_percent: f64,
+    resets_at_unix: Option<i64>,
+    observed_at_unix: i64,
+    schema_version: u32,
+}
+
+impl CodexAllowanceObservation {
+    /// Construct from a reported quota under a validated account
+    /// scope. Private: only this module's fetch path builds
+    /// observations, so external callers cannot forge trusted
+    /// route/account fields.
+    fn from_reported(
+        account_scope: &str,
+        window: Window,
+        remaining_percent: f64,
+        resets_at_unix: Option<i64>,
+        observed_at_unix: i64,
+    ) -> Self {
+        Self {
+            route: CODEX_TERMINAL_ROUTE.to_string(),
+            account_scope: account_scope.to_string(),
+            window,
+            remaining_percent,
+            resets_at_unix,
+            observed_at_unix,
+            schema_version: CODEX_ALLOWANCE_SCHEMA_VERSION,
+        }
+    }
+
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+    pub fn account_scope(&self) -> &str {
+        &self.account_scope
+    }
+    pub fn window(&self) -> Window {
+        self.window
+    }
+    pub fn remaining_percent(&self) -> f64 {
+        self.remaining_percent
+    }
+    pub fn resets_at_unix(&self) -> Option<i64> {
+        self.resets_at_unix
+    }
+    pub fn observed_at_unix(&self) -> i64 {
+        self.observed_at_unix
+    }
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+/// Manual `Debug`: the account scope is an identifier and must
+/// never be emitted into logs/errors.
+impl std::fmt::Debug for CodexAllowanceObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodexAllowanceObservation")
+            .field("route", &self.route)
+            .field("account_scope", &"<redacted>")
+            .field("window", &self.window)
+            .field("remaining_percent", &self.remaining_percent)
+            .field("resets_at_unix", &self.resets_at_unix)
+            .field("observed_at_unix", &self.observed_at_unix)
+            .field("schema_version", &self.schema_version)
+            .finish()
+    }
+}
+
+/// Why an observation was rejected at acceptance. Fixed variants
+/// only; no server payload content is echoed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AllowanceAcceptError {
+    EmptyScope,
+    RouteMismatch,
+    AccountMismatch,
+    SchemaVersionMismatch,
+    InvalidRemaining,
+    InvalidReference,
+    FutureObservation,
+    Stale,
+}
+
+fn allowance_is_fresh(observed_at_unix: i64, reference_time_unix: i64, max_age_secs: i64) -> bool {
+    if max_age_secs <= 0 || observed_at_unix > reference_time_unix {
+        return false;
+    }
+    // Checked subtraction: extreme signed inputs age-overflow to
+    // "not fresh" instead of wrapping or panicking.
+    match reference_time_unix.checked_sub(observed_at_unix) {
+        Some(age) => age <= max_age_secs.min(MAX_ALLOWANCE_FRESHNESS_SECS),
+        None => false,
+    }
+}
+
+/// Observations accepted for one selected route + account scope.
+/// Observations for any other route/account, stale or future-dated
+/// observations, and wrong-schema rows are rejected without
+/// overwriting what is already stored; reads return `None` for
+/// absent or stale windows instead of substituting another
+/// window's or account's data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexAllowanceBook {
+    route: String,
+    account_scope: String,
+    observations: Vec<CodexAllowanceObservation>,
+}
+
+impl CodexAllowanceBook {
+    pub fn new(route: &str, account_scope: &str) -> Result<Self, AllowanceAcceptError> {
+        if route != CODEX_TERMINAL_ROUTE {
+            return Err(AllowanceAcceptError::RouteMismatch);
+        }
+        let account_scope = account_scope.trim();
+        if account_scope.is_empty() {
+            return Err(AllowanceAcceptError::EmptyScope);
+        }
+        Ok(Self {
+            route: route.to_string(),
+            account_scope: account_scope.to_string(),
+            observations: Vec::new(),
+        })
+    }
+
+    fn validate(
+        &self,
+        observation: &CodexAllowanceObservation,
+        reference_time_unix: i64,
+        max_age_secs: i64,
+    ) -> Result<(), AllowanceAcceptError> {
+        if observation.schema_version != CODEX_ALLOWANCE_SCHEMA_VERSION {
+            return Err(AllowanceAcceptError::SchemaVersionMismatch);
+        }
+        if observation.route != self.route {
+            return Err(AllowanceAcceptError::RouteMismatch);
+        }
+        if observation.account_scope.trim() != self.account_scope {
+            return Err(AllowanceAcceptError::AccountMismatch);
+        }
+        if !observation.remaining_percent.is_finite()
+            || !(0.0..=100.0).contains(&observation.remaining_percent)
+        {
+            return Err(AllowanceAcceptError::InvalidRemaining);
+        }
+        if max_age_secs <= 0 {
+            return Err(AllowanceAcceptError::InvalidReference);
+        }
+        if observation.observed_at_unix > reference_time_unix {
+            return Err(AllowanceAcceptError::FutureObservation);
+        }
+        if !allowance_is_fresh(
+            observation.observed_at_unix,
+            reference_time_unix,
+            max_age_secs,
+        ) {
+            return Err(AllowanceAcceptError::Stale);
+        }
+        Ok(())
+    }
+
+    /// Accept one observation. The newest observation per window
+    /// wins; an older duplicate never displaces a newer stored one.
+    pub fn accept(
+        &mut self,
+        observation: &CodexAllowanceObservation,
+        reference_time_unix: i64,
+        max_age_secs: i64,
+    ) -> Result<(), AllowanceAcceptError> {
+        self.validate(observation, reference_time_unix, max_age_secs)?;
+        self.store(observation.clone());
+        Ok(())
+    }
+
+    /// Accept a fetched batch atomically: every row validates
+    /// before any row is stored.
+    pub fn accept_all(
+        &mut self,
+        observations: &[CodexAllowanceObservation],
+        reference_time_unix: i64,
+        max_age_secs: i64,
+    ) -> Result<(), AllowanceAcceptError> {
+        for observation in observations {
+            self.validate(observation, reference_time_unix, max_age_secs)?;
+        }
+        for observation in observations {
+            self.store(observation.clone());
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, observation: CodexAllowanceObservation) {
+        if let Some(existing) = self
+            .observations
+            .iter_mut()
+            .find(|stored| stored.window == observation.window)
+        {
+            if observation.observed_at_unix >= existing.observed_at_unix {
+                *existing = observation;
+            }
+        } else {
+            self.observations.push(observation);
+        }
+    }
+
+    /// Fresh observation for `window`, or `None` when absent or
+    /// stale at `reference_time_unix` — never a substitute.
+    pub fn observation(
+        &self,
+        window: Window,
+        reference_time_unix: i64,
+        max_age_secs: i64,
+    ) -> Option<&CodexAllowanceObservation> {
+        self.observations.iter().find(|observation| {
+            observation.window == window
+                && allowance_is_fresh(
+                    observation.observed_at_unix,
+                    reference_time_unix,
+                    max_age_secs,
+                )
+        })
+    }
+
+    pub fn observations(&self) -> &[CodexAllowanceObservation] {
+        &self.observations
+    }
+}
+
+/// Why allowance fetching failed. Fixed variants only; transport
+/// errors keep their redacted shape and malformed payloads are
+/// never echoed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CodexAllowanceFetchError {
+    EmptyScope,
+    Transport(crate::transport::SessionError),
+    Malformed,
+    AccountMismatch,
+    /// The response carried no usable account identity, so no
+    /// observation can be truthfully bound to the selected
+    /// account. Fail closed; never stamp the caller's scope.
+    UnboundIdentity,
+}
+
+impl From<crate::transport::SessionError> for CodexAllowanceFetchError {
+    fn from(error: crate::transport::SessionError) -> Self {
+        Self::Transport(error)
+    }
+}
+
+/// Read `account/rateLimits/read` over an initialized session and
+/// convert the reported windows to typed observations bound to
+/// the account identified by the response itself. The response
+/// must carry a non-blank `accountId`; it becomes the stamped
+/// scope only after matching the caller's selected scope. An
+/// absent or blank identity fails closed as
+/// [`CodexAllowanceFetchError::UnboundIdentity`] — the caller's
+/// selected scope is a cross-check, never a source of identity,
+/// and no claim is made that the protocol always provides one.
+/// Absent windows stay absent in the result. This seam does not
+/// prove subscription auth — callers run the existing
+/// `account/read` verification first.
+pub fn fetch_codex_allowance_observations<T: LineTransport>(
+    session: &mut Session<T>,
+    expected_account_scope: &str,
+    observed_at_unix: i64,
+) -> Result<Vec<CodexAllowanceObservation>, CodexAllowanceFetchError> {
+    let expected_scope = expected_account_scope.trim();
+    if expected_scope.is_empty() {
+        return Err(CodexAllowanceFetchError::EmptyScope);
+    }
+    let result_json = session.rate_limits_json()?;
+    let response = GetAccountRateLimitsResponse::from_json(&result_json)
+        .map_err(|_| CodexAllowanceFetchError::Malformed)?;
+    // Identity comes from the response, never from the caller.
+    let account_scope = match response.account_id.as_deref().map(str::trim) {
+        Some(scope) if !scope.is_empty() => scope.to_string(),
+        _ => return Err(CodexAllowanceFetchError::UnboundIdentity),
+    };
+    if account_scope != expected_scope {
+        return Err(CodexAllowanceFetchError::AccountMismatch);
+    }
+    Ok(response
+        .quotas(observed_at_unix)
+        .into_iter()
+        .filter_map(|quota| {
+            let remaining = quota.remaining_percent?;
+            remaining
+                .is_finite()
+                .then_some((quota.window, remaining, quota.resets_at_unix))
+        })
+        .map(|(window, remaining_percent, resets_at_unix)| {
+            CodexAllowanceObservation::from_reported(
+                &account_scope,
+                window,
+                remaining_percent,
+                resets_at_unix,
+                observed_at_unix,
+            )
+        })
+        .collect())
 }
 
 fn window_quota(window: RateLimitWindow, observed_at_unix: i64) -> Option<Quota> {
@@ -649,5 +972,262 @@ mod tests {
                 "must reject: {json}"
             );
         }
+    }
+
+    // -- allowance seam over a deterministic fake transport ----------
+
+    use crate::transport::{LineTransport, Session};
+    use std::collections::VecDeque;
+
+    struct ScriptedTransport {
+        replies: VecDeque<String>,
+        sent: Vec<String>,
+    }
+
+    impl LineTransport for ScriptedTransport {
+        fn send_line(&mut self, line: &str) {
+            self.sent.push(line.to_string());
+        }
+        fn recv_line(&mut self) -> Option<String> {
+            self.replies.pop_front()
+        }
+    }
+
+    fn allowance_session(rate_limits_result: &str) -> Session<ScriptedTransport> {
+        let mut replies = VecDeque::new();
+        replies.push_back(r#"{"id":1,"result":{}}"#.to_string());
+        replies.push_back(format!(r#"{{"id":2,"result":{rate_limits_result}}}"#));
+        let mut session = Session::new(
+            ScriptedTransport {
+                replies,
+                sent: Vec::new(),
+            },
+            1,
+        );
+        session.initialize("ai-session-tracker", "0.1.0").unwrap();
+        session
+    }
+
+    fn fixture_observation(
+        window: Window,
+        remaining_percent: f64,
+        observed_at_unix: i64,
+    ) -> CodexAllowanceObservation {
+        CodexAllowanceObservation {
+            route: CODEX_TERMINAL_ROUTE.to_string(),
+            account_scope: "acct-fixture".to_string(),
+            window,
+            remaining_percent,
+            resets_at_unix: None,
+            observed_at_unix,
+            schema_version: CODEX_ALLOWANCE_SCHEMA_VERSION,
+        }
+    }
+
+    #[test]
+    fn fetch_yields_typed_observations_for_selected_route_and_account() {
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":30,"resetsAt":4600,"windowDurationMins":300},"secondary":{"usedPercent":80,"windowDurationMins":10080}},"accountId":"acct-fixture"}"#,
+        );
+        let fetched =
+            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap();
+        assert_eq!(fetched.len(), 2);
+        let session_obs = fetched
+            .iter()
+            .find(|o| o.window == Window::Session)
+            .unwrap();
+        assert_eq!(session_obs.route, CODEX_TERMINAL_ROUTE);
+        assert_eq!(session_obs.account_scope, "acct-fixture");
+        assert_eq!(session_obs.remaining_percent, 70.0);
+        assert_eq!(session_obs.resets_at_unix, Some(4600));
+        assert_eq!(session_obs.schema_version, CODEX_ALLOWANCE_SCHEMA_VERSION);
+        let weekly_obs = fetched.iter().find(|o| o.window == Window::Weekly).unwrap();
+        assert_eq!(weekly_obs.remaining_percent, 20.0);
+        assert_eq!(weekly_obs.resets_at_unix, None, "absent reset stays absent");
+
+        let mut book = CodexAllowanceBook::new(CODEX_TERMINAL_ROUTE, "acct-fixture").unwrap();
+        book.accept_all(&fetched, 1000, 3600).unwrap();
+        assert!(book.observation(Window::Session, 1000, 3600).is_some());
+        assert!(book.observation(Window::Weekly, 1000, 3600).is_some());
+    }
+
+    #[test]
+    fn fetch_rejects_different_account_and_never_echoes_payload() {
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":"acct-other-SECRET-MARKER"}"#,
+        );
+        let err =
+            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap_err();
+        assert_eq!(err, CodexAllowanceFetchError::AccountMismatch);
+        assert!(!format!("{err:?}").contains("SECRET-MARKER"));
+
+        let mut session = allowance_session("{}");
+        let sent_before = session.transport().sent.len();
+        assert_eq!(
+            fetch_codex_allowance_observations(&mut session, "  ", 1000),
+            Err(CodexAllowanceFetchError::EmptyScope)
+        );
+        assert_eq!(
+            session.transport().sent.len(),
+            sent_before,
+            "empty selected scope must fail before sending"
+        );
+    }
+
+    #[test]
+    fn fetch_malformed_payload_fails_closed_without_echo() {
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":"SECRET-MARKER","windowDurationMins":300}}}"#,
+        );
+        let err =
+            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000).unwrap_err();
+        assert_eq!(err, CodexAllowanceFetchError::Malformed);
+        assert!(!format!("{err:?}").contains("SECRET-MARKER"));
+
+        // Valid but windowless snapshot (identity present): no
+        // observations, no guesses. Without a usable identity the
+        // same payload fails closed as unbound instead of being
+        // stamped with the caller's selected scope.
+        let mut session = allowance_session(r#"{"rateLimits":{},"accountId":"acct-fixture"}"#);
+        assert!(
+            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000)
+                .unwrap()
+                .is_empty()
+        );
+        for payload in [
+            r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}"#,
+            r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":"  "}"#,
+            r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":null}"#,
+        ] {
+            let mut session = allowance_session(payload);
+            assert_eq!(
+                fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000),
+                Err(CodexAllowanceFetchError::UnboundIdentity),
+                "absent/blank identity must fail closed: {payload}"
+            );
+        }
+        // Malformed identity type is a malformed payload, not unbound.
+        let mut session = allowance_session(
+            r#"{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}},"accountId":12345}"#,
+        );
+        assert_eq!(
+            fetch_codex_allowance_observations(&mut session, "acct-fixture", 1000),
+            Err(CodexAllowanceFetchError::Malformed)
+        );
+    }
+
+    #[test]
+    fn observation_debug_redacts_account_scope() {
+        let observed = fixture_observation(Window::Session, 70.0, 1000);
+        let debug = format!("{observed:?}");
+        assert!(
+            !debug.contains("acct-fixture"),
+            "scope must not be emitted: {debug}"
+        );
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn freshness_extremes_never_overflow() {
+        // Age computation must not wrap/panic on extreme signed
+        // inputs, in debug (checked arithmetic) or release.
+        let mut book = CodexAllowanceBook::new(CODEX_TERMINAL_ROUTE, "acct-fixture").unwrap();
+        let ancient = fixture_observation(Window::Session, 70.0, i64::MIN);
+        assert_eq!(
+            book.accept(&ancient, i64::MAX, i64::MAX),
+            Err(AllowanceAcceptError::Stale)
+        );
+        let mut future = fixture_observation(Window::Session, 70.0, i64::MAX);
+        assert_eq!(
+            book.accept(&future, i64::MIN, i64::MAX),
+            Err(AllowanceAcceptError::FutureObservation)
+        );
+        future.observed_at_unix = i64::MAX;
+        assert!(
+            book.observation(Window::Session, i64::MIN, i64::MAX)
+                .is_none()
+        );
+        let good = fixture_observation(Window::Session, 70.0, 1000);
+        book.accept(&good, 1000, 3600).unwrap();
+        assert!(
+            book.observation(Window::Session, i64::MAX, i64::MAX)
+                .is_none(),
+            "extreme reference ages out checked, not wrapped"
+        );
+        assert!(
+            book.observation(Window::Session, i64::MIN, i64::MAX)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn book_rejects_mismatches_stale_and_future_without_overwriting() {
+        assert_eq!(
+            CodexAllowanceBook::new("other-route", "acct-fixture"),
+            Err(AllowanceAcceptError::RouteMismatch)
+        );
+        let mut book = CodexAllowanceBook::new(CODEX_TERMINAL_ROUTE, "acct-fixture").unwrap();
+        let good = fixture_observation(Window::Session, 70.0, 1000);
+        book.accept(&good, 1000, 3600).unwrap();
+
+        let mut other_route = good.clone();
+        other_route.route = "other-route".to_string();
+        assert_eq!(
+            book.accept(&other_route, 1000, 3600),
+            Err(AllowanceAcceptError::RouteMismatch)
+        );
+        let mut other_account = good.clone();
+        other_account.account_scope = "acct-other".to_string();
+        assert_eq!(
+            book.accept(&other_account, 1000, 3600),
+            Err(AllowanceAcceptError::AccountMismatch)
+        );
+        assert_eq!(
+            book.accept(&good, 1000 + 7201, 3600),
+            Err(AllowanceAcceptError::Stale)
+        );
+        let mut future = good.clone();
+        future.observed_at_unix = 1060;
+        assert_eq!(
+            book.accept(&future, 1000, 3600),
+            Err(AllowanceAcceptError::FutureObservation)
+        );
+        let mut wrong_schema = good.clone();
+        wrong_schema.schema_version = 99;
+        assert_eq!(
+            book.accept(&wrong_schema, 1000, 3600),
+            Err(AllowanceAcceptError::SchemaVersionMismatch)
+        );
+        let mut nan_remaining = good.clone();
+        nan_remaining.remaining_percent = f64::NAN;
+        assert_eq!(
+            book.accept(&nan_remaining, 1000, 3600),
+            Err(AllowanceAcceptError::InvalidRemaining)
+        );
+
+        assert_eq!(
+            book.observations(),
+            std::slice::from_ref(&good),
+            "stored rows untouched"
+        );
+        assert!(
+            book.observation(Window::Weekly, 1000, 3600).is_none(),
+            "absent window is never substituted"
+        );
+        assert!(
+            book.observation(Window::Session, 1000 + 3601, 3600)
+                .is_none(),
+            "stale at read is absent, not substituted"
+        );
+
+        // Newest per window wins; an older duplicate never displaces it.
+        let newer = fixture_observation(Window::Session, 60.0, 1100);
+        book.accept(&newer, 1100, 3600).unwrap();
+        book.accept(&good, 1100, 3600).unwrap();
+        assert_eq!(
+            book.observation(Window::Session, 1100, 3600)
+                .map(|o| o.remaining_percent),
+            Some(60.0)
+        );
     }
 }
