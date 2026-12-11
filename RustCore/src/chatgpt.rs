@@ -507,6 +507,45 @@ mod tests {
     }
 
     #[test]
+    fn numeric_relative_resets_use_the_same_observation_time_for_models_and_features() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "limit": 4, "reset_after": 30}
+            },
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after_seconds": 90
+            }],
+            "message_usage": {
+                "remaining_messages": 1,
+                "message_limit": 4,
+                "reset_after": 120
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_800_000_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+        let feature = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "feature-deep-research")
+            .unwrap();
+        let global = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "chatgpt-message-usage")
+            .unwrap();
+
+        assert_eq!(model.resets_at_unix, Some(1_800_000_030));
+        assert_eq!(feature.resets_at_unix, Some(1_800_000_090));
+        assert_eq!(global.resets_at_unix, Some(1_800_000_120));
+    }
+
+    #[test]
     fn relative_reset_after_seconds_uses_the_supplied_observation_time() {
         let payload = serde_json::json!({
             "limits_progress": [{"feature_name": "deep_research", "remaining": 2, "reset_after_seconds": 3600}]
