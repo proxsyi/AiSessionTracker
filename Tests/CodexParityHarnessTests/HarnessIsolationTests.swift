@@ -16,7 +16,10 @@ final class HarnessIsolationTests: XCTestCase {
 
     func testNoShippedSourceReferencesTheHarness() throws {
         let files = try swiftFiles(under: "Sources")
-            .filter { !$0.path.contains("/Sources/CodexParityHarness/") }
+            .filter {
+                !$0.path.contains("/Sources/CodexParityHarness/")
+                    && !$0.path.contains("/Sources/CodexParityPreview/")
+            }
         XCTAssertFalse(files.isEmpty)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
@@ -51,7 +54,29 @@ final class HarnessIsolationTests: XCTestCase {
                 dependents.append(current)
             }
         }
-        XCTAssertEqual(dependents, ["CodexParityHarnessTests"])
+        XCTAssertEqual(dependents, ["CodexParityPreview", "CodexParityHarnessTests"])
+    }
+
+    func testPreviewToolIsNotPartOfAnyAppBuildOrReleaseScript() throws {
+        for name in ["build_app.sh", "release.sh", "release_train.sh"] {
+            let text = try String(contentsOf: root.appendingPathComponent("Scripts/\(name)"), encoding: .utf8)
+            XCTAssertFalse(text.contains("CodexParityPreview"), name)
+            XCTAssertFalse(text.contains("run_codex_parity_preview"), name)
+        }
+    }
+
+    /// The formatter and its tool may only format fixtures: no process,
+    /// network or helper spawning anywhere in them.
+    func testFormatterAndPreviewToolNeverStartProcessesOrConnections() throws {
+        let files = try swiftFiles(under: "Sources/CodexParityPreview")
+            + [root.appendingPathComponent("Sources/CodexParityHarness/CodexParityComparison.swift")]
+        let forbidden = ["Process(", "NSTask", "posix_spawn", "execv", "system(", "URLSession", "NWConnection", "popen"]
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for token in forbidden {
+                XCTAssertFalse(text.contains(token), "\(file.lastPathComponent) uses \(token)")
+            }
+        }
     }
 
     func testHarnessHasNoProductionImports() throws {

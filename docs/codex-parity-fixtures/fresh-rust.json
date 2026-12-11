@@ -1,0 +1,21 @@
+{
+  "scenario": "fresh Rust readings, web slightly behind",
+  "nowUnix": 1797000000,
+  "rust": {
+    "readings": [
+      { "window": "session", "remainingPercent": 58.0, "resetsAtUnix": 1797009000, "observedAtUnix": 1796999700 },
+      { "window": "weekly", "remainingPercent": 81.0, "resetsAtUnix": 1797500000, "observedAtUnix": 1796999700 }
+    ],
+    "snapshot": {
+      "limitReached": false,
+      "planType": "plus",
+      "credits": { "hasCredits": true, "unlimited": false, "balance": "12.50" },
+      "observedAtUnix": 1796999700
+    }
+  },
+  "web": {
+    "session": { "usedPercent": 40, "resetsAtUnix": 1797009000, "isBlocked": false },
+    "weekly": { "usedPercent": 19, "resetsAtUnix": 1797500000, "isBlocked": false },
+    "snapshot": { "limitReached": false, "planType": "plus", "credits": null }
+  }
+}
