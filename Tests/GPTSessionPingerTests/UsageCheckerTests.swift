@@ -215,6 +215,34 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(falseTrack.usedPercent, 100)
     }
 
+    func testChatGPTRelativeResetsCanShareAnInjectedObservationTime() throws {
+        let observedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "limit": 4, "reset_after": 30]
+            ],
+            "limits_progress": [[
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after_seconds": 90
+            ]],
+            "message_usage": [
+                "remaining_messages": 1,
+                "message_limit": 4,
+                "reset_after": 120
+            ]
+        ]
+
+        let tracks = UsageChecker.parseChatGPTTracks(object, observedAt: observedAt)
+        let modelReset = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5" })?.resetsAt)
+        let featureReset = try XCTUnwrap(tracks.first(where: { $0.id == "feature-deep-research" })?.resetsAt)
+        let globalReset = try XCTUnwrap(tracks.first(where: { $0.id == "chatgpt-message-usage" })?.resetsAt)
+
+        XCTAssertEqual(modelReset, observedAt.addingTimeInterval(30))
+        XCTAssertEqual(featureReset, observedAt.addingTimeInterval(90))
+        XCTAssertEqual(globalReset, observedAt.addingTimeInterval(120))
+    }
+
     func testChatGPTBooleanResetValuesUseNSNumberAndWallClockDates() throws {
         let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_at":true},"gpt-5-mini":{"remaining":1,"limit":4,"reset_at":false},"gpt-4.1":{"remaining":1,"limit":4,"reset_after":true},"gpt-4.1-mini":{"remaining":1,"limit":4,"reset_after":false},"gpt-4o":{"remaining":1,"limit":4,"resets_at":true},"gpt-4o-mini":{"remaining":1,"limit":4,"reset_time":false},"gpt-4.1-nano":{"remaining":1,"limit":4,"reset_after_seconds":true}}}"#.utf8)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

@@ -610,7 +610,7 @@ enum UsageChecker {
         }
     }
 
-    static func parseChatGPTTracks(_ object: [String: Any]) -> [GPTUsageTrack] {
+    static func parseChatGPTTracks(_ object: [String: Any], observedAt: Date? = nil) -> [GPTUsageTrack] {
         var tracks: [GPTUsageTrack] = []
         for (dictionaryKey, limitObject) in dictionaryEntries(object["limits_progress"]) {
             guard let feature = string(limitObject["feature_name"] ?? limitObject["name"] ?? limitObject["feature"])
@@ -625,14 +625,14 @@ enum UsageChecker {
                 usedPercent: usedPercent(remaining: remaining, limit: total, explicit: limitObject),
                 remaining: remaining,
                 limit: total,
-                resetsAt: resetDate(limitObject),
+                resetsAt: resetDate(limitObject, observedAt: observedAt),
                 windowSeconds: integer(limitObject["limit_window_seconds"] ?? limitObject["window_seconds"]),
                 isBlocked: (limitObject["blocked"] as? Bool) == true || remaining == 0,
                 modelSlug: nil
             ))
         }
 
-        if let messageTrack = parseGlobalMessageTrack(object) {
+        if let messageTrack = parseGlobalMessageTrack(object, observedAt: observedAt) {
             tracks.append(messageTrack)
         }
 
@@ -648,7 +648,7 @@ enum UsageChecker {
                 usedPercent: usedPercent(remaining: remaining, limit: total, explicit: limitObject),
                 remaining: remaining,
                 limit: total,
-                resetsAt: resetDate(limitObject),
+                resetsAt: resetDate(limitObject, observedAt: observedAt),
                 windowSeconds: integer(limitObject["limit_window_seconds"] ?? limitObject["window_seconds"]),
                 isBlocked: (limitObject["blocked"] as? Bool) == true
                     || (limitObject["limit_reached"] as? Bool) == true
@@ -662,7 +662,7 @@ enum UsageChecker {
     /// Some ChatGPT plans expose one account-wide message allowance rather
     /// than model-specific rows. Only display it when the server supplies an
     /// explicit percentage or enough remaining/limit values to calculate one.
-    private static func parseGlobalMessageTrack(_ object: [String: Any]) -> GPTUsageTrack? {
+    private static func parseGlobalMessageTrack(_ object: [String: Any], observedAt: Date?) -> GPTUsageTrack? {
         let nestedKeys = ["message_usage", "messages_usage", "message_limit", "message_limits"]
         var candidates = nestedKeys.compactMap { object[$0] as? [String: Any] }
         let hasRootMessageValues = [
@@ -685,7 +685,7 @@ enum UsageChecker {
                 usedPercent: percent,
                 remaining: remaining,
                 limit: total,
-                resetsAt: resetDate(value),
+                resetsAt: resetDate(value, observedAt: observedAt),
                 windowSeconds: integer(value["limit_window_seconds"] ?? value["window_seconds"]),
                 isBlocked: (value["blocked"] as? Bool) == true
                     || (value["limit_reached"] as? Bool) == true
@@ -762,13 +762,13 @@ enum UsageChecker {
     /// Backends have used `reset_after` for both an absolute ISO timestamp
     /// and a relative number of seconds. Keep the two meanings distinct so a
     /// duration never turns into a date near 1970.
-    private static func resetDate(_ object: [String: Any]) -> Date? {
+    private static func resetDate(_ object: [String: Any], observedAt: Date? = nil) -> Date? {
         if let absolute = object["reset_at"] ?? object["resets_at"] ?? object["reset_time"] {
             return date(absolute)
         }
         guard let after = object["reset_after"] ?? object["reset_after_seconds"] else { return nil }
         if let seconds = numeric(after), seconds >= 0, seconds < 10_000_000 {
-            return Date().addingTimeInterval(seconds)
+            return (observedAt ?? Date()).addingTimeInterval(seconds)
         }
         return date(after)
     }
