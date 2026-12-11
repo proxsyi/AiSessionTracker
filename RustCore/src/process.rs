@@ -64,6 +64,13 @@ pub enum ProcessError {
     /// A `model/list` page did not match the catalog schema. Fixed
     /// message only — the payload is never echoed (may be private).
     InvalidPayload(&'static str),
+    /// The typed allowance read failed after (or during) identity
+    /// binding. Variants are fixed/redacted only — no scope or
+    /// payload content is echoed.
+    Allowance(crate::codex::CodexAllowanceFetchError),
+    /// The receipt clock could not produce a timestamp; no
+    /// observation was stamped or returned.
+    ClockUnavailable,
 }
 
 impl std::fmt::Display for ProcessError {
@@ -81,6 +88,21 @@ impl std::fmt::Display for ProcessError {
                 )
             }
             Self::InvalidPayload(what) => write!(f, "invalid catalog payload: {what}"),
+            Self::ClockUnavailable => write!(f, "clock unavailable"),
+            Self::Allowance(error) => match error {
+                crate::codex::CodexAllowanceFetchError::EmptyScope => {
+                    write!(f, "empty selected account scope")
+                }
+                crate::codex::CodexAllowanceFetchError::Malformed => {
+                    write!(f, "invalid allowance payload")
+                }
+                crate::codex::CodexAllowanceFetchError::AccountMismatch => {
+                    write!(f, "allowance account does not match the selected account")
+                }
+                crate::codex::CodexAllowanceFetchError::Transport(session) => {
+                    write!(f, "{session}")
+                }
+            },
         }
     }
 }
@@ -370,6 +392,70 @@ pub fn fetch_rate_limits_json(
     })
 }
 
+/// Spawn an app-server executable and run one explicit, read-only
+/// typed allowance read over it: initialize, prove ChatGPT
+/// subscription auth via `account/read`, require included
+/// (non-usage-based) billing, and only then
+/// `account/rateLimits/read`, bound to the response-reported
+/// account identity (see `codex::fetch_codex_allowance_read`).
+///
+/// This sends NO prompt, auth-mutation, thread, or ping command —
+/// the only methods ever issued are `initialize`, `initialized`,
+/// `account/read`, and `account/rateLimits/read`. Auth
+/// mismatch/timeout/provider unavailability fail closed through
+/// `ProcessError` with no invented data. A response without a
+/// usable account id yields a strictly session-only read: no
+/// scope, nothing to persist, rank, wake, or ping from.
+///
+/// `expected_account_scope` is the caller-selected account the
+/// bound snapshot must match; it is a cross-check only, never a
+/// source of identity, and a blank scope fails before spawning.
+/// `clock` supplies the reply-receipt timestamp: it is evaluated
+/// only after the rate-limits reply arrives (never before the
+/// session opens), and `None` fails the read closed with nothing
+/// stamped.
+///
+/// Explicit helper path only: nothing calls this automatically.
+pub fn fetch_codex_allowance(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    expected_account_scope: &str,
+    clock: impl FnOnce() -> Option<i64>,
+) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
+    // Fail closed before spawning on a blank selected scope.
+    if expected_account_scope.trim().is_empty() {
+        return Err(ProcessError::Allowance(
+            crate::codex::CodexAllowanceFetchError::EmptyScope,
+        ));
+    }
+    let (mut session, account) =
+        open_verified_session(executable, args, timeout, client_name, client_version)?;
+    if !account.subscription_included() {
+        return Err(ProcessError::UsageBasedBilling);
+    }
+    // The clock is evaluated inside the read, at reply receipt.
+    // Its Option travels back through a cell so `None` discards
+    // the read instead of stamping an invented time.
+    let receipt = std::cell::Cell::new(None::<Option<i64>>);
+    let read =
+        crate::codex::fetch_codex_allowance_read_at(&mut session, expected_account_scope, || {
+            let value = clock();
+            receipt.set(Some(value));
+            value.unwrap_or(0)
+        })
+        .map_err(ProcessError::Allowance)?;
+    match receipt.take() {
+        Some(Some(_)) => Ok(read),
+        // None: clock never evaluated (early failure above already
+        // returned). Some(None): clock failed at receipt — fail
+        // closed, discard the unstamped read.
+        _ => Err(ProcessError::ClockUnavailable),
+    }
+}
+
 /// Verified account plus every `model/list` page result payload as
 /// JSON (for `discovery::ModelListPage` deserialization).
 #[derive(Debug)]
@@ -472,9 +558,14 @@ for line in sys.stdin:
             sys.stdout.write("x" * 1200000 + "\n")
             sys.stdout.flush()
             continue
-        out = {"id": rid, "result": {"rateLimits": {
+        result = {"rateLimits": {
             "primary": {"usedPercent": 25, "resetsAt": 2000, "windowDurationMins": 300},
-            "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}}
+            "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}
+        if mode == "allowancebound":
+            result["accountId"] = "acct-fixture"
+        elif mode == "allowanceother":
+            result["accountId"] = "acct-other-SECRET-MARKER"
+        out = {"id": rid, "result": result}
     elif method == "model/list":
         def model(slug, title, hidden, efforts, is_default=False):
             return {"id": slug, "model": slug, "displayName": title,
@@ -773,6 +864,209 @@ for line in sys.stdin:
 
     fn recorded_methods(path: &std::path::Path) -> String {
         std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn fetch_allowance(
+        fake: &std::path::Path,
+        mode: &str,
+        dump: &std::path::Path,
+        methods: &std::path::Path,
+        expected_scope: &str,
+    ) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
+        fetch_codex_allowance(
+            fake,
+            &[
+                mode.to_string(),
+                dump.display().to_string(),
+                methods.display().to_string(),
+            ],
+            Duration::from_secs(10),
+            "ai-session-tracker-core",
+            "0.1.0",
+            expected_scope,
+            || Some(1000),
+        )
+    }
+
+    /// The complete read-only method sequence, exact: no prompt,
+    /// thread, auth-mutation, or ping command is ever sent.
+    const READ_ONLY_METHODS: &str = "initialize cursor=None\ninitialized cursor=None\naccount/read cursor=None\naccount/rateLimits/read cursor=None\n";
+
+    #[test]
+    fn allowance_bound_read_sends_only_reads_and_requires_matching_scope() {
+        let fake = write_fake("allowancebound");
+        let dump = fake.with_extension("allowance-bound-env");
+        let methods = fake.with_extension("allowance-bound-methods");
+        let read =
+            fetch_allowance(&fake, "allowancebound", &dump, &methods, "acct-fixture").unwrap();
+
+        assert_eq!(recorded_methods(&methods), READ_ONLY_METHODS);
+        assert!(read.is_bound());
+        assert_eq!(read.bound_account_scope(), Some("acct-fixture"));
+        assert!(read.session_only_quotas().is_none());
+        let observations = read.bound_observations().unwrap();
+        assert_eq!(observations.len(), 2);
+
+        let envelope = read.envelope();
+        assert_eq!(envelope["schemaVersion"], 1);
+        assert_eq!(envelope["status"], "complete");
+        assert_eq!(envelope["route"], "codex-terminal");
+        assert_eq!(envelope["accountScope"], "acct-fixture");
+        let rows = envelope["observations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["window"], "session");
+        assert_eq!(rows[0]["remainingPercent"], 75.0);
+        assert_eq!(rows[0]["resetsAtUnix"], 2000);
+        assert_eq!(rows[0]["observedAtUnix"], 1000);
+        assert_eq!(rows[1]["window"], "weekly");
+        assert_eq!(rows[1]["remainingPercent"], 40.0);
+        assert_eq!(rows[1]["resetsAtUnix"], 9000);
+    }
+
+    #[test]
+    fn allowance_session_only_read_is_ephemeral_and_unscoped() {
+        // Default fake response carries no accountId: strictly
+        // session-only — quotas reported, but no scope, no
+        // observations any consumer could persist or rank from.
+        let fake = write_fake("good");
+        let dump = fake.with_extension("allowance-session-env");
+        let methods = fake.with_extension("allowance-session-methods");
+        let read = fetch_allowance(&fake, "good", &dump, &methods, "acct-fixture").unwrap();
+
+        assert_eq!(recorded_methods(&methods), READ_ONLY_METHODS);
+        assert!(!read.is_bound());
+        assert_eq!(read.bound_account_scope(), None);
+        assert_eq!(read.bound_observations(), None);
+        assert_eq!(read.session_only_quotas().unwrap().len(), 2);
+
+        let envelope = read.envelope();
+        assert_eq!(envelope["status"], "sessionOnly");
+        assert!(
+            envelope.get("accountScope").is_none(),
+            "session-only envelope must carry no identity key"
+        );
+        assert_eq!(envelope["observations"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn allowance_read_fails_closed_on_mismatch_auth_usage_and_timeout() {
+        use crate::codex::CodexAllowanceFetchError;
+
+        // Response identity != selected scope: whole read fails,
+        // no scope/payload echo in the error.
+        let fake = write_fake("allowanceother");
+        let dump = fake.with_extension("allowance-other-env");
+        let methods = fake.with_extension("allowance-other-methods");
+        let error =
+            fetch_allowance(&fake, "allowanceother", &dump, &methods, "acct-fixture").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProcessError::Allowance(CodexAllowanceFetchError::AccountMismatch)
+            ),
+            "expected Allowance(AccountMismatch), got: {error}"
+        );
+        assert!(!format!("{error}").contains("SECRET-MARKER"));
+        assert!(!format!("{error:?}").contains("SECRET-MARKER"));
+        assert_eq!(recorded_methods(&methods), READ_ONLY_METHODS);
+
+        // Blank selected scope: fails before the allowance read.
+        let fake = write_fake("allowancebound");
+        let dump = fake.with_extension("allowance-empty-env");
+        let methods = fake.with_extension("allowance-empty-methods");
+        let error = fetch_allowance(&fake, "allowancebound", &dump, &methods, "  ").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProcessError::Allowance(CodexAllowanceFetchError::EmptyScope)
+            ),
+            "expected Allowance(EmptyScope), got: {error}"
+        );
+        let recorded = recorded_methods(&methods);
+        assert_eq!(
+            recorded, "",
+            "blank scope must fail before spawning anything: {recorded}"
+        );
+
+        // Auth gates: no allowance read after rejection or for
+        // usage-based (non-included) billing.
+        for (mode, _) in [("apikeyacct", ()), ("contradictacct", ())] {
+            let fake = write_fake(mode);
+            let dump = fake.with_extension(format!("allowance-{mode}-env"));
+            let methods = fake.with_extension(format!("allowance-{mode}-methods"));
+            let error = fetch_allowance(&fake, mode, &dump, &methods, "acct-fixture").unwrap_err();
+            assert!(
+                matches!(&error, ProcessError::AuthRejected(_)),
+                "mode {mode}: {error}"
+            );
+            let recorded = recorded_methods(&methods);
+            assert!(recorded.contains("account/read"), "mode {mode}: {recorded}");
+            assert!(
+                !recorded.contains("account/rateLimits/read"),
+                "mode {mode} sent allowance read after auth rejection: {recorded}"
+            );
+        }
+        let fake = write_fake("usagebasedacct");
+        let dump = fake.with_extension("allowance-usagebased-env");
+        let methods = fake.with_extension("allowance-usagebased-methods");
+        let error =
+            fetch_allowance(&fake, "usagebasedacct", &dump, &methods, "acct-fixture").unwrap_err();
+        assert!(
+            matches!(error, ProcessError::UsageBasedBilling),
+            "expected UsageBasedBilling, got: {error}"
+        );
+        let recorded = recorded_methods(&methods);
+        assert!(
+            !recorded.contains("account/rateLimits/read"),
+            "usage-based account reached allowance read: {recorded}"
+        );
+
+        // Receipt clock failure: read is discarded, nothing stamped.
+        let fake = write_fake("allowancebound");
+        let dump = fake.with_extension("allowance-clock-env");
+        let methods = fake.with_extension("allowance-clock-methods");
+        let error = fetch_codex_allowance(
+            &fake,
+            &[
+                "allowancebound".to_string(),
+                dump.display().to_string(),
+                methods.display().to_string(),
+            ],
+            Duration::from_secs(10),
+            "ai-session-tracker-core",
+            "0.1.0",
+            "acct-fixture",
+            || None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProcessError::ClockUnavailable),
+            "expected ClockUnavailable, got: {error}"
+        );
+
+        // Provider never answers: deadline fails closed as a
+        // session error, no invented observations.
+        let fake = write_fake("hang");
+        let dump = fake.with_extension("allowance-hang-env");
+        let methods = fake.with_extension("allowance-hang-methods");
+        let error = fetch_codex_allowance(
+            &fake,
+            &[
+                "hang".to_string(),
+                dump.display().to_string(),
+                methods.display().to_string(),
+            ],
+            Duration::from_millis(300),
+            "ai-session-tracker-core",
+            "0.1.0",
+            "acct-fixture",
+            || Some(1000),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProcessError::Session(_)),
+            "expected Session failure on deadline, got: {error}"
+        );
     }
 
     #[test]
