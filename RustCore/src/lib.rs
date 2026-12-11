@@ -1,6 +1,7 @@
 //! Provider-neutral usage data. No API calls and no dependency on app credentials.
 
 pub mod account_pin;
+pub mod chatgpt;
 pub mod claude;
 pub mod claude_models;
 pub mod codex;
