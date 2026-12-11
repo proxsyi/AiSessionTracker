@@ -430,10 +430,7 @@ fn feature_title(raw: &str) -> String {
     }
 }
 fn display_model_name(slug: &str) -> String {
-    slug.split('-')
-        .map(capitalize)
-        .collect::<Vec<_>>()
-        .join(" ")
+    slug.replace('-', " ").to_uppercase()
 }
 fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
@@ -466,6 +463,7 @@ mod tests {
             .unwrap();
         assert_eq!(model.provider, Provider::ChatGpt);
         assert_eq!(model.window, Window::Model);
+        assert_eq!(model.title, "GPT 5 4 T MINI messages");
         assert_eq!(model.remaining, Some(3));
         assert_eq!(model.limit, Some(5));
         assert_eq!(model.used_percent, Some(40));
