@@ -22,6 +22,9 @@ final class HarnessIsolationTests: XCTestCase {
             let text = try String(contentsOf: file, encoding: .utf8)
             XCTAssertFalse(text.contains("CodexParityHarness"), file.lastPathComponent)
             XCTAssertFalse(text.contains("CodexAllowanceFallback"), file.lastPathComponent)
+            XCTAssertFalse(text.contains("CodexAccountPin"), file.lastPathComponent)
+            XCTAssertFalse(text.contains("observe-account"), file.lastPathComponent)
+            XCTAssertFalse(text.contains("confirm-pin"), file.lastPathComponent)
         }
     }
 
