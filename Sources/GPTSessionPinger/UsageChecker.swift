@@ -302,6 +302,37 @@ enum UsageChecker {
         }
     }
 
+    /// Injectable Codex allowance refresh backed by the Rust bridge
+    /// `--allowance` mode. Not yet called by any production refresh
+    /// or ping path (see `CodexRustBridge.fetchAllowance`); exercised
+    /// by tests/fixtures only until feature parity is proven.
+    ///
+    /// Returns observations only for a bound snapshot whose
+    /// response-reported account matches `expectedAccountScope`.
+    /// Session-only readings, a scope mismatch, a helper failure,
+    /// or malformed output all return `nil` — callers must leave any
+    /// previously verified allowance untouched rather than treat
+    /// `nil` as zero remaining.
+    static func refreshCodexAllowanceFromRustBridge(
+        bridge: CodexRustBridge,
+        executable: String,
+        expectedAccountScope: String,
+        timeoutSecs: Int = 15,
+        arguments: [String] = []
+    ) async -> [CodexAllowanceReading]? {
+        do {
+            let object = try await bridge.fetchAllowance(
+                executable: executable,
+                expectedAccountScope: expectedAccountScope,
+                timeoutSecs: timeoutSecs,
+                arguments: arguments)
+            return CodexAllowanceEnvelopeDecoder.boundObservations(
+                object, expectedAccountScope: expectedAccountScope)
+        } catch {
+            return nil
+        }
+    }
+
     /// Validate the helper's `verifiedAccount` sibling proof summary
     /// (plan type + usage-based flag only; never email/account PII).
     /// Fail closed on absent, mistyped, blank, or `unknown` plan.

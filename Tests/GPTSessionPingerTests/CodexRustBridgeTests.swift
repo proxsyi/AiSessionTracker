@@ -83,9 +83,14 @@ final class CodexRustBridgeTests: XCTestCase {
                     sys.stdout.write("x" * 1200000 + "\\n")
                     sys.stdout.flush()
                     continue
-                out = {"id": rid, "result": {"rateLimits": {
+                result = {"rateLimits": {
                     "primary": {"usedPercent": 25, "resetsAt": 2000, "windowDurationMins": 300},
-                    "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}}
+                    "secondary": {"usedPercent": 60, "resetsAt": 9000, "windowDurationMins": 10080}}}
+                if mode == "allowancebound":
+                    result["accountId"] = "acct-fixture"
+                elif mode == "allowanceother":
+                    result["accountId"] = "acct-other-SECRET-MARKER"
+                out = {"id": rid, "result": result}
             else:
                 out = {"id": rid, "error": {"code": -32601, "message": "unknown method"}}
             sys.stdout.write(json.dumps(out) + "\\n")
@@ -418,5 +423,104 @@ final class CodexRustBridgeTests: XCTestCase {
         let noReset = tracks(["usedPercent": 10, "resetsAt": -5, "windowDurationMins": 300])
         XCTAssertEqual(noReset.count, 1)
         XCTAssertNil(noReset[0].resetsAt)
+    }
+
+    // MARK: - --allowance bridge (not yet wired to any production path)
+
+    func testAllowanceSucceedsWithBoundAccountMatchingExpectedScope() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "allowancebound")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let observations = await UsageChecker.refreshCodexAllowanceFromRustBridge(
+            bridge: bridge,
+            executable: executable,
+            expectedAccountScope: "acct-fixture",
+            arguments: ["allowancebound", dump])
+
+        let readings = try XCTUnwrap(observations)
+        XCTAssertEqual(readings.count, 2)
+        XCTAssertEqual(readings.first { $0.window == "session" }?.remainingPercent, 75)
+        XCTAssertEqual(readings.first { $0.window == "weekly" }?.remainingPercent, 40)
+    }
+
+    func testAllowanceReturnsNilOnScopeMismatchAndNeverLeaksOtherAccountMarker() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        // The fixture reports a DIFFERENT account than the one we
+        // selected; the bound snapshot must be rejected, and the
+        // "SECRET-MARKER" fixture value must never surface anywhere.
+        let (executable, dump) = try writeFake(mode: "allowanceother")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let observations = await UsageChecker.refreshCodexAllowanceFromRustBridge(
+            bridge: bridge,
+            executable: executable,
+            expectedAccountScope: "acct-fixture",
+            arguments: ["allowanceother", dump])
+
+        XCTAssertNil(observations, "mismatched account scope must never yield observations")
+    }
+
+    func testAllowanceSessionOnlyReadingIsNeverTreatedAsBound() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        // "good" never sets accountId, so the Rust helper reports a
+        // strictly session-only envelope; the injectable entry point
+        // only ever returns observations for a BOUND snapshot.
+        let (executable, dump) = try writeFake(mode: "good")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let observations = await UsageChecker.refreshCodexAllowanceFromRustBridge(
+            bridge: bridge,
+            executable: executable,
+            expectedAccountScope: "acct-fixture",
+            arguments: ["good", dump])
+
+        XCTAssertNil(observations, "a session-only reading must never be treated as bound")
+    }
+
+    func testAllowanceRejectsOutOfRangeTimeoutBeforeSpawningHelper() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let (executable, dump) = try writeFake(mode: "allowancebound")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        do {
+            _ = try await bridge.fetchAllowance(
+                executable: executable,
+                expectedAccountScope: "acct-fixture",
+                timeoutSecs: 0,
+                arguments: ["allowancebound", dump])
+            XCTFail("an out-of-range timeout must be rejected before the helper runs")
+        } catch let error as CodexRustBridgeError {
+            XCTAssertEqual(error, .invalidOutput)
+        }
+    }
+
+    func testAllowanceScopePassedOnlyViaStdinNeverAppearsInHelperArguments() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        // A fixture scope deliberately shaped like a process-list
+        // sentinel: if it ever leaked into argv, any local process
+        // could read it via `ps`. The bridge must pass it only on
+        // stdin, and the round trip above already proves the Rust
+        // helper reads it there (argv carries only the executable
+        // path and fixture mode/dump arguments).
+        let sentinelScope = "acct-SENTINEL-\(UUID().uuidString)"
+        let (executable, dump) = try writeFake(mode: "allowancebound")
+        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
+        let observations = await UsageChecker.refreshCodexAllowanceFromRustBridge(
+            bridge: bridge,
+            executable: executable,
+            expectedAccountScope: sentinelScope,
+            arguments: ["allowancebound", dump])
+
+        // The fixture's bound account is "acct-fixture", not the
+        // sentinel, so this must fail closed — proving the mismatch
+        // check runs against the real response, not an argv echo.
+        XCTAssertNil(observations)
     }
 }

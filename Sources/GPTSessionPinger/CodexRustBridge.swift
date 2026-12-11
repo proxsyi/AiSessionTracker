@@ -87,7 +87,36 @@ struct CodexRustBridge {
         try await runHelper(arguments: ["--models", executable, "\(max(1, Int(timeout)))"] + arguments)
     }
 
-    private func runHelper(arguments: [String]) async throws -> [String: Any] {
+    /// Explicit read-only `--allowance` mode. The selected account
+    /// scope and timeout travel ONLY as bounded typed JSON on the
+    /// helper's stdin — never in `arguments`/argv, where any other
+    /// local process could observe them via `ps`. The helper itself
+    /// re-validates this payload before spawning anything; this
+    /// bridge does not relax that contract by pre-trimming or
+    /// coercing the scope.
+    ///
+    /// Not yet wired to any production refresh or ping path — see
+    /// `UsageChecker.refreshCodexAllowanceFromRustBridge`, which is
+    /// an injectable entry point exercised by tests/fixtures only.
+    func fetchAllowance(
+        executable: String,
+        expectedAccountScope: String,
+        timeoutSecs: Int,
+        arguments: [String] = []
+    ) async throws -> [String: Any] {
+        guard (1...300).contains(timeoutSecs) else {
+            throw CodexRustBridgeError.invalidOutput
+        }
+        let stdinPayload = try JSONSerialization.data(withJSONObject: [
+            "expectedAccountScope": expectedAccountScope,
+            "timeoutSecs": timeoutSecs,
+        ])
+        return try await runHelper(
+            arguments: ["--allowance", executable] + arguments,
+            stdin: stdinPayload)
+    }
+
+    private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: helperPath)
@@ -105,6 +134,10 @@ struct CodexRustBridge {
             let stderrPipe = Pipe()
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
+            let stdinPipe: Pipe? = stdin != nil ? Pipe() : nil
+            if let stdinPipe {
+                process.standardInput = stdinPipe
+            }
 
             let state = BridgeState()
             let maxOutput = maxOutputBytes
@@ -164,6 +197,19 @@ struct CodexRustBridge {
                 try process.run()
             } catch {
                 finisher.finishNow(.launchFailed)
+                return
+            }
+            if let stdinPipe, let stdin {
+                // Written off the pipe-handler queues, after launch,
+                // so a non-trivial payload can never deadlock against
+                // the child's own stdout backpressure. Closed
+                // immediately after so the helper's bounded stdin
+                // read sees EOF rather than hanging.
+                let writeHandle = stdinPipe.fileHandleForWriting
+                DispatchQueue.global(qos: .userInitiated).async {
+                    writeHandle.write(stdin)
+                    writeHandle.closeFile()
+                }
             }
         }
     }
