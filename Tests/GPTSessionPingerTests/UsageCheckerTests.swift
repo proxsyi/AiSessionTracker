@@ -168,7 +168,7 @@ final class UsageCheckerTests: XCTestCase {
     }
 
     func testChatGPTBooleanResetValuesUseNSNumberAndWallClockDates() throws {
-        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_at":true},"gpt-5-mini":{"remaining":1,"limit":4,"reset_at":false},"gpt-4.1":{"remaining":1,"limit":4,"reset_after":true},"gpt-4.1-mini":{"remaining":1,"limit":4,"reset_after":false}}}"#.utf8)
+        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_at":true},"gpt-5-mini":{"remaining":1,"limit":4,"reset_at":false},"gpt-4.1":{"remaining":1,"limit":4,"reset_after":true},"gpt-4.1-mini":{"remaining":1,"limit":4,"reset_after":false},"gpt-4o":{"remaining":1,"limit":4,"resets_at":true},"gpt-4o-mini":{"remaining":1,"limit":4,"reset_time":false},"gpt-4.1-nano":{"remaining":1,"limit":4,"reset_after_seconds":true}}}"#.utf8)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let beforeParsing = Date()
         let tracks = UsageChecker.parseChatGPTTracks(object)
@@ -178,6 +178,9 @@ final class UsageCheckerTests: XCTestCase {
         let resetAtFalse = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5-mini" })?.resetsAt)
         let resetAfterTrue = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4.1" })?.resetsAt)
         let resetAfterFalse = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4.1-mini" })?.resetsAt)
+        let resetsAtAlias = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4o" })?.resetsAt)
+        let resetTimeAlias = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4o-mini" })?.resetsAt)
+        let resetAfterSecondsAlias = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4.1-nano" })?.resetsAt)
 
         XCTAssertEqual(resetAtTrue.timeIntervalSince1970, 1, accuracy: 0.001)
         XCTAssertEqual(resetAtFalse.timeIntervalSince1970, 0, accuracy: 0.001)
@@ -185,6 +188,10 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertLessThanOrEqual(resetAfterTrue, afterParsing.addingTimeInterval(1))
         XCTAssertGreaterThanOrEqual(resetAfterFalse, beforeParsing)
         XCTAssertLessThanOrEqual(resetAfterFalse, afterParsing)
+        XCTAssertEqual(resetsAtAlias.timeIntervalSince1970, 1, accuracy: 0.001)
+        XCTAssertEqual(resetTimeAlias.timeIntervalSince1970, 0, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(resetAfterSecondsAlias, beforeParsing.addingTimeInterval(1))
+        XCTAssertLessThanOrEqual(resetAfterSecondsAlias, afterParsing.addingTimeInterval(1))
     }
 
     func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {

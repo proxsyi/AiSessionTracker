@@ -663,7 +663,10 @@ mod tests {
                 "gpt-5": {"remaining": 1, "limit": 4, "reset_at": true},
                 "gpt-5-mini": {"remaining": 1, "limit": 4, "reset_at": false},
                 "gpt-4.1": {"remaining": 1, "limit": 4, "reset_after": true},
-                "gpt-4.1-mini": {"remaining": 1, "limit": 4, "reset_after": false}
+                "gpt-4.1-mini": {"remaining": 1, "limit": 4, "reset_after": false},
+                "gpt-4o": {"remaining": 1, "limit": 4, "resets_at": true},
+                "gpt-4o-mini": {"remaining": 1, "limit": 4, "reset_time": false},
+                "gpt-4.1-nano": {"remaining": 1, "limit": 4, "reset_after_seconds": true}
             }
         });
         let parsed = parse_conversation_init(&payload, 100);
@@ -687,11 +690,29 @@ mod tests {
             .iter()
             .find(|track| track.id == "model-gpt-4.1-mini")
             .unwrap();
+        let resets_at_alias = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4o")
+            .unwrap();
+        let reset_time_alias = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4o-mini")
+            .unwrap();
+        let reset_after_seconds_alias = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4.1-nano")
+            .unwrap();
 
         assert_eq!(reset_at_true.resets_at_unix, Some(1));
         assert_eq!(reset_at_false.resets_at_unix, Some(0));
         assert_eq!(reset_after_true.resets_at_unix, Some(101));
         assert_eq!(reset_after_false.resets_at_unix, Some(100));
+        assert_eq!(resets_at_alias.resets_at_unix, Some(1));
+        assert_eq!(reset_time_alias.resets_at_unix, Some(0));
+        assert_eq!(reset_after_seconds_alias.resets_at_unix, Some(101));
     }
 
     #[test]
