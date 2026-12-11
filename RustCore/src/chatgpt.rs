@@ -657,6 +657,80 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_numeric_strings_are_ignored_like_swift() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": "NaN", "limit": 4, "reset_at": "Infinity"},
+                "gpt-5-mini": {"remaining": 1, "limit": 4, "used_percent": "Infinity", "reset_after": "NaN"}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let nan_remaining = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+        let infinite_percent = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5-mini")
+            .unwrap();
+
+        assert_eq!(nan_remaining.remaining, None);
+        assert_eq!(nan_remaining.used_percent, None);
+        assert_eq!(nan_remaining.resets_at_unix, None);
+        assert_eq!(infinite_percent.remaining, Some(1));
+        assert_eq!(infinite_percent.used_percent, Some(75));
+        assert_eq!(infinite_percent.resets_at_unix, None);
+    }
+
+    #[test]
+    fn out_of_range_finite_numbers_are_ignored_or_clamped_without_trapping() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": "1e300", "limit": 4},
+                "gpt-5-mini": {"remaining": 1, "limit": 4, "used_percent": "1e300"},
+                "gpt-4o": {"remaining": -9e18, "limit": 9e18}
+            },
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "limit": 4,
+                "used_percent": 1e300,
+                "window_seconds": "1e300"
+            }]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let huge_remaining = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+        let huge_percent = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5-mini")
+            .unwrap();
+        let overflowing_difference = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4o")
+            .unwrap();
+        let huge_window = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "feature-deep-research")
+            .unwrap();
+
+        assert_eq!(huge_remaining.remaining, None);
+        assert_eq!(huge_remaining.used_percent, None);
+        assert_eq!(huge_percent.used_percent, Some(100));
+        assert_eq!(overflowing_difference.used_percent, Some(100));
+        assert_eq!(huge_window.used_percent, Some(100));
+        assert_eq!(huge_window.window_seconds, None);
+    }
+
+    #[test]
     fn boolean_reset_values_match_swift_nsnumber_bridge() {
         let payload = serde_json::json!({
             "model_limits": {

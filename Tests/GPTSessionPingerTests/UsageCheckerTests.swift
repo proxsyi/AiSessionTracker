@@ -153,6 +153,54 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertNil(track.usedPercent)
     }
 
+    func testChatGPTRejectsNonFiniteNumericStringsWithoutCrashing() throws {
+        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":"NaN","limit":4},"gpt-5-mini":{"remaining":1,"limit":4,"used_percent":"Infinity"},"gpt-4o":{"remaining":1,"limit":4,"reset_at":"NaN"},"gpt-4o-mini":{"remaining":1,"limit":4,"reset_after":"Infinity"}}}"#.utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        let tracks = UsageChecker.parseChatGPTTracks(object)
+        let nanRemaining = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5" }))
+        let infinitePercent = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5-mini" }))
+        let nanAbsoluteReset = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4o" }))
+        let infiniteRelativeReset = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4o-mini" }))
+
+        XCTAssertNil(nanRemaining.remaining)
+        XCTAssertNil(nanRemaining.usedPercent)
+        XCTAssertEqual(infinitePercent.remaining, 1)
+        XCTAssertEqual(infinitePercent.usedPercent, 75)
+        XCTAssertNil(nanAbsoluteReset.resetsAt)
+        XCTAssertNil(infiniteRelativeReset.resetsAt)
+
+        let agenticTracks = UsageChecker.parseAgenticTracks([
+            "rate_limit": ["primary_window": ["used_percent": "NaN", "reset_at": "Infinity"]],
+            "credits": ["unlimited": false, "balance": "Infinity"]
+        ])
+        XCTAssertFalse(agenticTracks.contains(where: { $0.id == "codex-primary-0" }))
+        XCTAssertNil(agenticTracks.first(where: { $0.id == "codex-credits" })?.valueText)
+    }
+
+    func testChatGPTOutOfRangeFiniteNumbersAreHandledWithoutTrapping() throws {
+        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1e300,"limit":4},"gpt-5-mini":{"remaining":1,"limit":4,"used_percent":"1e300"},"gpt-4o":{"remaining":-9e18,"limit":9e18}},"rate_limit":{"primary_window":{"used_percent":1e300,"limit_window_seconds":1e300}},"code_review_rate_limit":{"primary_window":{"used_percent":"1e300","limit_window_seconds":604800}}}"#.utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        let chatGPTTracks = UsageChecker.parseChatGPTTracks(object)
+        let outOfRangeRemaining = try XCTUnwrap(chatGPTTracks.first(where: { $0.id == "model-gpt-5" }))
+        let largePercent = try XCTUnwrap(chatGPTTracks.first(where: { $0.id == "model-gpt-5-mini" }))
+        let overflowingDifference = try XCTUnwrap(chatGPTTracks.first(where: { $0.id == "model-gpt-4o" }))
+
+        XCTAssertNil(outOfRangeRemaining.remaining)
+        XCTAssertNil(outOfRangeRemaining.usedPercent)
+        XCTAssertEqual(largePercent.usedPercent, 100)
+        XCTAssertEqual(overflowingDifference.usedPercent, 100)
+
+        let agenticTracks = UsageChecker.parseAgenticTracks(object)
+        let codex = try XCTUnwrap(agenticTracks.first(where: { $0.id == "codex-primary-0" }))
+        let codeReview = try XCTUnwrap(agenticTracks.first(where: { $0.id == "code-review-primary-604800" }))
+        XCTAssertEqual(codex.usedPercent, 100)
+        XCTAssertNil(codex.windowSeconds)
+        XCTAssertEqual(codeReview.usedPercent, 100)
+        XCTAssertEqual(codeReview.windowSeconds, 604_800)
+    }
+
     func testChatGPTBooleanCounterBridgesAsNSNumber() throws {
         let data = Data(#"{"model_limits":{"gpt-5":{"remaining":true,"limit":4},"gpt-5-mini":{"remaining":false,"limit":4}}}"#.utf8)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
