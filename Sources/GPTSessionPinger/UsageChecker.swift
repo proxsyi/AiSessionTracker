@@ -712,13 +712,21 @@ enum UsageChecker {
     }
 
     private static func windowSeconds(_ value: Any?) -> Int? {
-        guard let dictionary = value as? [String: Any] else { return nil }
-        return numeric(dictionary["limit_window_seconds"] ?? dictionary["window_seconds"]).map(Int.init)
+        guard let dictionary = value as? [String: Any],
+              let seconds = numeric(dictionary["limit_window_seconds"] ?? dictionary["window_seconds"]) else {
+            return nil
+        }
+        return safeInteger(seconds, rounding: .towardZero)
     }
 
     private static func numeric(_ value: Any?) -> Double? {
-        if let number = value as? NSNumber { return number.doubleValue }
-        if let string = value as? String { return Double(string) }
+        if let number = value as? NSNumber {
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
+        if let string = value as? String, let number = Double(string), number.isFinite {
+            return number
+        }
         return nil
     }
 
@@ -728,8 +736,15 @@ enum UsageChecker {
         String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 
+    private static func safeInteger(_ value: Double, rounding rule: FloatingPointRoundingRule) -> Int? {
+        let rounded = value.rounded(rule)
+        guard rounded >= Double(Int.min), rounded < Double(Int.max) else { return nil }
+        return Int(rounded)
+    }
+
     private static func clampedPercent(_ value: Double) -> Int {
-        min(100, max(0, Int(value.rounded())))
+        let clamped = min(100.0, max(0.0, value.rounded()))
+        return Int(clamped)
     }
 
     private static func date(_ value: Any?) -> Date? {
@@ -758,7 +773,10 @@ enum UsageChecker {
         return date(after)
     }
 
-    private static func integer(_ value: Any?) -> Int? { numeric(value).map { Int($0.rounded()) } }
+    private static func integer(_ value: Any?) -> Int? {
+        guard let number = numeric(value) else { return nil }
+        return safeInteger(number, rounding: .toNearestOrAwayFromZero)
+    }
     private static func string(_ value: Any?) -> String? {
         guard let text = value as? String else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -774,6 +792,8 @@ enum UsageChecker {
             return clampedPercent(value)
         }
         guard let remaining, let limit, limit > 0 else { return nil }
+        if remaining <= 0 { return 100 }
+        if remaining >= limit { return 0 }
         return clampedPercent(Double(limit - remaining) / Double(limit) * 100)
     }
     private static func deduplicated(_ tracks: [GPTUsageTrack]) -> [GPTUsageTrack] {
