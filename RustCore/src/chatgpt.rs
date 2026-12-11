@@ -278,7 +278,7 @@ fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
         .or_else(|| object.get("reset_after_seconds"))?;
     if let Some(seconds) = number(value) {
         if (0.0..10_000_000.0).contains(&seconds) {
-            let delta = seconds.round();
+            let delta = seconds.trunc();
             if delta >= i64::MIN as f64 && delta < i64::MAX as f64 {
                 return observed_at_unix.checked_add(delta as i64);
             }
@@ -299,8 +299,9 @@ fn epoch_seconds(value: &Value) -> Option<i64> {
     } else {
         stamp
     };
-    let rounded = seconds.round();
-    (rounded >= i64::MIN as f64 && rounded < i64::MAX as f64).then_some(rounded as i64)
+    let whole_seconds = seconds.trunc();
+    (whole_seconds >= i64::MIN as f64 && whole_seconds < i64::MAX as f64)
+        .then_some(whole_seconds as i64)
 }
 
 /// Parse an RFC 3339-style ISO-8601 date-time with an explicit UTC offset.
@@ -507,6 +508,33 @@ mod tests {
         });
         let parsed = parse_conversation_init(&payload, 1_900_000_000);
         assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_900_003_600));
+    }
+
+    #[test]
+    fn fractional_reset_timestamps_truncate_to_whole_seconds() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_at": 2_000_000_000.6}
+            },
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after": 3600.6
+            }]
+        });
+        let parsed = parse_conversation_init(&payload, 1_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+        let feature = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Feature)
+            .unwrap();
+        assert_eq!(model.resets_at_unix, Some(2_000_000_000));
+        assert_eq!(feature.resets_at_unix, Some(4_600));
     }
 
     #[test]
