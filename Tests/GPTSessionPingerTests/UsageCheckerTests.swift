@@ -113,6 +113,19 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(track.remainingText, "20 of 80 remaining")
     }
 
+    func testChatGPTResetDateAcceptsLowercaseZuluFallback() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56z"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first)
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
+    }
+
     func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {
         let object: [String: Any] = [
             "model_limits": [

@@ -4,8 +4,9 @@
 //! intentionally not connected to the shipped Swift refresh path. Reset fields
 //! accept numeric epoch values, numeric relative durations anchored to the
 //! supplied observation time, and RFC 3339-style date-times with explicit
-//! offsets. Date-time markers must be uppercase; other ISO-8601 variants remain
-//! unverified.
+//! offsets. The tested date/time separator must be uppercase `T`; the source
+//! fallback also accepts lowercase `z` as the UTC suffix. Other ISO-8601
+//! variants remain unverified.
 
 use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
@@ -341,7 +342,10 @@ fn parse_iso8601(raw: &str) -> Option<i64> {
         return None;
     }
 
-    let (clock, offset_seconds) = if let Some(clock) = time_zone.strip_suffix('Z') {
+    let (clock, offset_seconds) = if let Some(clock) = time_zone
+        .strip_suffix('Z')
+        .or_else(|| time_zone.strip_suffix('z'))
+    {
         (clock, 0_i64)
     } else {
         let offset_index = time_zone
@@ -593,6 +597,22 @@ mod tests {
     }
 
     #[test]
+    fn iso8601_lowercase_z_matches_swift_fallback_formatter() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_at": "2026-08-30T12:34:56z"}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
     fn invalid_iso8601_reset_values_fail_closed() {
         for value in [
             "2026-02-30T12:00:00Z",
@@ -600,7 +620,6 @@ mod tests {
             "2026-08-30T12:00:00",
             "2026-8-30T12:00:00Z",
             "2026-08-30t12:34:56Z",
-            "2026-08-30T12:34:56z",
         ] {
             let payload = serde_json::json!({
                 "limits_progress": [{"feature_name": "deep_research", "reset_at": value}]
