@@ -65,3 +65,14 @@ Wake scheduling uses one `TrackerWakeSchedule` transaction with distinct Claude 
 - Both provider App pages show the same wake controls and local weekly-history action. The installed helper remains root-owned/setuid, and matching Claude/Codex wake events are registered under separate owners.
 - The installed app completed two fresh Codex pings in the same existing Work chat with **5.6 Luna · Light**. Both replies were confirmed from finished cloud records, the Work conversation ID stayed unchanged, and the separate ChatGPT conversation ID also stayed unchanged.
 - Computer Use was not exposed in this run, so the visual check used the installed app's accessibility-visible Settings window and screenshots. Physical closed-lid wake remains unclaimed.
+
+### Codex allowance parity check — December 11, 2026
+
+- Verified by fixture tests (`CodexAllowanceParityTests`): for the Codex rolling 5-hour and weekly windows, the Rust allowance readings map to the same track identity, title, rounded used percent, reset date, window length, blocked state and ping-suppression decision as the `.web` path, including fractional values, 0 and 100 percent, and rounding up to 100. An omitted reset stays unknown, empty or single-window results never invent a window, and helper failure, scope mismatch and session-only readings return nothing so the last verified values stay in place. 7 tests added.
+- Not verified: no live-account or live app-server run, and no visual comparison of the menu bar or settings.
+- **The Rust path is still dormant and not wired into the shipped refresh.** `.web` stays authoritative, and `UsageChecker.codexTracks(fromAllowance:)` has no production caller. Missing before it can be wired in:
+  1. The readings carry only `session` and `weekly` remaining percent. `.web` also shows purchased credits, code-review windows, workspace spend control and plan type, so replacing it would remove visible rows. The Rust path would have to supplement `.web`, not replace it.
+  2. The web path honors an explicit `limit_reached` flag. Readings cannot express it, so a window below 100 percent but reported as reached would show as available.
+  3. A track has no observation time, but readings carry one. A stale reading would be displayed as fresh at the refresh time unless stale data is surfaced as stale.
+  4. The app has no source for `expectedAccountScope`. It must be shown to equal the identity the terminal account reports, not the web account ID, before a bound snapshot can be accepted.
+  5. The helper must be bundled and launched with a configured Codex executable. Alert, history and threshold behavior has not been compared against a live account for this source.
