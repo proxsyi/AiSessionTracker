@@ -101,6 +101,13 @@ final class CodexSessionPinger: ObservableObject {
         let summary: String
         let model: String?
         let conversationID: String?
+        /// Neutral quiet-skip marker (confirmed quota exhaustion on
+        /// a scheduled slot): neither a successful nor a failed
+        /// ping. Optional so pre-existing history JSON without the
+        /// key still decodes; counters exclude skipped records.
+        let skipped: Bool?
+
+        var isSkipped: Bool { skipped ?? false }
     }
 
     /// Pre-send decision for one scheduled attempt, supplied by the
@@ -265,17 +272,22 @@ final class CodexSessionPinger: ObservableObject {
         enableScheduledWake = defaults.bool(forKey: Keys.enableScheduledWake)
         if let data = defaults.data(forKey: Keys.history),
            let decoded = try? JSONDecoder().decode([PingRecord].self, from: data) {
-            let recent = Array(decoded.suffix(50))
+            // No suffix(50) truncation: history may legitimately
+            // hold 50 genuine attempts plus the newest neutral
+            // skip; trimRecords applies the same bound on reload.
+            let recent = decoded
             if defaults.integer(forKey: Keys.confirmedModelRecordingVersion) < 1 {
                 records = recent.map {
-                    PingRecord(id: $0.id, date: $0.date, success: $0.success, summary: $0.summary, model: nil, conversationID: $0.conversationID)
+                    PingRecord(id: $0.id, date: $0.date, success: $0.success, summary: $0.summary, model: nil, conversationID: $0.conversationID, skipped: $0.skipped)
                 }
+                trimRecords()
                 defaults.set(1, forKey: Keys.confirmedModelRecordingVersion)
                 if let migrated = try? JSONEncoder().encode(records) {
                     defaults.set(migrated, forKey: Keys.history)
                 }
             } else {
                 records = recent
+                trimRecords()
             }
         } else {
             records = []
@@ -372,7 +384,9 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     var successCount: Int { records.filter(\.success).count }
-    var totalCount: Int { records.count }
+    /// Ping attempts only: neutral skipped records never enter the
+    /// counters, so an exhausted slot leaves them unchanged.
+    var totalCount: Int { records.filter { !$0.isSkipped }.count }
     var successRateText: String {
         guard totalCount > 0 else { return "No pings yet" }
         return "\(successCount)/\(totalCount) (\(Int((Double(successCount) / Double(totalCount)) * 100))%)"
@@ -447,6 +461,13 @@ final class CodexSessionPinger: ObservableObject {
         let requested = preferences ?? self.preferences
         if usageLimitReached && (manual || scheduledDecisionProvider == nil) {
             status = "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
+            // Scheduled slots (including the production no-provider
+            // path) record the same neutral skip as the fixture
+            // decision branch; manual attempts keep the existing
+            // feedback only and record nothing.
+            if !manual {
+                recordSkippedScheduledSlot()
+            }
             reschedule()
             return false
         }
@@ -466,6 +487,7 @@ final class CodexSessionPinger: ObservableObject {
             switch await scheduledDecisionProvider(latestUsage, requested) {
             case .skipQuotaExhausted:
                 status = "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
+                recordSkippedScheduledSlot()
                 reschedule()
                 return false
             case .cannotSend(let reason):
@@ -581,6 +603,18 @@ final class CodexSessionPinger: ObservableObject {
         recordFailure(message, manual: manual)
         reschedule()
         return false
+    }
+
+    /// Record one confirmed-exhausted scheduled slot as a neutral
+    /// Activity entry. Shared by the production no-provider
+    /// preflight branch and the fixture decision branch. No stable
+    /// slot ID reaches this handler (the scheduler has already
+    /// advanced `nextFireDate` when it fires), so repeated
+    /// delivery of one slot records separate entries; scheduling/
+    /// wake timing is unchanged and prevents duplicate fires.
+    /// Counters exclude skipped records.
+    private func recordSkippedScheduledSlot() {
+        addRecord(success: false, summary: "Skipped — limit reached", model: nil, skipped: true)
     }
 
     private func recordFailure(_ message: String, manual: Bool) {
@@ -810,10 +844,28 @@ final class CodexSessionPinger: ObservableObject {
         }
     }
 
-    private func addRecord(success: Bool, summary: String, model: String?) {
-        records.append(PingRecord(id: UUID(), date: Date(), success: success, summary: summary, model: model, conversationID: conversationID.isEmpty ? nil : conversationID))
-        if records.count > 50 { records.removeFirst(records.count - 50) }
+    private func addRecord(success: Bool, summary: String, model: String?, skipped: Bool = false) {
+        records.append(PingRecord(id: UUID(), date: Date(), success: success, summary: summary, model: model, conversationID: conversationID.isEmpty ? nil : conversationID, skipped: skipped ? true : nil))
+        trimRecords()
         if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: Keys.history) }
+    }
+
+    /// Bounded history: at most 50 genuine ping attempts plus the
+    /// single newest neutral skip. A skip therefore stays visible
+    /// as the last result even when genuine history is full, and
+    /// skips never evict or displace attempts; counters exclude
+    /// skips entirely.
+    private func trimRecords() {
+        while records.filter({ !$0.isSkipped }).count > 50 {
+            if let oldest = records.firstIndex(where: { !$0.isSkipped }) {
+                records.remove(at: oldest)
+            }
+        }
+        while records.filter({ $0.isSkipped }).count > 1 {
+            if let oldestSkip = records.firstIndex(where: { $0.isSkipped }) {
+                records.remove(at: oldestSkip)
+            }
+        }
     }
 
     nonisolated static func modelConfirmationText(

@@ -495,8 +495,9 @@ final class AppState: ObservableObject {
             // failure-record path.
             switch await scheduledDecisionProvider(currentUsage, request.model, request.message) {
             case .skipQuotaExhausted:
-                status = .failure
+                status = .skipped
                 lastError = "Claude's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
+                recordSkippedScheduledSlot()
                 return false
             case .cannotSend(let reason):
                 status = .failure
@@ -509,9 +510,21 @@ final class AppState: ObservableObject {
                 effectiveModel = model
                 effectiveEffort = effort ?? "none"
             }
-        } else if currentUsage.sessionPercent.map({ $0 >= 100 }) == true
-            || currentUsage.weeklyPercent.map({ $0 >= 100 }) == true {
-            status = .failure
+        } else if ClaudeQuotaPreflight.evaluate(
+            manual: manual,
+            sessionPercent: currentUsage.sessionPercent,
+            weeklyPercent: currentUsage.weeklyPercent
+        ) != .proceed {
+            // Production-equivalent preflight (no decision provider):
+            // scheduled slots record the same neutral skip as the
+            // fixture branch above; manual attempts keep the
+            // existing failure feedback and record nothing.
+            if manual {
+                status = .failure
+            } else {
+                status = .skipped
+                recordSkippedScheduledSlot()
+            }
             lastError = "Claude's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets."
             return false
         }
@@ -956,6 +969,18 @@ final class AppState: ObservableObject {
 
     private func requestNotificationPermission() {
         TrackerNotifications.shared.requestPermission()
+    }
+
+    /// Record one confirmed-exhausted scheduled slot as a neutral
+    /// Activity entry. Shared by the fixture decision branch and
+    /// the production-equivalent preflight branch so both record
+    /// identically. No stable slot ID reaches this handler (the
+    /// scheduler has already advanced `nextFireDate` when it
+    /// fires), so repeated delivery of one slot records separate
+    /// entries; scheduling/wake timing is unchanged and is what
+    /// prevents duplicate fires. Counters exclude skipped records.
+    private func recordSkippedScheduledSlot() {
+        stats.addRecord(success: false, summary: "Skipped — limit reached", skipped: true)
     }
 
     private func notifyFailureIfNeeded(message: String) {
