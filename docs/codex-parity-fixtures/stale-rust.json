@@ -1,0 +1,21 @@
+{
+  "scenario": "stale Rust readings fall back to web per field",
+  "nowUnix": 1797000000,
+  "rust": {
+    "readings": [
+      { "window": "session", "remainingPercent": 0.0, "resetsAtUnix": 1797009000, "observedAtUnix": 1796990000 },
+      { "window": "weekly", "remainingPercent": 81.0, "resetsAtUnix": null, "observedAtUnix": 1796999700 }
+    ],
+    "snapshot": {
+      "limitReached": true,
+      "planType": "pro",
+      "credits": null,
+      "observedAtUnix": 1796990000
+    }
+  },
+  "web": {
+    "session": { "usedPercent": 62, "resetsAtUnix": 1797008000, "isBlocked": false },
+    "weekly": { "usedPercent": 25, "resetsAtUnix": 1797500000, "isBlocked": true },
+    "snapshot": { "limitReached": false, "planType": "plus", "credits": { "hasCredits": false, "unlimited": false, "balance": null } }
+  }
+}

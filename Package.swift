@@ -24,6 +24,14 @@ let package = Package(
             name: "CodexParityHarness",
             path: "Sources/CodexParityHarness"
         ),
+        // Developer-only fixture formatter for the harness above. It runs no
+        // helper and contacts no account; no production target or script
+        // references it, and the app build does not copy it anywhere.
+        .executableTarget(
+            name: "CodexParityPreview",
+            dependencies: ["CodexParityHarness"],
+            path: "Sources/CodexParityPreview"
+        ),
         .executableTarget(
             name: "CombinedSessionTracker",
             dependencies: [
