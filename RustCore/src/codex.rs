@@ -13,6 +13,17 @@
 //!   quotas in this slice.
 //! - Each `RateLimitWindow` requires `usedPercent` (int32) and optionally
 //!   carries `resetsAt` (unix seconds) and `windowDurationMins`.
+//! - `RateLimitSnapshot` also carries nullable `rateLimitReachedType`
+//!   (`RateLimitReachedType` enum), `planType` (`PlanType` enum), `credits`
+//!   (`CreditsSnapshot`: `hasCredits`, `unlimited`, nullable `balance`) and
+//!   `individualLimit` (`SpendControlLimitSnapshot`: `limit`,
+//!   `remainingPercent`, `resetsAt`, `used`). It also has `normalModelSlug`,
+//!   which is not mirrored.
+//! - `GetAccountRateLimitsResponse` also carries a nullable
+//!   `ordinaryUsageAllowed` (null means unavailable; recovery must not be
+//!   inferred from percentages or reset times) and an opaque
+//!   `rateLimitUpsell` banner, which is not an allowance value and is not
+//!   mirrored.
 //!
 //! # Parsing
 //!
@@ -35,8 +46,18 @@
 //!   of [`Quota::remaining_at`] and the quota gate, not this adapter.
 //! - The response carries no observation timestamp, so the caller stamps
 //!   `observed_at_unix` (provenance [`Provenance::Reported`]).
-//! - Credits, spend-control limits, and upsells are not allowance windows and
-//!   are ignored. Token activity is never derived from rate-limit data.
+//! - Credits, spend-control limits, plan type, the reached type and
+//!   `ordinaryUsageAllowed` are parsed, but they are not windows: they never
+//!   become [`Quota`]s and never change the window mapping above. They travel
+//!   beside the observations as [`CodexSnapshotSignals`]. The upsell banner
+//!   is ignored. Token activity is never derived from rate-limit data.
+//! - [`RateLimitSnapshot::limit_reached`] is a tri-state: `true` for any
+//!   reported `rateLimitReachedType`, `false` only for an explicit `null`
+//!   with every reported window below 100 percent, otherwise unknown.
+//!   `usedPercent` alone never decides it.
+//! - Only the account-wide `rateLimits` snapshot is read for these signals.
+//!   Buckets in `rateLimitsByLimitId` (including any code-review bucket) are
+//!   still not mapped.
 
 use std::collections::BTreeMap;
 
@@ -64,9 +85,153 @@ pub struct RateLimitWindow {
     pub window_duration_mins: Option<i64>,
 }
 
+/// A nullable schema field that keeps "key absent" distinct from an explicit
+/// JSON `null`. Only an explicit `null` is the backend saying "nothing to
+/// report"; an absent key may just be an older binary that lacks the field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reported<T> {
+    Absent,
+    Null,
+    Value(T),
+}
+
+impl<T> Default for Reported<T> {
+    fn default() -> Self {
+        Self::Absent
+    }
+}
+
+impl<T> Reported<T> {
+    /// The value, when one was reported.
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Self::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Reported<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Only reached when the key is present (`#[serde(default)]` covers
+        // absence), so `None` here is an explicit null.
+        Ok(match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Self::Value(value),
+            None => Self::Null,
+        })
+    }
+}
+
+/// Schema `RateLimitReachedType`. A value from a newer binary that this
+/// mirror does not know still means a limit was reached, so it maps to
+/// [`Self::Other`] instead of failing the whole read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitReachedType {
+    RateLimitReached,
+    WorkspaceOwnerCreditsDepleted,
+    WorkspaceMemberCreditsDepleted,
+    WorkspaceOwnerUsageLimitReached,
+    WorkspaceMemberUsageLimitReached,
+    #[serde(other)]
+    Other,
+}
+
+impl RateLimitReachedType {
+    /// Wire name, used in the helper envelope.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RateLimitReached => "rate_limit_reached",
+            Self::WorkspaceOwnerCreditsDepleted => "workspace_owner_credits_depleted",
+            Self::WorkspaceMemberCreditsDepleted => "workspace_member_credits_depleted",
+            Self::WorkspaceOwnerUsageLimitReached => "workspace_owner_usage_limit_reached",
+            Self::WorkspaceMemberUsageLimitReached => "workspace_member_usage_limit_reached",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Schema `PlanType`. Values this mirror does not know map to
+/// [`Self::Unknown`], which the schema also defines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanType {
+    Free,
+    Go,
+    Plus,
+    Pro,
+    Prolite,
+    Promax,
+    Team,
+    SelfServeBusinessProlite,
+    SelfServeBusinessUsageBased,
+    Business,
+    Ent26,
+    EnterpriseCbpAutomation,
+    EnterpriseCbpUsageBased,
+    Enterprise,
+    Edu,
+    EduPlus,
+    EduPro,
+    Sci,
+    SciPlus,
+    #[serde(other)]
+    Unknown,
+}
+
+impl PlanType {
+    /// Wire name, used in the helper envelope.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Go => "go",
+            Self::Plus => "plus",
+            Self::Pro => "pro",
+            Self::Prolite => "prolite",
+            Self::Promax => "promax",
+            Self::Team => "team",
+            Self::SelfServeBusinessProlite => "self_serve_business_prolite",
+            Self::SelfServeBusinessUsageBased => "self_serve_business_usage_based",
+            Self::Business => "business",
+            Self::Ent26 => "ent26",
+            Self::EnterpriseCbpAutomation => "enterprise_cbp_automation",
+            Self::EnterpriseCbpUsageBased => "enterprise_cbp_usage_based",
+            Self::Enterprise => "enterprise",
+            Self::Edu => "edu",
+            Self::EduPlus => "edu_plus",
+            Self::EduPro => "edu_pro",
+            Self::Sci => "sci",
+            Self::SciPlus => "sci_plus",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Schema `CreditsSnapshot`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditsSnapshot {
+    pub has_credits: bool,
+    pub unlimited: bool,
+    pub balance: Option<String>,
+}
+
+/// Schema `SpendControlLimitSnapshot` (workspace spend control).
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendControlLimitSnapshot {
+    pub limit: String,
+    pub remaining_percent: i32,
+    /// Unix reset time in seconds.
+    pub resets_at: i64,
+    pub used: String,
+}
+
 /// Schema-shaped mirror of `RateLimitSnapshot`. Every field is optional in
 /// the schema; absent fields stay absent rather than being defaulted.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+/// `normalModelSlug` and the response-level `rateLimitUpsell` are not
+/// allowance values and are not mirrored.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitSnapshot {
     pub primary: Option<RateLimitWindow>,
@@ -74,6 +239,17 @@ pub struct RateLimitSnapshot {
     /// Metered bucket identifier (for example `codex`), when supplied.
     pub limit_id: Option<String>,
     pub limit_name: Option<String>,
+    /// Why the backend considers a limit reached, when it does. An explicit
+    /// `null` means "not reached"; see [`Self::limit_reached`].
+    #[serde(default)]
+    pub rate_limit_reached_type: Reported<RateLimitReachedType>,
+    #[serde(default)]
+    pub plan_type: Reported<PlanType>,
+    #[serde(default)]
+    pub credits: Reported<CreditsSnapshot>,
+    /// Workspace spend-control limit, when one applies.
+    #[serde(default)]
+    pub individual_limit: Reported<SpendControlLimitSnapshot>,
 }
 
 /// Schema-shaped mirror of `GetAccountRateLimitsResponse`.
@@ -86,9 +262,37 @@ pub struct GetAccountRateLimitsResponse {
     pub rate_limits_by_limit_id: Option<BTreeMap<String, RateLimitSnapshot>>,
     /// Account associated with the snapshot, when supplied by the backend.
     pub account_id: Option<String>,
+    /// Backend-reported ordinary-usage signal. `null` means unavailable and
+    /// clients must not infer recovery from percentages or reset times, so
+    /// absent and null both stay `None`.
+    pub ordinary_usage_allowed: Option<bool>,
 }
 
 impl RateLimitSnapshot {
+    /// Whether the account's limit is reached, only when the data decides it:
+    ///
+    /// - `Some(true)` when the backend reports any `rateLimitReachedType`.
+    /// - `Some(false)` when it explicitly reports `null` for that field and
+    ///   every reported window is validly below 100 percent used (at least
+    ///   one window must be present).
+    /// - `None` otherwise: the field is absent (possibly an older binary), a
+    ///   window is at 100 percent or invalid with no reported type (percent
+    ///   alone cannot say), or no window was reported.
+    pub fn limit_reached(&self) -> Option<bool> {
+        match self.rate_limit_reached_type {
+            Reported::Value(_) => Some(true),
+            Reported::Absent => None,
+            Reported::Null => {
+                let windows: Vec<_> = [self.primary, self.secondary]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let all_below_100 = windows.iter().all(|w| (0..100).contains(&w.used_percent));
+                (!windows.is_empty() && all_below_100).then_some(false)
+            }
+        }
+    }
+
     /// Convert the account-wide rolling/weekly windows of this snapshot.
     /// `observed_at_unix` is the caller's read time; the schema has none.
     pub fn quotas(&self, observed_at_unix: i64) -> Vec<Quota> {
@@ -391,6 +595,58 @@ impl From<crate::transport::SessionError> for CodexAllowanceFetchError {
 #[derive(Clone, PartialEq)]
 pub struct CodexAllowanceRead {
     kind: CodexAllowanceReadKind,
+    signals: CodexSnapshotSignals,
+}
+
+/// Snapshot-level signals from the same response and receipt time as the
+/// window observations. Every field stays `None` when the response did
+/// not report it; nothing is inferred or defaulted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexSnapshotSignals {
+    /// See [`RateLimitSnapshot::limit_reached`].
+    pub limit_reached: Option<bool>,
+    pub rate_limit_reached_type: Option<RateLimitReachedType>,
+    pub plan_type: Option<PlanType>,
+    pub credits: Option<CreditsSnapshot>,
+    pub individual_limit: Option<SpendControlLimitSnapshot>,
+    pub ordinary_usage_allowed: Option<bool>,
+    pub observed_at_unix: i64,
+}
+
+impl CodexSnapshotSignals {
+    fn from_response(response: &GetAccountRateLimitsResponse, observed_at_unix: i64) -> Self {
+        let snapshot = &response.rate_limits;
+        Self {
+            limit_reached: snapshot.limit_reached(),
+            rate_limit_reached_type: snapshot.rate_limit_reached_type.value().copied(),
+            plan_type: snapshot.plan_type.value().copied(),
+            credits: snapshot.credits.value().cloned(),
+            individual_limit: snapshot.individual_limit.value().cloned(),
+            ordinary_usage_allowed: response.ordinary_usage_allowed,
+            observed_at_unix,
+        }
+    }
+
+    fn envelope(&self) -> serde_json::Value {
+        serde_json::json!({
+            "limitReached": self.limit_reached,
+            "rateLimitReachedType": self.rate_limit_reached_type.map(RateLimitReachedType::as_str),
+            "planType": self.plan_type.map(PlanType::as_str),
+            "credits": self.credits.as_ref().map(|c| serde_json::json!({
+                "hasCredits": c.has_credits,
+                "unlimited": c.unlimited,
+                "balance": c.balance,
+            })),
+            "individualLimit": self.individual_limit.as_ref().map(|l| serde_json::json!({
+                "limit": l.limit,
+                "remainingPercent": l.remaining_percent,
+                "resetsAtUnix": l.resets_at,
+                "used": l.used,
+            })),
+            "ordinaryUsageAllowed": self.ordinary_usage_allowed,
+            "observedAtUnix": self.observed_at_unix,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -421,19 +677,31 @@ impl std::fmt::Debug for CodexAllowanceRead {
 }
 
 impl CodexAllowanceRead {
-    fn bound(account_scope: String, observations: Vec<CodexAllowanceObservation>) -> Self {
+    fn bound(
+        account_scope: String,
+        observations: Vec<CodexAllowanceObservation>,
+        signals: CodexSnapshotSignals,
+    ) -> Self {
         Self {
             kind: CodexAllowanceReadKind::Bound {
                 account_scope,
                 observations,
             },
+            signals,
         }
     }
 
-    fn session_only(quotas: Vec<Quota>) -> Self {
+    fn session_only(quotas: Vec<Quota>, signals: CodexSnapshotSignals) -> Self {
         Self {
             kind: CodexAllowanceReadKind::SessionOnly { quotas },
+            signals,
         }
+    }
+
+    /// Snapshot-level signals (limit reached, plan type, credits, ...)
+    /// from the same response as the window observations.
+    pub fn signals(&self) -> &CodexSnapshotSignals {
+        &self.signals
     }
 
     /// Response-reported scope for bound reads; `None` for
@@ -474,7 +742,7 @@ impl CodexAllowanceRead {
     /// `accountScope`; session-only envelopes carry no identity
     /// key whatsoever.
     pub fn envelope(&self) -> serde_json::Value {
-        match &self.kind {
+        let mut envelope = match &self.kind {
             CodexAllowanceReadKind::Bound {
                 account_scope,
                 observations,
@@ -482,7 +750,9 @@ impl CodexAllowanceRead {
             CodexAllowanceReadKind::SessionOnly { quotas } => {
                 session_only_allowance_envelope(quotas)
             }
-        }
+        };
+        envelope["snapshot"] = self.signals.envelope();
+        envelope
     }
 }
 
@@ -592,13 +862,14 @@ pub(crate) fn fetch_codex_allowance_read_at<T: LineTransport>(
     let response = GetAccountRateLimitsResponse::from_json(&result_json)
         .map_err(|_| CodexAllowanceFetchError::Malformed)?;
     let quotas = response.quotas(observed_at_unix);
+    let signals = CodexSnapshotSignals::from_response(&response, observed_at_unix);
     let reported_scope = response
         .account_id
         .as_deref()
         .map(str::trim)
         .filter(|scope| !scope.is_empty());
     let Some(account_scope) = reported_scope else {
-        return Ok(CodexAllowanceRead::session_only(quotas));
+        return Ok(CodexAllowanceRead::session_only(quotas, signals));
     };
     if account_scope != expected_scope {
         return Err(CodexAllowanceFetchError::AccountMismatch);
@@ -623,6 +894,7 @@ pub(crate) fn fetch_codex_allowance_read_at<T: LineTransport>(
                 )
             })
             .collect(),
+        signals,
     ))
 }
 
@@ -893,8 +1165,7 @@ mod tests {
         RateLimitSnapshot {
             primary,
             secondary,
-            limit_id: None,
-            limit_name: None,
+            ..RateLimitSnapshot::default()
         }
     }
 
@@ -903,6 +1174,7 @@ mod tests {
             rate_limits: snap,
             rate_limits_by_limit_id: None,
             account_id: None,
+            ordinary_usage_allowed: None,
         }
     }
 
@@ -1526,5 +1798,236 @@ mod tests {
                 .map(|o| o.remaining_percent),
             Some(60.0)
         );
+    }
+
+    // --- snapshot-level signals: limit reached, plan, credits, spend ---
+
+    const SESSION: &str = r#"{"usedPercent":30,"resetsAt":4600,"windowDurationMins":300}"#;
+    const WEEKLY: &str = r#"{"usedPercent":80,"windowDurationMins":10080}"#;
+
+    fn snapshot_json(extra: &str) -> RateLimitSnapshot {
+        let json = format!(r#"{{"primary":{SESSION},"secondary":{WEEKLY}{extra}}}"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn every_reached_type_variant_means_limit_reached() {
+        for name in [
+            "rate_limit_reached",
+            "workspace_owner_credits_depleted",
+            "workspace_member_credits_depleted",
+            "workspace_owner_usage_limit_reached",
+            "workspace_member_usage_limit_reached",
+        ] {
+            let snap = snapshot_json(&format!(r#","rateLimitReachedType":"{name}""#));
+            let reached = snap.rate_limit_reached_type.value().copied().unwrap();
+            assert_ne!(reached, RateLimitReachedType::Other, "{name} is known");
+            assert_eq!(reached.as_str(), name, "wire name round-trips");
+            assert_eq!(snap.limit_reached(), Some(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn reached_type_wins_even_when_every_window_is_below_100() {
+        let snap = snapshot_json(r#","rateLimitReachedType":"rate_limit_reached""#);
+        assert!(snap.primary.unwrap().used_percent < 100);
+        assert!(snap.secondary.unwrap().used_percent < 100);
+        assert_eq!(snap.limit_reached(), Some(true));
+    }
+
+    #[test]
+    fn unknown_reached_type_still_means_reached() {
+        let snap = snapshot_json(r#","rateLimitReachedType":"brand_new_reason""#);
+        assert_eq!(
+            snap.rate_limit_reached_type,
+            Reported::Value(RateLimitReachedType::Other)
+        );
+        assert_eq!(snap.limit_reached(), Some(true));
+    }
+
+    #[test]
+    fn explicit_null_with_windows_below_100_is_not_reached() {
+        let snap = snapshot_json(r#","rateLimitReachedType":null"#);
+        assert_eq!(snap.rate_limit_reached_type, Reported::Null);
+        assert_eq!(snap.limit_reached(), Some(false));
+        // A single reported window below 100 is enough.
+        let one = RateLimitSnapshot {
+            rate_limit_reached_type: Reported::Null,
+            ..snapshot(Some(window(99, None, Some(300))), None)
+        };
+        assert_eq!(one.limit_reached(), Some(false));
+    }
+
+    #[test]
+    fn percent_alone_cannot_decide_so_it_stays_unknown() {
+        // Field absent (older binary): percent below 100 proves nothing.
+        assert_eq!(snapshot_json("").limit_reached(), None);
+        // Explicit null but a window at 100 with no reported type.
+        for used in [100, 120, -1] {
+            let snap = RateLimitSnapshot {
+                rate_limit_reached_type: Reported::Null,
+                ..snapshot(
+                    Some(window(30, None, Some(300))),
+                    Some(window(used, None, Some(10080))),
+                )
+            };
+            assert_eq!(snap.limit_reached(), None, "used {used}");
+        }
+        // Explicit null but no windows at all.
+        let empty = RateLimitSnapshot {
+            rate_limit_reached_type: Reported::Null,
+            ..RateLimitSnapshot::default()
+        };
+        assert_eq!(empty.limit_reached(), None);
+        // Absent field and a full window is still unknown, not true.
+        let full = snapshot(Some(window(100, None, Some(300))), None);
+        assert_eq!(full.limit_reached(), None);
+    }
+
+    #[test]
+    fn every_plan_type_parses_and_unknown_values_degrade() {
+        for name in [
+            "free",
+            "go",
+            "plus",
+            "pro",
+            "prolite",
+            "promax",
+            "team",
+            "self_serve_business_prolite",
+            "self_serve_business_usage_based",
+            "business",
+            "ent26",
+            "enterprise_cbp_automation",
+            "enterprise_cbp_usage_based",
+            "enterprise",
+            "edu",
+            "edu_plus",
+            "edu_pro",
+            "sci",
+            "sci_plus",
+            "unknown",
+        ] {
+            let snap = snapshot_json(&format!(r#","planType":"{name}""#));
+            let plan = snap.plan_type.value().copied().unwrap();
+            assert_eq!(plan.as_str(), name);
+            if name != "unknown" {
+                assert_ne!(plan, PlanType::Unknown, "{name} is known");
+            }
+        }
+        let future = snapshot_json(r#","planType":"plan_from_the_future""#);
+        assert_eq!(future.plan_type, Reported::Value(PlanType::Unknown));
+        assert_eq!(
+            snapshot_json(r#","planType":null"#).plan_type,
+            Reported::Null
+        );
+        assert_eq!(snapshot_json("").plan_type, Reported::Absent);
+    }
+
+    #[test]
+    fn credits_and_individual_limit_parse_exactly() {
+        let snap = snapshot_json(
+            r#","credits":{"hasCredits":true,"unlimited":false,"balance":"12.50"},"individualLimit":{"limit":"100","remainingPercent":40,"resetsAt":4600,"used":"60"}"#,
+        );
+        assert_eq!(
+            snap.credits.value(),
+            Some(&CreditsSnapshot {
+                has_credits: true,
+                unlimited: false,
+                balance: Some("12.50".to_string()),
+            })
+        );
+        assert_eq!(
+            snap.individual_limit.value(),
+            Some(&SpendControlLimitSnapshot {
+                limit: "100".to_string(),
+                remaining_percent: 40,
+                resets_at: 4600,
+                used: "60".to_string(),
+            })
+        );
+        let no_balance = snapshot_json(r#","credits":{"hasCredits":false,"unlimited":true}"#);
+        assert_eq!(no_balance.credits.value().unwrap().balance, None);
+        // Required members stay required.
+        let missing: Result<RateLimitSnapshot, _> =
+            serde_json::from_str(r#"{"credits":{"hasCredits":true}}"#);
+        assert!(missing.is_err());
+        let bad_limit: Result<RateLimitSnapshot, _> =
+            serde_json::from_str(r#"{"individualLimit":{"limit":"1","remainingPercent":1}}"#);
+        assert!(bad_limit.is_err());
+    }
+
+    #[test]
+    fn new_fields_never_change_window_quotas() {
+        let plain = snapshot_json("");
+        let rich = snapshot_json(
+            r#","rateLimitReachedType":"rate_limit_reached","planType":"pro","credits":{"hasCredits":true,"unlimited":false,"balance":"1"}"#,
+        );
+        assert_eq!(plain.quotas(1000), rich.quotas(1000));
+    }
+
+    #[test]
+    fn ordinary_usage_allowed_is_captured_from_the_response() {
+        let result = format!(
+            r#"{{"rateLimits":{{"primary":{SESSION}}},"accountId":"acct-fixture","ordinaryUsageAllowed":false,"rateLimitUpsell":{{"anything":1}}}}"#
+        );
+        let mut session = allowance_session(&result);
+        let read = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        assert_eq!(read.signals().ordinary_usage_allowed, Some(false));
+        let result = format!(
+            r#"{{"rateLimits":{{"primary":{SESSION}}},"accountId":"acct-fixture","ordinaryUsageAllowed":null}}"#
+        );
+        let mut session = allowance_session(&result);
+        let read = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        assert_eq!(read.signals().ordinary_usage_allowed, None);
+    }
+
+    #[test]
+    fn envelope_carries_snapshot_signals_for_swift() {
+        let result = format!(
+            r#"{{"rateLimits":{{"primary":{SESSION},"rateLimitReachedType":"workspace_member_credits_depleted","planType":"team","credits":{{"hasCredits":false,"unlimited":false,"balance":"0"}},"individualLimit":{{"limit":"100","remainingPercent":0,"resetsAt":4700,"used":"100"}}}},"accountId":"acct-fixture","ordinaryUsageAllowed":false}}"#
+        );
+        let mut session = allowance_session(&result);
+        let read = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        let envelope = read.envelope();
+        let snap = &envelope["snapshot"];
+        assert_eq!(snap["limitReached"], true);
+        assert_eq!(
+            snap["rateLimitReachedType"],
+            "workspace_member_credits_depleted"
+        );
+        assert_eq!(snap["planType"], "team");
+        assert_eq!(snap["credits"]["hasCredits"], false);
+        assert_eq!(snap["credits"]["unlimited"], false);
+        assert_eq!(snap["credits"]["balance"], "0");
+        assert_eq!(snap["individualLimit"]["limit"], "100");
+        assert_eq!(snap["individualLimit"]["remainingPercent"], 0);
+        assert_eq!(snap["individualLimit"]["resetsAtUnix"], 4700);
+        assert_eq!(snap["individualLimit"]["used"], "100");
+        assert_eq!(snap["ordinaryUsageAllowed"], false);
+        assert_eq!(snap["observedAtUnix"], 1000);
+        // Window rows and identity are unchanged.
+        assert_eq!(envelope["accountScope"], "acct-fixture");
+        assert_eq!(envelope["observations"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn envelope_snapshot_is_all_null_when_nothing_was_reported() {
+        let result =
+            format!(r#"{{"rateLimits":{{"primary":{SESSION}}},"accountId":"acct-fixture"}}"#);
+        let mut session = allowance_session(&result);
+        let read = fetch_codex_allowance_read(&mut session, "acct-fixture", 1000).unwrap();
+        let snap = &read.envelope()["snapshot"];
+        for key in [
+            "limitReached",
+            "rateLimitReachedType",
+            "planType",
+            "credits",
+            "individualLimit",
+            "ordinaryUsageAllowed",
+        ] {
+            assert!(snap[key].is_null(), "{key} must stay unknown");
+        }
+        assert_eq!(snap["observedAtUnix"], 1000);
     }
 }
