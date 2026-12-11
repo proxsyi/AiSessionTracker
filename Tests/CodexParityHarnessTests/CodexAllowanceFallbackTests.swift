@@ -1,0 +1,189 @@
+import XCTest
+@testable import CodexParityHarness
+@testable import GPTTrackerFeature
+
+final class CodexAllowanceFallbackTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+    private var freshObserved: Int64 { Int64(now.timeIntervalSince1970) - 60 }
+    private var staleObserved: Int64 { Int64(now.timeIntervalSince1970) - 21 * 60 }
+    private let webReset = Date(timeIntervalSince1970: 3_000_000_000)
+    private let rustReset = Date(timeIntervalSince1970: 2_000_000_000)
+
+    private func reading(
+        _ window: CodexAllowanceWindow, remaining: Double, reset: Int64? = 2_000_000_000, observed: Int64
+    ) -> CodexRustReading {
+        CodexRustReading(window: window, remainingPercent: remaining, resetsAtUnix: reset, observedAtUnix: observed)
+    }
+
+    private func webWindow(used: Int?, reset: Date? = Date(timeIntervalSince1970: 3_000_000_000), blocked: Bool = false) -> CodexWebWindow {
+        CodexWebWindow(usedPercent: used, resetsAt: reset, isBlocked: blocked)
+    }
+
+    private func merged(
+        _ window: CodexAllowanceWindow, rust: [CodexRustReading], web: [CodexAllowanceWindow: CodexWebWindow]
+    ) -> CodexMergedWindow? {
+        CodexAllowanceFallback.merge(rust: rust, web: web, now: now).first { $0.window == window }
+    }
+
+    // MARK: staleness policy
+
+    func testStalenessBoundaries() {
+        let policy = CodexAllowanceStalenessPolicy()
+        XCTAssertEqual(policy.maxAge, 20 * 60)
+        let n = Int64(now.timeIntervalSince1970)
+        XCTAssertTrue(policy.isFresh(observedAtUnix: n, now: now))
+        XCTAssertTrue(policy.isFresh(observedAtUnix: n - 1200, now: now))
+        XCTAssertFalse(policy.isFresh(observedAtUnix: n - 1201, now: now))
+        XCTAssertFalse(policy.isFresh(observedAtUnix: n + 1, now: now), "future stamps are not fresh")
+        XCTAssertFalse(CodexAllowanceStalenessPolicy(maxAge: 0).isFresh(observedAtUnix: n, now: now))
+        XCTAssertFalse(CodexAllowanceStalenessPolicy(maxAge: .nan).isFresh(observedAtUnix: n, now: now))
+    }
+
+    // MARK: per-field fallback
+
+    func testFreshRustWinsEveryFieldItSupplies() throws {
+        let result = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 70, observed: freshObserved)],
+            web: [.session: webWindow(used: 10)]))
+        XCTAssertEqual(result.usedPercent, 30)
+        XCTAssertEqual(result.usedPercentSource, .rust)
+        XCTAssertEqual(result.resetsAt, rustReset)
+        XCTAssertEqual(result.resetsAtSource, .rust)
+        XCTAssertFalse(result.isBlocked)
+        XCTAssertEqual(result.isBlockedSource, .rust)
+    }
+
+    func testStaleRustFallsBackToWebForEveryField() throws {
+        let result = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 70, observed: staleObserved)],
+            web: [.session: webWindow(used: 55)]))
+        XCTAssertEqual(result.usedPercent, 55)
+        XCTAssertEqual(result.usedPercentSource, .web)
+        XCTAssertEqual(result.resetsAt, webReset)
+        XCTAssertEqual(result.resetsAtSource, .web)
+        XCTAssertEqual(result.isBlockedSource, .web)
+    }
+
+    func testStaleRustWithoutWebIsUnavailableNotShownAsFresh() {
+        XCTAssertNil(merged(.session, rust: [reading(.session, remaining: 70, observed: staleObserved)], web: [:]))
+    }
+
+    func testFallbackIsPerFieldNotAllOrNothing() throws {
+        // Fresh Rust has no reset: percent stays Rust, only the reset comes from web.
+        let result = try XCTUnwrap(merged(.weekly,
+            rust: [reading(.weekly, remaining: 40, reset: nil, observed: freshObserved)],
+            web: [.weekly: webWindow(used: 5)]))
+        XCTAssertEqual(result.usedPercent, 60)
+        XCTAssertEqual(result.usedPercentSource, .rust)
+        XCTAssertEqual(result.resetsAt, webReset)
+        XCTAssertEqual(result.resetsAtSource, .web)
+    }
+
+    func testWindowsAreDecidedIndependently() {
+        let rust = [
+            reading(.session, remaining: 80, observed: freshObserved),
+            reading(.weekly, remaining: 20, observed: staleObserved),
+        ]
+        let web: [CodexAllowanceWindow: CodexWebWindow] = [.session: webWindow(used: 1), .weekly: webWindow(used: 77)]
+        let results = CodexAllowanceFallback.merge(rust: rust, web: web, now: now)
+        XCTAssertEqual(results.map(\.window), [.session, .weekly])
+        XCTAssertEqual(results[0].usedPercentSource, .rust)
+        XCTAssertEqual(results[1].usedPercentSource, .web)
+        XCTAssertEqual(results[1].usedPercent, 77)
+    }
+
+    func testFieldNeitherSourceSuppliesStaysNil() throws {
+        let result = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 50, reset: nil, observed: freshObserved)],
+            web: [.session: webWindow(used: nil, reset: nil)]))
+        XCTAssertNil(result.resetsAt)
+        XCTAssertNil(result.resetsAtSource)
+        let webOnly = try XCTUnwrap(merged(.weekly, rust: [], web: [.weekly: webWindow(used: nil, reset: nil)]))
+        XCTAssertNil(webOnly.usedPercent)
+        XCTAssertNil(webOnly.usedPercentSource)
+    }
+
+    func testWebOnlyAndAbsentWindows() throws {
+        let webOnly = try XCTUnwrap(merged(.session, rust: [], web: [.session: webWindow(used: 42)]))
+        XCTAssertEqual(webOnly.usedPercentSource, .web)
+        XCTAssertNil(merged(.weekly, rust: [], web: [.session: webWindow(used: 42)]))
+    }
+
+    func testInvalidRustValueCountsAsAbsent() throws {
+        for bad in [-1.0, 101.0, Double.nan, Double.infinity] {
+            let result = try XCTUnwrap(merged(.session,
+                rust: [reading(.session, remaining: bad, observed: freshObserved)],
+                web: [.session: webWindow(used: 9)]))
+            XCTAssertEqual(result.usedPercentSource, .web, "remaining \(bad)")
+        }
+    }
+
+    func testNewestFreshReadingWinsAndStaleDuplicateIsIgnored() throws {
+        let result = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 10, observed: freshObserved - 30),
+                   reading(.session, remaining: 60, observed: freshObserved),
+                   reading(.session, remaining: 99, observed: staleObserved)],
+            web: [:]))
+        XCTAssertEqual(result.usedPercent, 40)
+    }
+
+    // MARK: blocked state / limit_reached
+
+    func testRustBlocksOnlyAtFullUsage() throws {
+        let full = try XCTUnwrap(merged(.session, rust: [reading(.session, remaining: 0, observed: freshObserved)], web: [:]))
+        XCTAssertTrue(full.isBlocked)
+        XCTAssertEqual(full.isBlockedSource, .rust)
+        let almost = try XCTUnwrap(merged(.session, rust: [reading(.session, remaining: 0.4, observed: freshObserved)], web: [:]))
+        XCTAssertFalse(almost.isBlocked, "same rule as the app's Rust mapping: used >= 100")
+    }
+
+    func testWebLimitReachedIsNeverLoweredByFreshRust() throws {
+        // Rust reports 60 percent used; web says the explicit flag is set.
+        let result = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 40, observed: freshObserved)],
+            web: [.session: webWindow(used: 60, blocked: true)]))
+        XCTAssertEqual(result.usedPercentSource, .rust)
+        XCTAssertTrue(result.isBlocked)
+        XCTAssertEqual(result.isBlockedSource, .web)
+    }
+
+    func testStaleRustCannotSetBlocked() throws {
+        let staleFull = try XCTUnwrap(merged(.session,
+            rust: [reading(.session, remaining: 0, observed: staleObserved)],
+            web: [.session: webWindow(used: 20)]))
+        XCTAssertFalse(staleFull.isBlocked)
+        XCTAssertEqual(staleFull.isBlockedSource, .web)
+    }
+
+    // MARK: parity with the app's mappings (read-only use of production code)
+
+    func testAllFreshRustMatchesTheAppsAllowanceMapping() throws {
+        for remaining in [100.0, 70.4, 50.5, 0.4, 0.0] {
+            let appTracks = UsageChecker.codexTracks(fromAllowance: [
+                CodexAllowanceReading(window: "session", remainingPercent: remaining,
+                                      resetsAtUnix: 2_000_000_000, observedAtUnix: freshObserved)
+            ])
+            let track = try XCTUnwrap(appTracks.first)
+            let result = try XCTUnwrap(merged(.session,
+                rust: [reading(.session, remaining: remaining, observed: freshObserved)], web: [:]))
+            XCTAssertEqual(result.usedPercent, track.usedPercent, "remaining \(remaining)")
+            XCTAssertEqual(result.resetsAt, track.resetsAt)
+            XCTAssertEqual(result.isBlocked, track.isBlocked)
+        }
+    }
+
+    func testWebOnlyMatchesTheAppsWebParsing() throws {
+        let tracks = UsageChecker.parseAgenticTracks([
+            "rate_limit": [
+                "limit_reached": true,
+                "primary_window": ["used_percent": 42.0, "limit_window_seconds": 18_000, "reset_at": 2_000_000_000],
+            ] as [String: Any],
+        ])
+        let track = try XCTUnwrap(tracks.first)
+        let result = try XCTUnwrap(merged(.session, rust: [],
+            web: [.session: webWindow(used: track.usedPercent, reset: track.resetsAt, blocked: track.isBlocked)]))
+        XCTAssertEqual(result.usedPercent, track.usedPercent)
+        XCTAssertEqual(result.resetsAt, track.resetsAt)
+        XCTAssertTrue(result.isBlocked)
+    }
+}
