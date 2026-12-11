@@ -266,7 +266,7 @@ fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
         .or_else(|| object.get("resets_at"))
         .or_else(|| object.get("reset_time"))
     {
-        return epoch_seconds(value);
+        return timestamp(value);
     }
 
     let value = object
@@ -281,7 +281,11 @@ fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
             return None;
         }
     }
-    epoch_seconds(value)
+    timestamp(value)
+}
+
+fn timestamp(value: &Value) -> Option<i64> {
+    epoch_seconds(value).or_else(|| value.as_str().and_then(parse_iso8601))
 }
 
 fn epoch_seconds(value: &Value) -> Option<i64> {
@@ -293,6 +297,108 @@ fn epoch_seconds(value: &Value) -> Option<i64> {
     };
     let rounded = seconds.round();
     (rounded >= i64::MIN as f64 && rounded < i64::MAX as f64).then_some(rounded as i64)
+}
+
+/// Parse an RFC 3339-style ISO-8601 date-time with an explicit UTC offset.
+/// Fractional seconds are accepted and truncated because track timestamps are
+/// represented in whole Unix seconds.
+fn parse_iso8601(raw: &str) -> Option<i64> {
+    let value = raw.trim();
+    let separator = value.find(['T', 't'])?;
+    let (date, time_zone) = value.split_at(separator);
+    let date_bytes = date.as_bytes();
+    if date_bytes.len() != 10
+        || date_bytes[4] != b'-'
+        || date_bytes[7] != b'-'
+        || date_bytes
+            .iter()
+            .enumerate()
+            .any(|(index, byte)| !matches!(index, 4 | 7) && !byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let time_zone = &time_zone[1..];
+    let mut date_parts = date.split('-');
+    let year = date_parts.next()?.parse::<i64>().ok()?;
+    let month = date_parts.next()?.parse::<i64>().ok()?;
+    let day = date_parts.next()?.parse::<i64>().ok()?;
+    if date_parts.next().is_some() || !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=month_days).contains(&day) {
+        return None;
+    }
+
+    let (clock, offset_seconds) = if let Some(clock) = time_zone.strip_suffix(['Z', 'z']) {
+        (clock, 0_i64)
+    } else {
+        let offset_index = time_zone
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| *ch == '+' || *ch == '-')
+            .map(|(index, _)| index)?;
+        let (clock, offset) = time_zone.split_at(offset_index);
+        let sign = if offset.starts_with('-') {
+            -1_i64
+        } else {
+            1_i64
+        };
+        let digits = offset.get(1..)?.replace(':', "");
+        if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let hours = digits[..2].parse::<i64>().ok()?;
+        let minutes = digits[2..].parse::<i64>().ok()?;
+        if hours > 23 || minutes > 59 {
+            return None;
+        }
+        (clock, sign * (hours * 3600 + minutes * 60))
+    };
+
+    let mut clock_parts = clock.split(':');
+    let hour_text = clock_parts.next()?;
+    let minute_text = clock_parts.next()?;
+    if hour_text.len() != 2 || minute_text.len() != 2 {
+        return None;
+    }
+    let hour = hour_text.parse::<i64>().ok()?;
+    let minute = minute_text.parse::<i64>().ok()?;
+    let second_part = clock_parts.next()?;
+    if clock_parts.next().is_some() {
+        return None;
+    }
+    let second_text = second_part.split('.').next()?;
+    if second_text.len() != 2 || second_part.matches('.').count() > 1 {
+        return None;
+    }
+    if let Some((_, fraction)) = second_part.split_once('.') {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let second = second_text.parse::<i64>().ok()?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
+        return None;
+    }
+
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days_since_epoch = era * 146_097 + day_of_era - 719_468;
+    days_since_epoch
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)?
+        .checked_sub(offset_seconds)
 }
 fn normalized_feature_id(raw: &str) -> String {
     let normalized = raw.to_lowercase().replace('_', "-");
@@ -387,6 +493,46 @@ mod tests {
         });
         let parsed = parse_conversation_init(&payload, 1_900_000_000);
         assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_900_003_600));
+    }
+
+    #[test]
+    fn iso8601_reset_after_preserves_the_absolute_utc_second() {
+        let payload = serde_json::json!({
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 2,
+                "reset_after": "2026-08-30T12:34:56.123456+00:00"
+            }]
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
+    fn iso8601_numeric_offsets_are_normalized_to_utc() {
+        for value in ["2026-08-30T14:34:56+02:00", "2026-08-30T07:34:56-05:00"] {
+            let payload = serde_json::json!({
+                "model_limits": {"gpt-5": {"remaining": 1, "reset_at": value}}
+            });
+            let parsed = parse_conversation_init(&payload, 1_900_000_000);
+            assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_788_093_296));
+        }
+    }
+
+    #[test]
+    fn invalid_iso8601_reset_values_fail_closed() {
+        for value in [
+            "2026-02-30T12:00:00Z",
+            "2026-08-30T12:00:00+25:00",
+            "2026-08-30T12:00:00",
+            "2026-8-30T12:00:00Z",
+        ] {
+            let payload = serde_json::json!({
+                "limits_progress": [{"feature_name": "deep_research", "reset_at": value}]
+            });
+            let parsed = parse_conversation_init(&payload, 1_900_000_000);
+            assert_eq!(parsed.tracks[0].resets_at_unix, None, "{value}");
+        }
     }
 
     #[test]
