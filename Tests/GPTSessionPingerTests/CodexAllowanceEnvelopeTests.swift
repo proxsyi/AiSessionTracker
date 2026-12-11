@@ -209,4 +209,131 @@ final class CodexAllowanceEnvelopeTests: XCTestCase {
         XCTAssertNil(try decodedObserved("1000.5"))
         XCTAssertNil(try decodedObserved("true"))
     }
+
+    // MARK: snapshot signals (mirror the Rust `envelope_carries_snapshot_signals_for_swift` render)
+
+    private func fullSnapshotJSON() -> String {
+        """
+        {"limitReached":true,"rateLimitReachedType":"workspace_member_credits_depleted",\
+        "planType":"team","credits":{"hasCredits":false,"unlimited":false,"balance":"0"},\
+        "individualLimit":{"limit":"100","remainingPercent":0,"resetsAtUnix":4700,"used":"100"},\
+        "ordinaryUsageAllowed":false,"observedAtUnix":1000}
+        """
+    }
+
+    private func envelope(withSnapshotJSON json: String, base: [String: Any]? = nil) throws -> [String: Any] {
+        var object = base ?? boundEnvelope()
+        object["snapshot"] = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        return object
+    }
+
+    func testSnapshotSignalsDecodeEveryFieldFromRealJSON() throws {
+        let signals = try XCTUnwrap(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: fullSnapshotJSON()), expectedAccountScope: "acct-fixture"))
+        XCTAssertEqual(signals, CodexAllowanceSnapshotSignals(
+            limitReached: true,
+            rateLimitReachedType: "workspace_member_credits_depleted",
+            planType: "team",
+            credits: CodexCreditsSignal(hasCredits: false, unlimited: false, balance: "0"),
+            individualLimit: CodexSpendLimitSignal(limit: "100", remainingPercent: 0, resetsAtUnix: 4700, used: "100"),
+            ordinaryUsageAllowed: false,
+            observedAtUnix: 1000
+        ))
+    }
+
+    func testSnapshotSignalsKeepUnknownAsNilAndFalseDistinct() throws {
+        let allNull = """
+        {"limitReached":null,"rateLimitReachedType":null,"planType":null,"credits":null,\
+        "individualLimit":null,"ordinaryUsageAllowed":null,"observedAtUnix":1000}
+        """
+        let unknown = try XCTUnwrap(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: allNull), expectedAccountScope: "acct-fixture"))
+        XCTAssertNil(unknown.limitReached)
+        XCTAssertNil(unknown.planType)
+        XCTAssertNil(unknown.credits)
+        let notReached = """
+        {"limitReached":false,"rateLimitReachedType":null,"planType":"plus",\
+        "credits":{"hasCredits":true,"unlimited":true,"balance":null},"observedAtUnix":1000}
+        """
+        let known = try XCTUnwrap(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: notReached), expectedAccountScope: "acct-fixture"))
+        XCTAssertEqual(known.limitReached, false)
+        XCTAssertEqual(known.credits, CodexCreditsSignal(hasCredits: true, unlimited: true, balance: nil))
+    }
+
+    func testSnapshotSignalsAcceptEveryRustPlanAndReachedTypeName() throws {
+        for plan in CodexAllowanceEnvelopeDecoder.allowedPlanTypes {
+            let json = "{\"planType\":\"\(plan)\",\"observedAtUnix\":1000}"
+            let signals = CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+                try envelope(withSnapshotJSON: json), expectedAccountScope: "acct-fixture")
+            XCTAssertEqual(signals?.planType, plan)
+        }
+        XCTAssertEqual(CodexAllowanceEnvelopeDecoder.allowedPlanTypes.count, 20)
+        XCTAssertEqual(CodexAllowanceEnvelopeDecoder.allowedReachedTypes.count, 6)
+        for reached in CodexAllowanceEnvelopeDecoder.allowedReachedTypes {
+            let json = "{\"limitReached\":true,\"rateLimitReachedType\":\"\(reached)\",\"observedAtUnix\":1000}"
+            XCTAssertEqual(
+                CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+                    try envelope(withSnapshotJSON: json), expectedAccountScope: "acct-fixture")?.rateLimitReachedType,
+                reached)
+        }
+    }
+
+    func testSnapshotSignalsRequireABoundMatchingEnvelope() throws {
+        let snapshot = fullSnapshotJSON()
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: snapshot), expectedAccountScope: "acct-other"))
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: snapshot), expectedAccountScope: "  "))
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: snapshot, base: sessionOnlyEnvelope()), expectedAccountScope: "acct-fixture"),
+            "session-only readings expose no signals")
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            boundEnvelope(), expectedAccountScope: "acct-fixture"), "missing snapshot object")
+        var wrongVersion = try envelope(withSnapshotJSON: snapshot)
+        wrongVersion["schemaVersion"] = 2
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            wrongVersion, expectedAccountScope: "acct-fixture"))
+    }
+
+    func testSnapshotSignalsFailClosedOnMalformedFields() throws {
+        let malformed = [
+            #"{"observedAtUnix":1000,"extra":1}"#,
+            #"{"limitReached":"true","observedAtUnix":1000}"#,
+            #"{"limitReached":1,"observedAtUnix":1000}"#,
+            #"{"ordinaryUsageAllowed":"no","observedAtUnix":1000}"#,
+            #"{"planType":"platinum","observedAtUnix":1000}"#,
+            #"{"rateLimitReachedType":"nope","observedAtUnix":1000}"#,
+            #"{"limitReached":false,"rateLimitReachedType":"rate_limit_reached","observedAtUnix":1000}"#,
+            #"{"credits":{"hasCredits":true,"observedAtUnix":1},"observedAtUnix":1000}"#,
+            #"{"credits":{"hasCredits":true,"unlimited":"no"},"observedAtUnix":1000}"#,
+            #"{"credits":{"hasCredits":true,"unlimited":false,"balance":5},"observedAtUnix":1000}"#,
+            #"{"individualLimit":{"limit":"1","remainingPercent":1,"used":"1"},"observedAtUnix":1000}"#,
+            #"{"individualLimit":{"limit":"1","remainingPercent":2147483648,"resetsAtUnix":1,"used":"1"},"observedAtUnix":1000}"#,
+            #"{"individualLimit":{"limit":1,"remainingPercent":1,"resetsAtUnix":1,"used":"1"},"observedAtUnix":1000}"#,
+            #"{"planType":"plus"}"#,
+            #"{"planType":"plus","observedAtUnix":1000.5}"#,
+        ]
+        for json in malformed {
+            XCTAssertNil(
+                CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+                    try envelope(withSnapshotJSON: json), expectedAccountScope: "acct-fixture"),
+                json)
+        }
+        let longBalance = String(repeating: "9", count: 65)
+        let json = "{\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"\(longBalance)\"},\"observedAtUnix\":1000}"
+        XCTAssertNil(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            try envelope(withSnapshotJSON: json), expectedAccountScope: "acct-fixture"))
+    }
+
+    func testSnapshotKeyDoesNotChangeWindowDecoding() throws {
+        let object = try envelope(withSnapshotJSON: fullSnapshotJSON())
+        XCTAssertEqual(
+            CodexAllowanceEnvelopeDecoder.boundObservations(object, expectedAccountScope: "acct-fixture"),
+            CodexAllowanceEnvelopeDecoder.boundObservations(boundEnvelope(), expectedAccountScope: "acct-fixture"))
+        // A malformed snapshot never invalidates the window rows.
+        let bad = try envelope(withSnapshotJSON: #"{"planType":"platinum","observedAtUnix":1}"#)
+        XCTAssertEqual(
+            CodexAllowanceEnvelopeDecoder.boundObservations(bad, expectedAccountScope: "acct-fixture")?.count, 1)
+    }
 }
