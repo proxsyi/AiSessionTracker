@@ -136,7 +136,7 @@ final class CodexScheduledPingTests: XCTestCase {
         }
     }
 
-    private func makePinger(usage: GPTUsage, spy: Spy, billing: String = "included") throws -> CodexSessionPinger {
+    private func makePinger(usage: GPTUsage, spy: Spy, billing: String = "included", omitDecisionProvider: Bool = false, seedHistory: [CodexSessionPinger.PingRecord]? = nil) throws -> CodexSessionPinger {
         let suiteName = "ais-sched-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: suiteName) }
@@ -146,12 +146,16 @@ final class CodexScheduledPingTests: XCTestCase {
         defaults.set(2, forKey: "codexSessionPingerWorkComposerMigrationVersion")
         defaults.set("fixture-dedicated-chat", forKey: "codexSessionPingerConversationID")
         defaults.set("fixture-parent", forKey: "codexSessionPingerParentMessageID")
+        if let seedHistory {
+            defaults.set(try JSONEncoder().encode(seedHistory), forKey: "codexSessionPingerHistory")
+            defaults.set(1, forKey: "codexSessionPingerConfirmedModelRecordingVersion")
+        }
         let pinger = CodexSessionPinger(
             settings: SettingsStore(defaultsOverride: defaults, usesKeychain: false),
             hostAllowsPinging: true,
             defaultsOverride: defaults,
             refreshUsage: { usage },
-            scheduledDecisionProvider: rustDecisionProvider(spy: spy, billing: billing),
+            scheduledDecisionProvider: omitDecisionProvider ? nil : rustDecisionProvider(spy: spy, billing: billing),
             fixturePingSender: { model, effort, message, conversationID, parentMessageID in
                 spy.sends.append((model, effort, message, conversationID, parentMessageID))
                 if let error = spy.sendError { throw error }
@@ -203,7 +207,13 @@ final class CodexScheduledPingTests: XCTestCase {
         XCTAssertFalse(sent)
         XCTAssertEqual(spy.plans, ["skipQuotaExhausted"])
         XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
-        XCTAssertTrue(pinger.records.isEmpty, "quiet skip records no ping attempt")
+        XCTAssertEqual(pinger.records.count, 1, "quiet skip records one neutral Activity entry")
+        XCTAssertEqual(pinger.records.first?.summary, "Skipped — limit reached")
+        XCTAssertEqual(pinger.records.first?.isSkipped, true)
+        XCTAssertEqual(pinger.records.first?.success, false)
+        XCTAssertNil(pinger.records.first?.model)
+        XCTAssertEqual(pinger.totalCount, 0, "skipped slot is not a ping attempt")
+        XCTAssertEqual(pinger.successCount, 0)
         XCTAssertTrue(spy.notifications.isEmpty)
         XCTAssertEqual(pinger.status, "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets.")
     }
@@ -218,8 +228,113 @@ final class CodexScheduledPingTests: XCTestCase {
         XCTAssertFalse(sent)
         XCTAssertEqual(spy.plans, ["skipQuotaExhausted"])
         XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
-        XCTAssertTrue(pinger.records.isEmpty, "quiet skip records no ping attempt")
+        XCTAssertEqual(pinger.records.count, 1, "quiet skip records one neutral Activity entry")
+        XCTAssertEqual(pinger.records.first?.summary, "Skipped — limit reached")
+        XCTAssertEqual(pinger.records.first?.isSkipped, true)
+        XCTAssertEqual(pinger.records.first?.success, false)
+        XCTAssertEqual(pinger.totalCount, 0, "skipped slot is not a ping attempt")
+        XCTAssertEqual(pinger.successCount, 0)
         XCTAssertTrue(spy.notifications.isEmpty)
+    }
+
+    /// Duplicate exhausted slots (e.g. scheduler re-fire) each record
+    /// their own neutral skip — still zero sends, zero notifications,
+    /// and counters never drift. A missed slot never invokes the
+    /// handler, so it records nothing at all.
+    func testDuplicateExhaustedSlotsRecordNeutralSkipsWithoutCounterDrift() async throws {
+        guard helperAvailable else { throw XCTSkip("Rust helper not built") }
+        let spy = Spy()
+        let pinger = try makePinger(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 100), spy: spy)
+
+        _ = await pinger.sendScheduledPingForTesting()
+        _ = await pinger.sendScheduledPingForTesting()
+
+        XCTAssertEqual(spy.plans, ["skipQuotaExhausted", "skipQuotaExhausted"])
+        XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
+        // Capacity keeps only the newest neutral result.
+        XCTAssertEqual(pinger.records.count, 1)
+        XCTAssertTrue(pinger.records.allSatisfy { $0.isSkipped && !$0.success })
+        XCTAssertEqual(pinger.totalCount, 0)
+        XCTAssertEqual(pinger.successCount, 0)
+        XCTAssertTrue(spy.notifications.isEmpty)
+    }
+
+    /// Production-equivalent path: no decision provider injected
+    /// (as shipped), so the preflight branch must record the same
+    /// neutral skip through the shared handler.
+    func testProductionPreflightExhaustedScheduledSlotRecordsNeutralSkip() async throws {
+        let spy = Spy()
+        let pinger = try makePinger(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 10), spy: spy, omitDecisionProvider: true)
+
+        _ = await pinger.sendScheduledPingForTesting()
+
+        XCTAssertTrue(spy.plans.isEmpty, "no decision provider in production path")
+        XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
+        XCTAssertEqual(pinger.records.count, 1)
+        XCTAssertEqual(pinger.records.first?.summary, "Skipped — limit reached")
+        XCTAssertEqual(pinger.records.first?.isSkipped, true)
+        XCTAssertEqual(pinger.totalCount, 0)
+        XCTAssertEqual(pinger.successCount, 0)
+        XCTAssertTrue(spy.notifications.isEmpty)
+        XCTAssertEqual(pinger.status, "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets.")
+    }
+
+    /// Manual attempts keep the pre-existing feedback and record
+    /// nothing — only scheduled slots record skips.
+    func testManualExhaustedAttemptKeepsFeedbackWithoutRecord() async throws {
+        let spy = Spy()
+        let pinger = try makePinger(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 10), spy: spy)
+
+        let result = await pinger.testConnection()
+
+        XCTAssertEqual(result, "Codex's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets.")
+        XCTAssertTrue(spy.plans.isEmpty, "manual attempts never consult the decision provider")
+        XCTAssertTrue(spy.sends.isEmpty)
+        XCTAssertTrue(pinger.records.isEmpty, "manual exhausted attempts record nothing")
+        XCTAssertTrue(spy.notifications.isEmpty)
+    }
+
+    /// Bounded history: a skipped record evicts itself first, so
+    /// exhausted slots can never push successful/failed attempts
+    /// out or change the counters.
+    func testSkippedRecordNeverEvictsPingAttemptsFromBoundedHistory() async throws {
+        let seed = (0..<50).map { index in
+            CodexSessionPinger.PingRecord(id: UUID(), date: Date(timeIntervalSince1970: TimeInterval(index)), success: true, summary: "Got reply", model: "fixture-pinned-model", conversationID: "fixture-dedicated-chat", skipped: nil)
+        }
+        let spy = Spy()
+        let pinger = try makePinger(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 100), spy: spy, seedHistory: seed)
+        XCTAssertEqual(pinger.records.count, 50)
+
+        _ = await pinger.sendScheduledPingForTesting()
+
+        // Full genuine history (50 attempts) plus the single newest
+        // neutral skip: visible as the last result, no attempt
+        // evicted, counters unchanged.
+        XCTAssertEqual(pinger.records.count, 51)
+        XCTAssertEqual(pinger.records.filter { $0.isSkipped }.count, 1)
+        XCTAssertEqual(pinger.successCount, 50)
+        XCTAssertEqual(pinger.totalCount, 50)
+        XCTAssertEqual(pinger.records.last?.isSkipped, true)
+        XCTAssertEqual(pinger.lastResultText, "Skipped — limit reached")
+
+        // Across reload: the persisted 51-entry history (exactly
+        // what addRecord encodes) loads back with the same shape —
+        // load must not truncate it to a suffix of 50.
+        let reloaded = try makePinger(usage: fixtureUsage(sessionUsed: 25, weeklyUsed: 25), spy: Spy(), seedHistory: pinger.records)
+        XCTAssertEqual(reloaded.records.count, 51)
+        XCTAssertEqual(reloaded.successCount, 50)
+        XCTAssertEqual(reloaded.totalCount, 50)
+        XCTAssertEqual(reloaded.lastResultText, "Skipped — limit reached")
+    }
+
+    /// Pre-existing history JSON (written before the skipped field
+    /// existed) must still decode, as ordinary ping attempts.
+    func testLegacyPingRecordJSONWithoutSkippedFieldStillDecodes() throws {
+        let json = #"[{"id":"00000000-0000-0000-0000-000000000001","date":0,"success":true,"summary":"Got reply","model":"fixture-pinned-model","conversationID":"fixture-dedicated-chat"}]"#
+        let records = try JSONDecoder().decode([CodexSessionPinger.PingRecord].self, from: Data(json.utf8))
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.isSkipped, false)
+        XCTAssertEqual(records.first?.success, true)
     }
 
     func testEligiblePinnedSendsExactlyOnceWithPinnedModelEffortAndChatIdentity() async throws {

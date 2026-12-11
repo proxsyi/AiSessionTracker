@@ -273,7 +273,7 @@ struct SettingsView: View {
             activeModel: codexSessionPinger.activeModel.map { settings.pingModelOption(for: $0)?.displayTitle ?? TrackerModelLabels.openAI($0) },
             hasChat: codexSessionPinger.conversationURL != nil, canStartFresh: codexSessionPinger.needsChatRecovery,
             busy: codexSessionPinger.isPinging || isTestingConnection,
-            error: codexSessionPinger.records.last?.success == false || codexSessionPinger.needsChatRecovery ? codexSessionPinger.status : nil,
+            error: (codexSessionPinger.records.last?.success == false && codexSessionPinger.records.last?.isSkipped != true) || codexSessionPinger.needsChatRecovery ? codexSessionPinger.status : nil,
             onOpen: { if let url = codexSessionPinger.conversationURL { NSWorkspace.shared.open(url) } },
             onStartFresh: { codexSessionPinger.startFreshChat() })
     }

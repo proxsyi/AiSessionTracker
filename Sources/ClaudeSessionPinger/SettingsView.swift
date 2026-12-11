@@ -310,7 +310,7 @@ struct SettingsView: View {
         TrackerActivitySettings(successRate: successRateText, lastResult: stats.lastRecord?.summary ?? "—",
             activeModel: appState.activeModel.map { TrackerModelLabels.claude($0) },
             hasChat: !settings.conversationID.isEmpty, canStartFresh: !settings.conversationID.isEmpty,
-            busy: appState.status == .sending || isTesting, error: appState.lastError,
+            busy: appState.status == .sending || isTesting, error: appState.status == .failure ? appState.lastError : nil,
             onOpen: {
                 if let url = URL(string: "https://claude.ai/chat/\(settings.conversationID)") { NSWorkspace.shared.open(url) }
             }, onStartFresh: { settings.conversationID = "" })

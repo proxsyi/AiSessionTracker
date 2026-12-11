@@ -129,6 +129,8 @@ struct MenuBarContentView: View {
             return ClaudeTheme.accent
         case .failure:
             return .red
+        case .skipped:
+            return .gray
         }
     }
 

@@ -144,7 +144,7 @@ final class ClaudeScheduledPingTests: XCTestCase {
         }
     }
 
-    private func makeAppState(usage: ClaudeUsage, spy: Spy, billing: String = "included", omitSender: Bool = false) throws -> AppState {
+    private func makeAppState(usage: ClaudeUsage, spy: Spy, billing: String = "included", omitSender: Bool = false, omitDecisionProvider: Bool = false) throws -> AppState {
         let suiteName = "ais-claude-sched-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let tempDir = FileManager.default.temporaryDirectory
@@ -173,7 +173,7 @@ final class ClaudeScheduledPingTests: XCTestCase {
             stats: stats,
             updatesEnabled: false,
             weeklyHistory: weeklyHistory,
-            scheduledDecisionProvider: rustDecisionProvider(spy: spy, billing: billing),
+            scheduledDecisionProvider: omitDecisionProvider ? nil : rustDecisionProvider(spy: spy, billing: billing),
             fixturePingSender: omitSender ? nil : { model, effort, message, conversationID in
                 spy.sends.append((model, effort, message, conversationID))
                 if let error = spy.sendError { throw error }
@@ -206,7 +206,12 @@ final class ClaudeScheduledPingTests: XCTestCase {
         XCTAssertFalse(attempted)
         XCTAssertEqual(spy.plans, ["skipQuotaExhausted"])
         XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
-        XCTAssertTrue(appState.stats.records.isEmpty, "quiet skip records no ping attempt")
+        XCTAssertEqual(appState.stats.records.count, 1, "quiet skip records one neutral Activity entry")
+        XCTAssertEqual(appState.stats.records.first?.summary, "Skipped — limit reached")
+        XCTAssertEqual(appState.stats.records.first?.isSkipped, true)
+        XCTAssertEqual(appState.stats.records.first?.success, false)
+        XCTAssertEqual(appState.stats.totalCount, 0, "skipped slot is not a ping attempt")
+        XCTAssertEqual(appState.stats.successCount, 0)
         XCTAssertFalse(spy.notifications.contains("ping-failure"))
         XCTAssertEqual(appState.lastError, "Claude's 5-hour or weekly limit is exhausted. Ping skipped until a limit resets.")
     }
@@ -221,8 +226,125 @@ final class ClaudeScheduledPingTests: XCTestCase {
         XCTAssertFalse(attempted)
         XCTAssertEqual(spy.plans, ["skipQuotaExhausted"])
         XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
-        XCTAssertTrue(appState.stats.records.isEmpty, "quiet skip records no ping attempt")
+        XCTAssertEqual(appState.stats.records.count, 1, "quiet skip records one neutral Activity entry")
+        XCTAssertEqual(appState.stats.records.first?.summary, "Skipped — limit reached")
+        XCTAssertEqual(appState.stats.records.first?.isSkipped, true)
+        XCTAssertEqual(appState.stats.records.first?.success, false)
+        XCTAssertEqual(appState.stats.totalCount, 0, "skipped slot is not a ping attempt")
+        XCTAssertEqual(appState.stats.successCount, 0)
         XCTAssertFalse(spy.notifications.contains("ping-failure"))
+    }
+
+    /// Duplicate exhausted slots (e.g. scheduler re-fire) each record
+    /// their own neutral skip — still zero sends, zero notifications,
+    /// and counters never drift. A missed slot never invokes the
+    /// handler, so it records nothing at all.
+    func testDuplicateExhaustedSlotsRecordNeutralSkipsWithoutCounterDrift() async throws {
+        guard helperAvailable else { throw XCTSkip("Rust helper not built") }
+        let spy = Spy()
+        let appState = try makeAppState(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 100), spy: spy)
+
+        _ = await appState.sendScheduledPingForTesting()
+        _ = await appState.sendScheduledPingForTesting()
+
+        XCTAssertEqual(spy.plans, ["skipQuotaExhausted", "skipQuotaExhausted"])
+        XCTAssertTrue(spy.sends.isEmpty, "exhausted limit must never send")
+        // Capacity keeps only the newest neutral result.
+        XCTAssertEqual(appState.stats.records.count, 1)
+        XCTAssertTrue(appState.stats.records.allSatisfy { $0.isSkipped && !$0.success })
+        XCTAssertEqual(appState.stats.totalCount, 0)
+        XCTAssertEqual(appState.stats.successCount, 0)
+        XCTAssertTrue(spy.notifications.isEmpty)
+    }
+
+    /// Production-equivalent preflight classification (no decision
+    /// provider injected, as shipped) is pure: confirmed exhaustion
+    /// in either window separates scheduled neutral skips from
+    /// manual failure feedback; unknown/sub-100 evidence proceeds.
+    /// The recording/status half is covered end-to-end by the
+    /// decision-branch exhausted tests above through the same
+    /// shared handler.
+    func testLegacyPreflightClassificationSeparatesScheduledSkipFromManualFeedback() {
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: false, sessionPercent: 100, weeklyPercent: 10), .scheduledExhaustedSkip)
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: false, sessionPercent: 10, weeklyPercent: 100), .scheduledExhaustedSkip)
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: true, sessionPercent: 100, weeklyPercent: 100), .manualExhaustedFeedback)
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: false, sessionPercent: 99, weeklyPercent: 99), .proceed)
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: false, sessionPercent: nil, weeklyPercent: nil), .proceed)
+        XCTAssertEqual(ClaudeQuotaPreflight.evaluate(manual: true, sessionPercent: nil, weeklyPercent: 50), .proceed)
+    }
+
+    /// The real no-credential fixture guard is preserved: in
+    /// fixture mode a scheduled attempt without the decision
+    /// provider, and any manual attempt, are blocked before
+    /// sending — nothing recorded, nothing sent, no notification.
+    func testFixtureGuardBlocksScheduledAndManualAttemptsWithoutProvider() async throws {
+        let spy = Spy()
+        let appState = try makeAppState(usage: fixtureUsage(sessionUsed: 100, weeklyUsed: 10), spy: spy, omitDecisionProvider: true)
+
+        _ = await appState.sendScheduledPingForTesting()
+
+        XCTAssertEqual(appState.status, .failure)
+        XCTAssertEqual(appState.lastError, "Claude scheduled ping fixture is not configured for this attempt.")
+        XCTAssertTrue(appState.stats.records.isEmpty)
+        XCTAssertTrue(spy.plans.isEmpty)
+        XCTAssertTrue(spy.sends.isEmpty)
+        XCTAssertTrue(spy.notifications.isEmpty)
+
+        let manualResult = await appState.testConnection(configuration: AppState.PingConfiguration(
+            sessionKey: "", organizationID: "", cookieHeader: "",
+            model: "fixture-claude-pin", message: "fixture message"))
+        XCTAssertEqual(manualResult, "Claude scheduled ping fixture is not configured for this attempt.")
+        XCTAssertEqual(appState.status, .failure)
+        XCTAssertTrue(appState.stats.records.isEmpty)
+        XCTAssertTrue(spy.plans.isEmpty, "manual attempts never consult the decision provider")
+        XCTAssertTrue(spy.sends.isEmpty)
+        XCTAssertTrue(spy.notifications.isEmpty)
+    }
+
+    /// Bounded history: 50 genuine attempts plus the single newest
+    /// neutral skip, so exhausted slots never evict attempts or
+    /// change the counters, even across reload.
+    func testSkippedRecordsNeverEvictPingAttemptsFromBoundedHistory() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ais-claude-history-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: fileURL) }
+        let store = StatsStore(fileURL: fileURL)
+        for _ in 0..<50 { store.addRecord(success: true, summary: "Got reply") }
+        for _ in 0..<10 { store.addRecord(success: false, summary: "Skipped — limit reached", skipped: true) }
+
+        // Full genuine history (50 attempts) plus the single newest
+        // neutral skip: the skip stays visible as the last result
+        // without evicting or counting as an attempt.
+        XCTAssertEqual(store.records.count, 51)
+        XCTAssertEqual(store.records.filter { $0.isSkipped }.count, 1)
+        XCTAssertEqual(store.successCount, 50)
+        XCTAssertEqual(store.totalCount, 50)
+        XCTAssertEqual(store.lastRecord?.isSkipped, true)
+        XCTAssertEqual(store.lastRecord?.summary, "Skipped — limit reached")
+
+        // Across reload: same bounded shape reconstructed from disk.
+        let reloaded = StatsStore(fileURL: fileURL)
+        XCTAssertEqual(reloaded.records.count, 51)
+        XCTAssertEqual(reloaded.successCount, 50)
+        XCTAssertEqual(reloaded.totalCount, 50)
+        XCTAssertEqual(reloaded.lastRecord?.summary, "Skipped — limit reached")
+
+        store.addRecord(success: false, summary: "Claude request failed")
+        XCTAssertEqual(store.records.count, 51)
+        XCTAssertEqual(store.records.filter { $0.isSkipped }.count, 1)
+        XCTAssertEqual(store.totalCount, 50)
+        XCTAssertEqual(store.successCount, 49, "oldest attempt evicts only when attempts alone exceed the bound")
+        XCTAssertEqual(store.lastRecord?.summary, "Claude request failed")
+    }
+
+    /// Pre-existing history JSON (written before the skipped field
+    /// existed) must still decode, as ordinary ping attempts.
+    func testLegacyPingRecordJSONWithoutSkippedFieldStillDecodes() throws {
+        let json = #"[{"id":"00000000-0000-0000-0000-000000000001","date":0,"success":true,"summary":"Got reply"}]"#
+        let records = try JSONDecoder().decode([PingRecord].self, from: Data(json.utf8))
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.isSkipped, false)
+        XCTAssertEqual(records.first?.success, true)
     }
 
     func testEligiblePinnedSendsExactlyOnceWithPinnedModelAndChatIdentity() async throws {
