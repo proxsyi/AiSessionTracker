@@ -11,6 +11,12 @@
 //!        snapshots require the response-reported account to match
 //!        the selected scope, identity-less responses stay
 //!        session-only with no scope — not yet wired to the app)
+//!    or `ais-codex-transport --observe-account <executable> [args...]`
+//!       (stdin: {timeoutSecs}; prints the live account id plus its
+//!        human-readable identity labeled UNCONFIRMED — never a scope)
+//!    or `ais-codex-transport --confirm-pin` (stdin: every shown
+//!        field plus humanConfirmed:true; pure, no child process;
+//!        prints the confirmed pin to use as expectedAccountScope)
 //!    or `ais-codex-transport --plan` (plan JSON on stdin, plan JSON
 //!    on stdout; no child process, no provider contact).
 //!
@@ -25,13 +31,14 @@
 //! into the production usage refresh path; offline parity must be
 //! proven first (Swift bridge test).
 
+use ai_session_tracker_core::account_pin::{PinConfirmation, confirm_account_pin};
 use ai_session_tracker_core::discovery::{ModelListPage, complete_catalog_result};
 use ai_session_tracker_core::picker::{
     Billing, CatalogModel, EffortSupport, PinnedChoice, UsageEvidence,
 };
 use ai_session_tracker_core::ping::{PingPlan, plan_ping_for_provider};
 use ai_session_tracker_core::process::{
-    fetch_codex_allowance, fetch_model_catalog_json, fetch_rate_limits_json,
+    fetch_codex_allowance, fetch_model_catalog_json, fetch_rate_limits_json, observe_codex_account,
 };
 use ai_session_tracker_core::{Provenance, Provider, Quota, Window};
 use serde::Deserialize;
@@ -258,6 +265,22 @@ fn render_models_output(
     .to_string())
 }
 
+/// Read all of stdin up to `max` bytes; `None` on error or overflow.
+fn read_bounded_stdin(max: usize) -> Option<String> {
+    let mut raw = String::new();
+    let read = std::io::stdin()
+        .take((max + 1) as u64)
+        .read_to_string(&mut raw);
+    (read.is_ok() && raw.len() <= max).then_some(raw)
+}
+
+fn now_unix() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--plan") {
@@ -343,6 +366,75 @@ fn main() {
             },
         ) {
             Ok(read) => println!("{}", read.envelope()),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--observe-account") {
+        // Observation only: reads the live account's id (unscoped)
+        // and human-readable identity and prints them labeled
+        // unconfirmed. Takes no scope and never produces a trusted
+        // one. Timeout arrives only as bounded typed JSON on stdin.
+        if args.len() < 3 {
+            eprintln!("usage: ais-codex-transport --observe-account <executable> [args...]");
+            std::process::exit(2);
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct ObserveInput {
+            timeout_secs: u64,
+        }
+        let Some(raw) = read_bounded_stdin(64 * 1024) else {
+            eprintln!("invalid observe input");
+            std::process::exit(2);
+        };
+        let input: ObserveInput = match serde_json::from_str::<ObserveInput>(&raw) {
+            Ok(input) if (1..=300).contains(&input.timeout_secs) => input,
+            _ => {
+                eprintln!("invalid observe input");
+                std::process::exit(2);
+            }
+        };
+        match observe_codex_account(
+            &PathBuf::from(&args[2]),
+            &args[3..],
+            Duration::from_secs(input.timeout_secs),
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            now_unix,
+        ) {
+            Ok(observation) => println!("{}", observation.envelope()),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--confirm-pin") {
+        // Pure: no child process, no provider contact. Stdin must
+        // repeat every field the human was shown plus
+        // `humanConfirmed: true`; anything less exits non-zero.
+        let Some(raw) = read_bounded_stdin(64 * 1024) else {
+            eprintln!("invalid pin input");
+            std::process::exit(2);
+        };
+        let confirmation: PinConfirmation = match serde_json::from_str(&raw) {
+            Ok(confirmation) => confirmation,
+            Err(_) => {
+                eprintln!("invalid pin input");
+                std::process::exit(2);
+            }
+        };
+        let Some(confirmed_at) = now_unix() else {
+            eprintln!("clock unavailable");
+            std::process::exit(1);
+        };
+        match confirm_account_pin(&confirmation, confirmed_at) {
+            Ok(pin) => println!("{}", pin.envelope()),
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
