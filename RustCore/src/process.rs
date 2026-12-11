@@ -71,6 +71,8 @@ pub enum ProcessError {
     /// The receipt clock could not produce a timestamp; no
     /// observation was stamped or returned.
     ClockUnavailable,
+    /// The account-pin observation failed; fixed/redacted only.
+    Pin(crate::account_pin::PinError),
 }
 
 impl std::fmt::Display for ProcessError {
@@ -89,6 +91,7 @@ impl std::fmt::Display for ProcessError {
             }
             Self::InvalidPayload(what) => write!(f, "invalid catalog payload: {what}"),
             Self::ClockUnavailable => write!(f, "clock unavailable"),
+            Self::Pin(error) => write!(f, "{error}"),
             Self::Allowance(error) => match error {
                 crate::codex::CodexAllowanceFetchError::EmptyScope => {
                     write!(f, "empty selected account scope")
@@ -315,6 +318,25 @@ fn open_verified_session(
     ),
     ProcessError,
 > {
+    let (session, account_json) =
+        open_session_with_account_json(executable, args, timeout, client_name, client_version)?;
+    // Auth gate: prove ChatGPT subscription identity before any
+    // usage or catalog read. Rejection poisons through
+    // ProcessError and the transport drops (child killed/reaped).
+    let account = crate::codex::verified_chatgpt_subscription(&account_json)
+        .map_err(ProcessError::AuthRejected)?;
+    Ok((session, account))
+}
+
+/// Spawn, initialize and run `account/read`, returning the raw
+/// result for the caller to verify. Never reads rate limits.
+fn open_session_with_account_json(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+) -> Result<(Session<ChildTransport>, String), ProcessError> {
     let mut child = Command::new(executable)
         .args(args)
         .stdin(Stdio::piped())
@@ -358,13 +380,8 @@ fn open_verified_session(
     };
     let mut session = Session::new(transport, 1);
     session.initialize(client_name, client_version)?;
-    // Auth gate: prove ChatGPT subscription identity before any
-    // usage or catalog read. Rejection poisons through
-    // ProcessError and the transport drops (child killed/reaped).
     let account_json = session.account_json()?;
-    let account = crate::codex::verified_chatgpt_subscription(&account_json)
-        .map_err(ProcessError::AuthRejected)?;
-    Ok((session, account))
+    Ok((session, account_json))
 }
 
 /// Spawn an app-server executable and run one verified rate-limits
@@ -454,6 +471,39 @@ pub fn fetch_codex_allowance(
         // closed, discard the unstamped read.
         _ => Err(ProcessError::ClockUnavailable),
     }
+}
+
+/// Observe the live account for the explicit pin flow: initialize,
+/// prove an included ChatGPT subscription via `account/read` (which
+/// also supplies the human-readable identity), and only then read
+/// `account/rateLimits/read` WITHOUT any expected-scope enforcement,
+/// taking its `accountId` as unbound. The result is an
+/// [`UnconfirmedAccountObservation`](crate::account_pin::UnconfirmedAccountObservation):
+/// observation only, never a trusted scope, with no quota data.
+///
+/// Only the same four read-only methods as `--allowance` are issued.
+/// `clock` is evaluated at reply receipt; `None` discards the read.
+pub fn observe_codex_account(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    clock: impl FnOnce() -> Option<i64>,
+) -> Result<crate::account_pin::UnconfirmedAccountObservation, ProcessError> {
+    use crate::account_pin::{PinError, ShownIdentity, UnconfirmedAccountObservation};
+    let (mut session, account_json) =
+        open_session_with_account_json(executable, args, timeout, client_name, client_version)?;
+    let account = crate::codex::GetAccountResponse::from_json(&account_json)
+        .map_err(|_| ProcessError::Pin(PinError::Malformed))?;
+    // Auth and identity are proven before any rate-limit read.
+    let identity = ShownIdentity::from_account_response(&account).map_err(ProcessError::Pin)?;
+    let rate_limits_json = session.rate_limits_json()?;
+    let observed_at = clock().ok_or(ProcessError::ClockUnavailable)?;
+    let rate_limits = crate::codex::GetAccountRateLimitsResponse::from_json(&rate_limits_json)
+        .map_err(|_| ProcessError::Pin(PinError::Malformed))?;
+    UnconfirmedAccountObservation::from_responses(identity, &rate_limits, observed_at)
+        .map_err(ProcessError::Pin)
 }
 
 /// Verified account plus every `model/list` page result payload as

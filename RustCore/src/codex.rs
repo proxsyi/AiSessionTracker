@@ -1030,6 +1030,11 @@ const KNOWN_PLAN_TYPES: &[&str] = &[
     "sci_plus",
 ];
 
+/// True for a plan type the schema enumerates (excluding `unknown`).
+pub(crate) fn is_known_subscription_plan(plan_type: &str) -> bool {
+    KNOWN_PLAN_TYPES.contains(&plan_type)
+}
+
 /// Schema-enumerated plan types billed by usage rather than by an
 /// included subscription allowance. Identity is still ChatGPT, but
 /// these are excluded from automatic/ping eligibility at the picker
