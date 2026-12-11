@@ -292,6 +292,245 @@ fn resolve_pinned(catalog: &[CatalogModel], route: &str, pin: &PinnedChoice) -> 
     }
 }
 
+/// Current allowance-observation schema version. Anything else fails
+/// closed in [`validate_allowance_set`].
+pub const ALLOWANCE_SCHEMA_VERSION: u32 = 1;
+/// Current allowance-evidence version. Anything else fails closed.
+pub const ALLOWANCE_EVIDENCE_VERSION: u32 = 1;
+/// Hard cap on observations per validated set, independent of caller
+/// context. Larger sets fail closed before any row is examined.
+pub const MAX_ALLOWANCE_OBSERVATIONS: usize = 512;
+/// Hard freshness ceiling (7 days) applied on top of the caller's
+/// `max_age_secs`: the effective bound is the smaller of the two, so
+/// no context can make an older observation valid.
+pub const MAX_ALLOWANCE_AGE_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// One provider-reported included-allowance observation for one model,
+/// measured under one exact selected configuration. Pure fixture /
+/// future-source boundary type: nothing constructs these from a live
+/// provider yet, and no CLI or transport wiring exists. `account_scope`
+/// is an opaque, non-secret identifier for the account the measure was
+/// reported for; it must never carry credentials.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllowanceObservation {
+    pub route: String,
+    pub account_scope: String,
+    pub model_id: String,
+    /// Exact effort/config the weight was measured at; `None` only for
+    /// a valid no-knob model measured with no effort.
+    pub effort: Option<String>,
+    /// Measure unit label (for example a percent-of-limit unit). Only
+    /// equality with the selected context is meaningful — mixed units
+    /// are never converted or averaged.
+    pub unit: String,
+    /// Quota window the measure belongs to (for example "session" or
+    /// "weekly"). Windows are never mixed within a set.
+    pub window: String,
+    /// Caller-defined comparability group: observations are mutually
+    /// comparable only within one group.
+    pub comparability_group: String,
+    /// Provider-reported included-allowance weight in `unit` terms;
+    /// lower is the lesser allowance draw. Must be finite and >= 0.
+    pub weight: f64,
+    pub billing: Billing,
+    pub observed_at_unix: i64,
+    pub schema_version: u32,
+    pub evidence_version: u32,
+}
+
+/// The selected measure every observation in a set must match exactly,
+/// plus the freshness bound checked against an injected reference time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllowanceSetContext {
+    pub route: String,
+    pub account_scope: String,
+    pub effort: Option<String>,
+    pub unit: String,
+    pub window: String,
+    pub comparability_group: String,
+    /// Injected "now" for freshness checks; never read from the clock.
+    pub reference_time_unix: i64,
+    /// Maximum observation age relative to `reference_time_unix`.
+    pub max_age_secs: i64,
+    pub schema_version: u32,
+    pub evidence_version: u32,
+}
+
+/// Why an allowance observation set was rejected. Every variant is
+/// fail-closed: a rejected set yields no evidence at all, never a
+/// partially usable subset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AllowanceSetError {
+    EmptySet,
+    InvalidContext,
+    MissingField,
+    DuplicateModel,
+    RouteMismatch,
+    AccountScopeMismatch,
+    EffortMismatch,
+    UnitMismatch,
+    WindowMismatch,
+    ComparabilityGroupMismatch,
+    BillingNotIncluded,
+    InvalidWeight,
+    SchemaVersionMismatch,
+    EvidenceVersionMismatch,
+    NotYetValid,
+    Stale,
+    TooManyObservations,
+}
+
+fn allowance_field_missing(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
+/// An allowance observation set that has passed
+/// [`validate_allowance_set`]. The rows are private and there is no
+/// public constructor: the only way to obtain one is successful
+/// validation, so downstream conversion can never be fed raw,
+/// unvalidated rows (paid-only, stale, mismatched, or otherwise
+/// invalid observations cannot enter this type by construction).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllowanceSet {
+    observations: Vec<AllowanceObservation>,
+}
+
+impl AllowanceSet {
+    /// Read-only access to the validated rows.
+    pub fn observations(&self) -> &[AllowanceObservation] {
+        &self.observations
+    }
+
+    pub fn len(&self) -> usize {
+        self.observations.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.observations.is_empty()
+    }
+}
+
+/// Validate that every observation belongs to the one selected
+/// route/account/effort/unit/window/group, carries included billing
+/// and a finite non-negative weight, matches the current
+/// schema/evidence versions, and is fresh at the injected reference
+/// time. Any deviation rejects the whole set. On success the rows are
+/// returned inside an opaque [`AllowanceSet`] — the only type
+/// [`catalog_models_from_allowance_set`] accepts — so unvalidated
+/// rows can never be converted into picker evidence.
+pub fn validate_allowance_set(
+    observations: &[AllowanceObservation],
+    context: &AllowanceSetContext,
+) -> Result<AllowanceSet, AllowanceSetError> {
+    if allowance_field_missing(&context.route)
+        || allowance_field_missing(&context.account_scope)
+        || allowance_field_missing(&context.unit)
+        || allowance_field_missing(&context.window)
+        || allowance_field_missing(&context.comparability_group)
+        || matches!(&context.effort, Some(effort) if allowance_field_missing(effort))
+        || context.max_age_secs < 0
+    {
+        return Err(AllowanceSetError::InvalidContext);
+    }
+    if context.schema_version != ALLOWANCE_SCHEMA_VERSION {
+        return Err(AllowanceSetError::SchemaVersionMismatch);
+    }
+    if context.evidence_version != ALLOWANCE_EVIDENCE_VERSION {
+        return Err(AllowanceSetError::EvidenceVersionMismatch);
+    }
+    if observations.is_empty() {
+        return Err(AllowanceSetError::EmptySet);
+    }
+    if observations.len() > MAX_ALLOWANCE_OBSERVATIONS {
+        return Err(AllowanceSetError::TooManyObservations);
+    }
+    // Hard ceiling on top of the caller's bound: whichever is smaller.
+    let effective_max_age = context.max_age_secs.min(MAX_ALLOWANCE_AGE_SECS);
+    let mut seen_models = std::collections::BTreeSet::new();
+    for observation in observations {
+        if allowance_field_missing(&observation.route)
+            || allowance_field_missing(&observation.account_scope)
+            || allowance_field_missing(&observation.model_id)
+            || allowance_field_missing(&observation.unit)
+            || allowance_field_missing(&observation.window)
+            || allowance_field_missing(&observation.comparability_group)
+            || matches!(&observation.effort, Some(effort) if allowance_field_missing(effort))
+        {
+            return Err(AllowanceSetError::MissingField);
+        }
+        if observation.route != context.route {
+            return Err(AllowanceSetError::RouteMismatch);
+        }
+        if observation.account_scope != context.account_scope {
+            return Err(AllowanceSetError::AccountScopeMismatch);
+        }
+        if observation.effort != context.effort {
+            return Err(AllowanceSetError::EffortMismatch);
+        }
+        if observation.unit != context.unit {
+            return Err(AllowanceSetError::UnitMismatch);
+        }
+        if observation.window != context.window {
+            return Err(AllowanceSetError::WindowMismatch);
+        }
+        if observation.comparability_group != context.comparability_group {
+            return Err(AllowanceSetError::ComparabilityGroupMismatch);
+        }
+        if observation.billing != Billing::Included {
+            return Err(AllowanceSetError::BillingNotIncluded);
+        }
+        if !observation.weight.is_finite() || observation.weight < 0.0 {
+            return Err(AllowanceSetError::InvalidWeight);
+        }
+        if observation.schema_version != context.schema_version {
+            return Err(AllowanceSetError::SchemaVersionMismatch);
+        }
+        if observation.evidence_version != context.evidence_version {
+            return Err(AllowanceSetError::EvidenceVersionMismatch);
+        }
+        if observation.observed_at_unix > context.reference_time_unix {
+            return Err(AllowanceSetError::NotYetValid);
+        }
+        match context
+            .reference_time_unix
+            .checked_sub(observation.observed_at_unix)
+        {
+            Some(age) if age <= effective_max_age => {}
+            _ => return Err(AllowanceSetError::Stale),
+        }
+        if !seen_models.insert(observation.model_id.clone()) {
+            return Err(AllowanceSetError::DuplicateModel);
+        }
+    }
+    Ok(AllowanceSet {
+        observations: observations.to_vec(),
+    })
+}
+
+/// Convert a validated allowance set into picker catalog models for
+/// the selected route/effort: included billing with the verified
+/// weight, exact effort known (or valid no-knob). Titles fall back to
+/// the model ID — observations carry no display name. Accepts only
+/// [`AllowanceSet`], which can solely be produced by successful
+/// validation; raw observation slices are not accepted here.
+pub fn catalog_models_from_allowance_set(set: &AllowanceSet) -> Vec<CatalogModel> {
+    set.observations()
+        .iter()
+        .map(|observation| CatalogModel {
+            slug: observation.model_id.clone(),
+            title: observation.model_id.clone(),
+            route: observation.route.clone(),
+            efforts: match &observation.effort {
+                Some(effort) => EffortSupport::Known(vec![effort.clone()]),
+                None => EffortSupport::Known(Vec::new()),
+            },
+            uses_reasoning: observation.effort.is_some(),
+            evidence: UsageEvidence::VerifiedWeight(observation.weight),
+            billing: Billing::Included,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,6 +953,323 @@ mod tests {
                 effort: Some("low".to_string())
             }
         );
+    }
+
+    fn allowance_context() -> AllowanceSetContext {
+        AllowanceSetContext {
+            route: "codex-work".to_string(),
+            account_scope: "acct-fixture-1".to_string(),
+            effort: Some("low".to_string()),
+            unit: "percent-of-window-limit".to_string(),
+            window: "weekly".to_string(),
+            comparability_group: "included-weekly-low".to_string(),
+            reference_time_unix: 1_700_000_000,
+            max_age_secs: 3_600,
+            schema_version: ALLOWANCE_SCHEMA_VERSION,
+            evidence_version: ALLOWANCE_EVIDENCE_VERSION,
+        }
+    }
+
+    fn allowance_observation(model_id: &str, weight: f64) -> AllowanceObservation {
+        AllowanceObservation {
+            route: "codex-work".to_string(),
+            account_scope: "acct-fixture-1".to_string(),
+            model_id: model_id.to_string(),
+            effort: Some("low".to_string()),
+            unit: "percent-of-window-limit".to_string(),
+            window: "weekly".to_string(),
+            comparability_group: "included-weekly-low".to_string(),
+            weight,
+            billing: Billing::Included,
+            observed_at_unix: 1_700_000_000 - 60,
+            schema_version: ALLOWANCE_SCHEMA_VERSION,
+            evidence_version: ALLOWANCE_EVIDENCE_VERSION,
+        }
+    }
+
+    #[test]
+    fn allowance_set_validates_and_feeds_picker_without_rewriting_pin() {
+        let context = allowance_context();
+        let observations = vec![
+            allowance_observation("heavy", 9.0),
+            allowance_observation("light", 1.0),
+        ];
+        let validated = validate_allowance_set(&observations, &context)
+            .expect("matching fresh included set must validate");
+        assert_eq!(
+            validated.observations(),
+            observations.as_slice(),
+            "validation wraps rows unchanged"
+        );
+        assert_eq!(validated.len(), 2);
+        assert!(!validated.is_empty());
+
+        let catalog = catalog_models_from_allowance_set(&validated);
+        // Existing picker logic: Auto picks the lowest comparable
+        // included weight at the exact measured effort.
+        assert_eq!(
+            resolve(&catalog, "codex-work", None),
+            Resolution::Auto {
+                slug: "light".to_string(),
+                effort: Some("low".to_string())
+            }
+        );
+        // An explicit pin is never rewritten by the cheaper evidence.
+        assert_eq!(
+            resolve(&catalog, "codex-work", Some(&pin("heavy", Some("low")))),
+            Resolution::Pinned {
+                slug: "heavy".to_string(),
+                effort: Some("low".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn allowance_set_fails_closed_on_every_mismatch() {
+        let context = allowance_context();
+        let base = allowance_observation("light", 1.0);
+
+        // Each mutator breaks exactly one comparability requirement;
+        // every one must reject the whole set with its exact error.
+        let cases: Vec<(&str, AllowanceObservation, AllowanceSetError)> = vec![
+            (
+                "route",
+                AllowanceObservation {
+                    route: "regular-chatgpt".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::RouteMismatch,
+            ),
+            (
+                "account",
+                AllowanceObservation {
+                    account_scope: "acct-other".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::AccountScopeMismatch,
+            ),
+            (
+                "effort",
+                AllowanceObservation {
+                    effort: Some("high".to_string()),
+                    ..base.clone()
+                },
+                AllowanceSetError::EffortMismatch,
+            ),
+            (
+                "no-effort-vs-effort",
+                AllowanceObservation {
+                    effort: None,
+                    ..base.clone()
+                },
+                AllowanceSetError::EffortMismatch,
+            ),
+            (
+                "unit",
+                AllowanceObservation {
+                    unit: "requests".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::UnitMismatch,
+            ),
+            (
+                "window",
+                AllowanceObservation {
+                    window: "session".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::WindowMismatch,
+            ),
+            (
+                "group",
+                AllowanceObservation {
+                    comparability_group: "other-group".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::ComparabilityGroupMismatch,
+            ),
+            (
+                "paid",
+                AllowanceObservation {
+                    billing: Billing::PaidOnly,
+                    ..base.clone()
+                },
+                AllowanceSetError::BillingNotIncluded,
+            ),
+            (
+                "unknown-billing",
+                AllowanceObservation {
+                    billing: Billing::Unknown,
+                    ..base.clone()
+                },
+                AllowanceSetError::BillingNotIncluded,
+            ),
+            (
+                "nan-weight",
+                AllowanceObservation {
+                    weight: f64::NAN,
+                    ..base.clone()
+                },
+                AllowanceSetError::InvalidWeight,
+            ),
+            (
+                "negative-weight",
+                AllowanceObservation {
+                    weight: -1.0,
+                    ..base.clone()
+                },
+                AllowanceSetError::InvalidWeight,
+            ),
+            (
+                "missing-model",
+                AllowanceObservation {
+                    model_id: "  ".to_string(),
+                    ..base.clone()
+                },
+                AllowanceSetError::MissingField,
+            ),
+            (
+                "schema-version",
+                AllowanceObservation {
+                    schema_version: ALLOWANCE_SCHEMA_VERSION + 1,
+                    ..base.clone()
+                },
+                AllowanceSetError::SchemaVersionMismatch,
+            ),
+            (
+                "evidence-version",
+                AllowanceObservation {
+                    evidence_version: ALLOWANCE_EVIDENCE_VERSION + 1,
+                    ..base.clone()
+                },
+                AllowanceSetError::EvidenceVersionMismatch,
+            ),
+            (
+                "stale",
+                AllowanceObservation {
+                    observed_at_unix: 1_700_000_000 - 3_601,
+                    ..base.clone()
+                },
+                AllowanceSetError::Stale,
+            ),
+            (
+                "future",
+                AllowanceObservation {
+                    observed_at_unix: 1_700_000_000 + 1,
+                    ..base.clone()
+                },
+                AllowanceSetError::NotYetValid,
+            ),
+        ];
+        for (label, observation, expected) in cases {
+            assert_eq!(
+                validate_allowance_set(&[observation], &context),
+                Err(expected),
+                "case {label}"
+            );
+        }
+
+        // Mixed measures within one set reject the whole set.
+        let mixed = vec![
+            base.clone(),
+            AllowanceObservation {
+                model_id: "heavy".to_string(),
+                unit: "requests".to_string(),
+                ..base.clone()
+            },
+        ];
+        assert_eq!(
+            validate_allowance_set(&mixed, &context),
+            Err(AllowanceSetError::UnitMismatch)
+        );
+        // Duplicate model rows are ambiguous evidence.
+        let duplicates = vec![base.clone(), base];
+        assert_eq!(
+            validate_allowance_set(&duplicates, &context),
+            Err(AllowanceSetError::DuplicateModel)
+        );
+        // Empty set and invalid contexts fail closed too.
+        assert_eq!(
+            validate_allowance_set(&[], &context),
+            Err(AllowanceSetError::EmptySet)
+        );
+        let mut bad_age = context.clone();
+        bad_age.max_age_secs = -1;
+        assert_eq!(
+            validate_allowance_set(&[allowance_observation("light", 1.0)], &bad_age),
+            Err(AllowanceSetError::InvalidContext)
+        );
+        let mut bad_version = context.clone();
+        bad_version.schema_version = ALLOWANCE_SCHEMA_VERSION + 1;
+        assert_eq!(
+            validate_allowance_set(&[allowance_observation("light", 1.0)], &bad_version),
+            Err(AllowanceSetError::SchemaVersionMismatch)
+        );
+    }
+
+    #[test]
+    fn allowance_set_cannot_be_manufactured_from_unvalidated_rows() {
+        let context = allowance_context();
+
+        // Regression: conversion accepts only AllowanceSet, which has
+        // private fields and no public constructor — raw paid/stale
+        // rows have no path to catalog models. Validation is the sole
+        // gate, and it rejects them here.
+        let paid = AllowanceObservation {
+            billing: Billing::PaidOnly,
+            ..allowance_observation("light", 0.1)
+        };
+        assert_eq!(
+            validate_allowance_set(&[paid], &context),
+            Err(AllowanceSetError::BillingNotIncluded)
+        );
+        let stale_paid = AllowanceObservation {
+            billing: Billing::PaidOnly,
+            observed_at_unix: 0,
+            ..allowance_observation("light", 0.1)
+        };
+        assert!(validate_allowance_set(&[stale_paid], &context).is_err());
+
+        // Hard count cap, independent of caller context.
+        let base = allowance_observation("light", 1.0);
+        let too_many: Vec<AllowanceObservation> = (0..=MAX_ALLOWANCE_OBSERVATIONS)
+            .map(|index| AllowanceObservation {
+                model_id: format!("model-{index}"),
+                ..base.clone()
+            })
+            .collect();
+        assert_eq!(too_many.len(), MAX_ALLOWANCE_OBSERVATIONS + 1);
+        assert_eq!(
+            validate_allowance_set(&too_many, &context),
+            Err(AllowanceSetError::TooManyObservations)
+        );
+        let at_cap: Vec<AllowanceObservation> = too_many
+            .iter()
+            .take(MAX_ALLOWANCE_OBSERVATIONS)
+            .cloned()
+            .collect();
+        assert!(validate_allowance_set(&at_cap, &context).is_ok());
+
+        // Hard freshness ceiling on top of a permissive caller bound:
+        // an observation older than MAX_ALLOWANCE_AGE_SECS is stale
+        // even when the context would allow it; exactly at the
+        // ceiling still passes.
+        let mut permissive = context.clone();
+        permissive.max_age_secs = MAX_ALLOWANCE_AGE_SECS + 10_000;
+        let reference = permissive.reference_time_unix;
+        let beyond_ceiling = AllowanceObservation {
+            observed_at_unix: reference - MAX_ALLOWANCE_AGE_SECS - 1,
+            ..base.clone()
+        };
+        assert_eq!(
+            validate_allowance_set(&[beyond_ceiling], &permissive),
+            Err(AllowanceSetError::Stale)
+        );
+        let at_ceiling = AllowanceObservation {
+            observed_at_unix: reference - MAX_ALLOWANCE_AGE_SECS,
+            ..base.clone()
+        };
+        assert!(validate_allowance_set(&[at_ceiling], &permissive).is_ok());
     }
 
     #[test]
