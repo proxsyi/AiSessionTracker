@@ -4,6 +4,13 @@
 //!    or `ais-codex-transport --models <executable> <timeout_secs> [args...]`
 //!       (auth-gated paginated model/list; prints the versioned
 //!        typed catalog result — Rust owns validation/normalization)
+//!    or `ais-codex-transport --allowance <executable> [args...]`
+//!       (stdin: bounded typed JSON {expectedAccountScope,
+//!        timeoutSecs} — the selected account id never appears in
+//!        argv; explicit read-only typed allowance envelope; bound
+//!        snapshots require the response-reported account to match
+//!        the selected scope, identity-less responses stay
+//!        session-only with no scope — not yet wired to the app)
 //!    or `ais-codex-transport --plan` (plan JSON on stdin, plan JSON
 //!    on stdout; no child process, no provider contact).
 //!
@@ -23,7 +30,9 @@ use ai_session_tracker_core::picker::{
     Billing, CatalogModel, EffortSupport, PinnedChoice, UsageEvidence,
 };
 use ai_session_tracker_core::ping::{PingPlan, plan_ping_for_provider};
-use ai_session_tracker_core::process::{fetch_model_catalog_json, fetch_rate_limits_json};
+use ai_session_tracker_core::process::{
+    fetch_codex_allowance, fetch_model_catalog_json, fetch_rate_limits_json,
+};
 use ai_session_tracker_core::{Provenance, Provider, Quota, Window};
 use serde::Deserialize;
 use std::io::Read;
@@ -265,6 +274,75 @@ fn main() {
         }
         match run_plan(&input) {
             Ok(plan) => println!("{plan}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--allowance") {
+        // Explicit read-only helper command. The selected account
+        // scope and timeout arrive ONLY as bounded typed JSON on
+        // stdin — never in argv (visible to other processes) —
+        // and are fully validated before anything is spawned.
+        if args.len() < 3 {
+            eprintln!("usage: ais-codex-transport --allowance <executable> [args...]");
+            std::process::exit(2);
+        }
+        const MAX_ALLOWANCE_INPUT_BYTES: usize = 64 * 1024;
+        const MIN_TIMEOUT_SECS: u64 = 1;
+        const MAX_TIMEOUT_SECS: u64 = 300;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct AllowanceInput {
+            expected_account_scope: String,
+            timeout_secs: u64,
+        }
+        let mut raw = String::new();
+        if std::io::stdin()
+            .take((MAX_ALLOWANCE_INPUT_BYTES + 1) as u64)
+            .read_to_string(&mut raw)
+            .is_err()
+            || raw.len() > MAX_ALLOWANCE_INPUT_BYTES
+        {
+            eprintln!("invalid allowance input");
+            std::process::exit(2);
+        }
+        let input: AllowanceInput = match serde_json::from_str(&raw) {
+            Ok(input) => input,
+            Err(_) => {
+                // Fixed message only: never echo input (it carries
+                // the selected account scope).
+                eprintln!("invalid allowance input");
+                std::process::exit(2);
+            }
+        };
+        let expected_account_scope = input.expected_account_scope.trim();
+        if expected_account_scope.is_empty()
+            || !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&input.timeout_secs)
+        {
+            eprintln!("invalid allowance input");
+            std::process::exit(2);
+        }
+        let executable = PathBuf::from(&args[2]);
+        let child_args = &args[3..];
+        match fetch_codex_allowance(
+            &executable,
+            child_args,
+            Duration::from_secs(input.timeout_secs),
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            expected_account_scope,
+            || {
+                // Evaluated at reply receipt inside the read.
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+            },
+        ) {
+            Ok(read) => println!("{}", read.envelope()),
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);

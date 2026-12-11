@@ -568,11 +568,27 @@ pub fn fetch_codex_allowance_read<T: LineTransport>(
     expected_account_scope: &str,
     observed_at_unix: i64,
 ) -> Result<CodexAllowanceRead, CodexAllowanceFetchError> {
+    fetch_codex_allowance_read_at(session, expected_account_scope, || observed_at_unix)
+}
+
+/// As [`fetch_codex_allowance_read`], but the receipt timestamp is
+/// taken from `clock` at the moment the rate-limits reply has been
+/// received — never before the session was opened or the request
+/// sent. Callers with a real clock use this so `observed_at_unix`
+/// means reply-receipt time.
+pub(crate) fn fetch_codex_allowance_read_at<T: LineTransport>(
+    session: &mut Session<T>,
+    expected_account_scope: &str,
+    clock: impl FnOnce() -> i64,
+) -> Result<CodexAllowanceRead, CodexAllowanceFetchError> {
     let expected_scope = expected_account_scope.trim();
     if expected_scope.is_empty() {
         return Err(CodexAllowanceFetchError::EmptyScope);
     }
     let result_json = session.rate_limits_json()?;
+    // Reply received: stamp receipt time now, before any parsing
+    // or further work can skew it.
+    let observed_at_unix = clock();
     let response = GetAccountRateLimitsResponse::from_json(&result_json)
         .map_err(|_| CodexAllowanceFetchError::Malformed)?;
     let quotas = response.quotas(observed_at_unix);
