@@ -422,12 +422,7 @@ fn feature_title(raw: &str) -> String {
         "paste_text_to_file" => "Paste to file".into(),
         "odyssey" => "Agent mode".into(),
         "voice" => "Voice".into(),
-        _ => raw
-            .replace('_', " ")
-            .split_whitespace()
-            .map(capitalize)
-            .collect::<Vec<_>>()
-            .join(" "),
+        _ => capitalize(&raw.replace('_', " ")),
     }
 }
 fn display_model_name(slug: &str) -> String {
@@ -585,6 +580,19 @@ mod tests {
             let parsed = parse_conversation_init(&payload, 100);
             assert_eq!(parsed.tracks[0].title, expected, "{feature}");
         }
+    }
+
+    #[test]
+    fn fallback_feature_titles_preserve_repeated_whitespace() {
+        let payload = serde_json::json!({
+            "limits_progress": [
+                {"feature_name": "MIXED  CASE", "remaining": 1, "limit": 2},
+                {"feature_name": "MIXED\tCASE", "remaining": 1, "limit": 2}
+            ]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        assert_eq!(parsed.tracks[0].title, "Mixed  Case");
+        assert_eq!(parsed.tracks[1].title, "Mixed\tCase");
     }
 
     #[test]
