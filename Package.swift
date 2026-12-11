@@ -18,6 +18,12 @@ let package = Package(
             path: "Sources/GPTSessionPinger",
             exclude: ["App.swift"]
         ),
+        // Opt-in side-by-side Codex allowance harness. Dependency-free and
+        // referenced by no production target; only its own test target uses it.
+        .target(
+            name: "CodexParityHarness",
+            path: "Sources/CodexParityHarness"
+        ),
         .executableTarget(
             name: "CombinedSessionTracker",
             dependencies: [
@@ -45,6 +51,11 @@ let package = Package(
             name: "GPTTrackerFeatureTests",
             dependencies: ["GPTTrackerFeature", "TrackerDesignSystem"],
             path: "Tests/GPTSessionPingerTests"
+        ),
+        .testTarget(
+            name: "CodexParityHarnessTests",
+            dependencies: ["CodexParityHarness", "GPTTrackerFeature"],
+            path: "Tests/CodexParityHarnessTests"
         )
     ]
 )
