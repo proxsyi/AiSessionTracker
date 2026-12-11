@@ -547,6 +547,24 @@ mod tests {
     }
 
     #[test]
+    fn normalized_duplicate_feature_ids_keep_the_first_source_track() {
+        let payload = serde_json::json!({
+            "limits_progress": [
+                {"feature_name": "image_gen", "remaining": 8, "limit": 10},
+                {"feature_name": "image-generation", "remaining": 2, "limit": 10}
+            ]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let matching: Vec<_> = parsed
+            .tracks
+            .iter()
+            .filter(|track| track.id == "feature-image-generation")
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].remaining, Some(8));
+    }
+
+    #[test]
     fn malformed_counters_do_not_create_percentages_or_drop_blocked_features() {
         let payload = serde_json::json!({"model_limits": {"gpt-5": {"remaining": -1, "limit": 0}}, "limits_progress": "not-an-object", "blocked_features": ["voice", 7, {"feature_name": ""}]});
         let parsed = parse_conversation_init(&payload, 100);
