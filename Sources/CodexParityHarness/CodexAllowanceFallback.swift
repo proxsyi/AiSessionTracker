@@ -89,11 +89,111 @@ public struct CodexMergedWindow: Equatable, Sendable {
     public var isBlockedSource: CodexAllowanceSource?
 }
 
+/// Workspace credits, from either source.
+public struct CodexCredits: Equatable, Sendable {
+    public var hasCredits: Bool
+    public var unlimited: Bool
+    public var balance: String?
+
+    public init(hasCredits: Bool, unlimited: Bool, balance: String?) {
+        self.hasCredits = hasCredits
+        self.unlimited = unlimited
+        self.balance = balance
+    }
+}
+
+/// Snapshot-level signals decoded from the Rust helper envelope, with their
+/// shared observation time. A `nil` field is unknown, not "no".
+public struct CodexRustSnapshot: Equatable, Sendable {
+    public var limitReached: Bool?
+    public var planType: String?
+    public var credits: CodexCredits?
+    public var observedAtUnix: Int64
+
+    public init(limitReached: Bool?, planType: String?, credits: CodexCredits?, observedAtUnix: Int64) {
+        self.limitReached = limitReached
+        self.planType = planType
+        self.credits = credits
+        self.observedAtUnix = observedAtUnix
+    }
+}
+
+/// The same signals as the `.web` route supplies them.
+public struct CodexWebSnapshot: Equatable, Sendable {
+    public var limitReached: Bool?
+    public var planType: String?
+    public var credits: CodexCredits?
+
+    public init(limitReached: Bool?, planType: String?, credits: CodexCredits?) {
+        self.limitReached = limitReached
+        self.planType = planType
+        self.credits = credits
+    }
+}
+
+/// Merged snapshot signals. Each field carries its own source, and a field
+/// neither source supplies stays `nil`.
+public struct CodexMergedSnapshot: Equatable, Sendable {
+    public var limitReached: Bool?
+    public var limitReachedSource: CodexAllowanceSource?
+    public var planType: String?
+    public var planTypeSource: CodexAllowanceSource?
+    public var credits: CodexCredits?
+    public var creditsSource: CodexAllowanceSource?
+}
+
 public enum CodexAllowanceFallback {
-    /// Rust reports only a used percentage, so the only honest blocked
-    /// signal is `used >= 100`, the same rule the dormant Rust mapping in
-    /// the app uses. Rust cannot say a window below 100 percent is
-    /// reached, so an absent Rust signal never lowers a `.web` block.
+    /// Merge the snapshot-level signals, each field on its own: a fresh Rust
+    /// snapshot supplies a field only when it reports that field, otherwise
+    /// the `.web` value for that exact field is used. A stale or future-dated
+    /// Rust snapshot supplies nothing. `limitReached` follows the window
+    /// rule above: an explicit `.web` "reached" survives a fresh Rust
+    /// "not reached", while a fresh Rust "reached" always shows.
+    public static func mergeSnapshot(
+        rust: CodexRustSnapshot?,
+        web: CodexWebSnapshot?,
+        now: Date,
+        policy: CodexAllowanceStalenessPolicy = CodexAllowanceStalenessPolicy()
+    ) -> CodexMergedSnapshot {
+        let fresh = rust.flatMap { policy.isFresh(observedAtUnix: $0.observedAtUnix, now: now) ? $0 : nil }
+        var merged = CodexMergedSnapshot()
+
+        if fresh?.limitReached == true {
+            merged.limitReached = true
+            merged.limitReachedSource = .rust
+        } else if web?.limitReached == true {
+            merged.limitReached = true
+            merged.limitReachedSource = .web
+        } else if let value = fresh?.limitReached {
+            merged.limitReached = value
+            merged.limitReachedSource = .rust
+        } else if let value = web?.limitReached {
+            merged.limitReached = value
+            merged.limitReachedSource = .web
+        }
+
+        if let value = fresh?.planType {
+            merged.planType = value
+            merged.planTypeSource = .rust
+        } else if let value = web?.planType {
+            merged.planType = value
+            merged.planTypeSource = .web
+        }
+
+        if let value = fresh?.credits {
+            merged.credits = value
+            merged.creditsSource = .rust
+        } else if let value = web?.credits {
+            merged.credits = value
+            merged.creditsSource = .web
+        }
+        return merged
+    }
+
+    /// Per-window blocked state uses `used >= 100`, the same rule the dormant
+    /// Rust mapping in the app uses, because a window reading carries no
+    /// reached flag. The account-level reached signal lives in
+    /// `mergeSnapshot`. An absent Rust signal never lowers a `.web` block.
     public static func merge(
         rust: [CodexRustReading],
         web: [CodexAllowanceWindow: CodexWebWindow],

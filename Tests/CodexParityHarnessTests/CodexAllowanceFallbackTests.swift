@@ -186,4 +186,127 @@ final class CodexAllowanceFallbackTests: XCTestCase {
         XCTAssertEqual(result.resetsAt, track.resetsAt)
         XCTAssertTrue(result.isBlocked)
     }
+
+    // MARK: snapshot signals: limitReached, planType, credits
+
+    private let rustCredits = CodexCredits(hasCredits: true, unlimited: false, balance: "5")
+    private let webCredits = CodexCredits(hasCredits: false, unlimited: false, balance: "0")
+
+    private func rustSnapshot(
+        reached: Bool? = nil, plan: String? = nil, credits: CodexCredits? = nil, observed: Int64? = nil
+    ) -> CodexRustSnapshot {
+        CodexRustSnapshot(limitReached: reached, planType: plan, credits: credits,
+                          observedAtUnix: observed ?? freshObserved)
+    }
+
+    private func mergedSnapshot(rust: CodexRustSnapshot?, web: CodexWebSnapshot?) -> CodexMergedSnapshot {
+        CodexAllowanceFallback.mergeSnapshot(rust: rust, web: web, now: now)
+    }
+
+    func testFreshRustSnapshotSuppliesEveryFieldItReports() {
+        let result = mergedSnapshot(
+            rust: rustSnapshot(reached: false, plan: "pro", credits: rustCredits),
+            web: CodexWebSnapshot(limitReached: false, planType: "plus", credits: webCredits))
+        XCTAssertEqual(result.limitReached, false)
+        XCTAssertEqual(result.limitReachedSource, .rust)
+        XCTAssertEqual(result.planType, "pro")
+        XCTAssertEqual(result.planTypeSource, .rust)
+        XCTAssertEqual(result.credits, rustCredits)
+        XCTAssertEqual(result.creditsSource, .rust)
+    }
+
+    func testEachSnapshotFieldFallsBackToWebIndependently() {
+        // Rust reports only the plan; the other two fields come from .web.
+        let result = mergedSnapshot(
+            rust: rustSnapshot(plan: "pro"),
+            web: CodexWebSnapshot(limitReached: false, planType: "plus", credits: webCredits))
+        XCTAssertEqual(result.planType, "pro")
+        XCTAssertEqual(result.planTypeSource, .rust)
+        XCTAssertEqual(result.limitReached, false)
+        XCTAssertEqual(result.limitReachedSource, .web)
+        XCTAssertEqual(result.credits, webCredits)
+        XCTAssertEqual(result.creditsSource, .web)
+        // Rust reports only credits; plan and reached come from .web.
+        let other = mergedSnapshot(
+            rust: rustSnapshot(credits: rustCredits),
+            web: CodexWebSnapshot(limitReached: true, planType: "plus", credits: webCredits))
+        XCTAssertEqual(other.credits, rustCredits)
+        XCTAssertEqual(other.creditsSource, .rust)
+        XCTAssertEqual(other.planType, "plus")
+        XCTAssertEqual(other.planTypeSource, .web)
+        XCTAssertEqual(other.limitReached, true)
+        XCTAssertEqual(other.limitReachedSource, .web)
+    }
+
+    func testStaleOrFutureRustSnapshotSuppliesNothing() {
+        let web = CodexWebSnapshot(limitReached: false, planType: "plus", credits: webCredits)
+        for observed in [staleObserved, Int64(now.timeIntervalSince1970) + 60] {
+            let result = mergedSnapshot(
+                rust: rustSnapshot(reached: true, plan: "pro", credits: rustCredits, observed: observed), web: web)
+            XCTAssertEqual(result.limitReached, false, "stale Rust 'reached' cannot block")
+            XCTAssertEqual(result.limitReachedSource, .web)
+            XCTAssertEqual(result.planType, "plus")
+            XCTAssertEqual(result.planTypeSource, .web)
+            XCTAssertEqual(result.credits, webCredits)
+            XCTAssertEqual(result.creditsSource, .web)
+        }
+    }
+
+    func testFieldNeitherSourceSuppliesStaysUnknown() {
+        let result = mergedSnapshot(rust: rustSnapshot(), web: CodexWebSnapshot(limitReached: nil, planType: nil, credits: nil))
+        XCTAssertEqual(result, CodexMergedSnapshot())
+        XCTAssertEqual(mergedSnapshot(rust: nil, web: nil), CodexMergedSnapshot())
+        let webOnly = mergedSnapshot(rust: nil, web: CodexWebSnapshot(limitReached: true, planType: nil, credits: nil))
+        XCTAssertEqual(webOnly.limitReached, true)
+        XCTAssertEqual(webOnly.limitReachedSource, .web)
+        XCTAssertNil(webOnly.planType)
+        XCTAssertNil(webOnly.planTypeSource)
+    }
+
+    func testLimitReachedNeverLosesAReportedBlock() {
+        // Fresh Rust "reached" shows even when .web says not reached.
+        let rustBlocks = mergedSnapshot(rust: rustSnapshot(reached: true),
+                                        web: CodexWebSnapshot(limitReached: false, planType: nil, credits: nil))
+        XCTAssertEqual(rustBlocks.limitReached, true)
+        XCTAssertEqual(rustBlocks.limitReachedSource, .rust)
+        // An explicit .web block survives a fresh Rust "not reached".
+        let webBlocks = mergedSnapshot(rust: rustSnapshot(reached: false),
+                                       web: CodexWebSnapshot(limitReached: true, planType: nil, credits: nil))
+        XCTAssertEqual(webBlocks.limitReached, true)
+        XCTAssertEqual(webBlocks.limitReachedSource, .web)
+    }
+
+    func testRustEnvelopeThroughDecoderReachesTheMerge() throws {
+        let envelope: [String: Any] = [
+            "schemaVersion": 1,
+            "status": "complete",
+            "route": "codex-terminal",
+            "accountScope": "acct-fixture",
+            "observations": [] as [[String: Any]],
+            "snapshot": [
+                "limitReached": true,
+                "rateLimitReachedType": "workspace_owner_usage_limit_reached",
+                "planType": "business",
+                "credits": ["hasCredits": true, "unlimited": false, "balance": "7"],
+                "individualLimit": NSNull(),
+                "ordinaryUsageAllowed": NSNull(),
+                "observedAtUnix": freshObserved,
+            ] as [String: Any],
+        ]
+        let decoded = try XCTUnwrap(CodexAllowanceEnvelopeDecoder.boundSnapshotSignals(
+            envelope, expectedAccountScope: "acct-fixture"))
+        let credits = try XCTUnwrap(decoded.credits)
+        let rust = CodexRustSnapshot(
+            limitReached: decoded.limitReached, planType: decoded.planType,
+            credits: CodexCredits(hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance: credits.balance),
+            observedAtUnix: decoded.observedAtUnix)
+        let result = mergedSnapshot(
+            rust: rust, web: CodexWebSnapshot(limitReached: false, planType: "plus", credits: nil))
+        XCTAssertEqual(result.limitReached, true)
+        XCTAssertEqual(result.limitReachedSource, .rust)
+        XCTAssertEqual(result.planType, "business")
+        XCTAssertEqual(result.planTypeSource, .rust)
+        XCTAssertEqual(result.credits, CodexCredits(hasCredits: true, unlimited: false, balance: "7"))
+        XCTAssertEqual(result.creditsSource, .rust)
+    }
 }
