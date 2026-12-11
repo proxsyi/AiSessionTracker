@@ -57,13 +57,13 @@ pub fn parse_conversation_init(payload: &Value, observed_at_unix: i64) -> Conver
             used_percent: used_percent(remaining, limit, item),
             remaining,
             limit,
-            resets_at_unix: reset_at(item),
+            resets_at_unix: reset_at(item, observed_at_unix),
             window_seconds: first_integer(item, &["limit_window_seconds", "window_seconds"]),
             is_blocked: bool_field(item, "blocked") || remaining == Some(0),
             model_slug: None,
         });
     }
-    if let Some(track) = global_message_track(object) {
+    if let Some(track) = global_message_track(object, observed_at_unix) {
         tracks.push(track);
     }
     for (key, item) in entries(object.get("model_limits")) {
@@ -85,7 +85,7 @@ pub fn parse_conversation_init(payload: &Value, observed_at_unix: i64) -> Conver
             used_percent: used_percent(remaining, limit, item),
             remaining,
             limit,
-            resets_at_unix: reset_at(item),
+            resets_at_unix: reset_at(item, observed_at_unix),
             window_seconds: first_integer(item, &["limit_window_seconds", "window_seconds"]),
             is_blocked: bool_field(item, "blocked")
                 || bool_field(item, "limit_reached")
@@ -123,7 +123,10 @@ pub fn parse_conversation_init(payload: &Value, observed_at_unix: i64) -> Conver
     }
 }
 
-fn global_message_track(object: &Map<String, Value>) -> Option<ChatGptTrack> {
+fn global_message_track(
+    object: &Map<String, Value>,
+    observed_at_unix: i64,
+) -> Option<ChatGptTrack> {
     let keys = [
         "message_usage",
         "messages_usage",
@@ -174,7 +177,7 @@ fn global_message_track(object: &Map<String, Value>) -> Option<ChatGptTrack> {
             used_percent: percent,
             remaining,
             limit,
-            resets_at_unix: reset_at(item),
+            resets_at_unix: reset_at(item, observed_at_unix),
             window_seconds: first_integer(item, &["limit_window_seconds", "window_seconds"]),
             is_blocked: bool_field(item, "blocked")
                 || bool_field(item, "limit_reached")
@@ -257,11 +260,31 @@ fn clamp_percent(value: f64) -> i64 {
 fn bool_field(object: &Map<String, Value>, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool) == Some(true)
 }
-fn reset_at(object: &Map<String, Value>) -> Option<i64> {
-    let value = object
+fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
+    if let Some(value) = object
         .get("reset_at")
         .or_else(|| object.get("resets_at"))
-        .or_else(|| object.get("reset_time"))?;
+        .or_else(|| object.get("reset_time"))
+    {
+        return epoch_seconds(value);
+    }
+
+    let value = object
+        .get("reset_after")
+        .or_else(|| object.get("reset_after_seconds"))?;
+    if let Some(seconds) = number(value) {
+        if (0.0..10_000_000.0).contains(&seconds) {
+            let delta = seconds.round();
+            if delta >= i64::MIN as f64 && delta < i64::MAX as f64 {
+                return observed_at_unix.checked_add(delta as i64);
+            }
+            return None;
+        }
+    }
+    epoch_seconds(value)
+}
+
+fn epoch_seconds(value: &Value) -> Option<i64> {
     let stamp = number(value)?;
     let seconds = if stamp > 10_000_000_000.0 {
         stamp / 1000.0
@@ -355,6 +378,15 @@ mod tests {
         assert_eq!(global.used_percent, Some(75));
         assert_eq!(global.remaining, Some(30));
         assert_eq!(global.limit, Some(120));
+    }
+
+    #[test]
+    fn relative_reset_after_seconds_uses_the_supplied_observation_time() {
+        let payload = serde_json::json!({
+            "limits_progress": [{"feature_name": "deep_research", "remaining": 2, "reset_after_seconds": 3600}]
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_900_003_600));
     }
 
     #[test]
