@@ -326,7 +326,7 @@ struct CombinedSettingsView: View {
                 togglePopover: { appState.requestTogglePopover?() }
             )
             refreshWakeSetupState()
-            launchAtLogin = LoginItemManager.isEnabled
+            launchAtLogin = settings.fixtureOnly ? settings.launchAtLogin : LoginItemManager.isEnabled
         }
         .onChange(of: selectedSection) { section in
             if let service = serviceTab(for: section) { selection.selectedTab = service }
@@ -389,6 +389,7 @@ struct CombinedSettingsView: View {
                             Toggle("", isOn: $launchAtLogin)
                                 .labelsHidden()
                                 .toggleStyle(TrackerGlassToggleStyle(accent: ClaudeTheme.accent, clearGlass: true))
+                                .disabled(settings.fixtureOnly)
                         }
                         .help("Starts Session Tracker automatically after you sign in to this Mac.")
 
@@ -461,7 +462,9 @@ struct CombinedSettingsView: View {
                 onSave: {
                     settings.launchAtLogin = launchAtLogin
                     gptFeature.setLaunchAtLoginPreference(launchAtLogin)
-                    LoginItemManager.setEnabled(launchAtLogin)
+                    if !settings.fixtureOnly {
+                        LoginItemManager.setEnabled(launchAtLogin)
+                    }
                     appState.closeSettingsWindow?()
                 }
             ) { EmptyView() }

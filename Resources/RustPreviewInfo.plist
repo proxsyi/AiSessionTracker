@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleDisplayName</key>
+	<string>Session Tracker (Rust Preview)</string>
+	<key>CFBundleExecutable</key>
+	<string>CombinedSessionTracker</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.proxsyi.sessiontracker.rustpreview</string>
+	<key>CFBundleName</key>
+	<string>Session Tracker (Rust Preview)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0-preview</string>
+	<key>CFBundleVersion</key>
+	<string>0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Fixture-only preview. Not a release.</string>
+</dict>
+</plist>

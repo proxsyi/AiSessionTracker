@@ -87,3 +87,9 @@ failure notification. Keep separately configured usage-threshold alerts and
 availability alerts intact. Actual delivery or authentication errors continue
 to honor the existing failure-alert preference. An ambiguous throttle is not
 proof of exhaustion. No live notification setting is changed by this prototype.
+
+## Fixture-only UI preview — December 11, 2026
+
+A separate ad-hoc bundle can be built with `Scripts/build_rust_preview_app.sh`. It packages the existing combined-app executable under `com.proxsyi.sessiontracker.rustpreview`; the bundle-ID guard supplies fixed Claude and GPT/Codex fixtures and isolated settings/history storage. Preview defaults-suite creation fails closed instead of falling back to the standard domain. The build is not a Rust-backed production refresh and does not establish parity. It disables login, Keychain, network, ping, wake, notification, update, and login-item side effects. The builder writes only under `$HOME/.hermes/cache/scratch/rust-preview-dist` because the repository's file-provider-backed `dist` folder attaches metadata that invalidates code signatures. It ignores `TMPDIR` and accepts no output-path override.
+
+The owner must launch the preview and compare the existing UI with the installed app. This work was built and signature-verified but not launched; no visual comparison, live account read, account pin, release, or installed-app change is claimed. `.web` remains authoritative.

@@ -16,11 +16,20 @@ private extension KeyboardShortcuts.Name {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let settings = SettingsStore()
-    let stats = StatsStore()
+    private let isFixturePreview = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
+    let settings: SettingsStore = {
+        let fixtureOnly = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
+        return SettingsStore(
+            defaultsOverride: fixtureOnly ? CombinedAppRuntime.claudeDefaults() : nil,
+            usesKeychain: !fixtureOnly,
+            fixtureOnly: fixtureOnly
+        )
+    }()
+    let stats = StatsStore(fileURL: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
+        ? CombinedAppRuntime.historyURL(named: "claude-ping-history.json") : nil)
     let selection = CombinedSelectionStore()
-    let gptFeature = GPTFeatureState()
-    lazy var appState = AppState(settings: settings, stats: stats, updatesEnabled: true)
+    let gptFeature = GPTFeatureState(fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier))
+    lazy var appState = makeAppState()
     private var statusBarController: StatusBarController?
     private var settingsWindowController: SettingsWindowController?
     private var settingsShortcutMonitor: Any?
@@ -31,6 +40,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuShortcutPressCycle = ShortcutPressCycle()
     private var gptShortcutPressCycle = ShortcutPressCycle()
     private var menuTestWindow: NSWindow?
+
+    private func makeAppState() -> AppState {
+        guard isFixturePreview else {
+            return AppState(settings: settings, stats: stats, updatesEnabled: true)
+        }
+        let fixtureUsage = Self.fixtureClaudeUsage()
+        let weeklyHistory = TrackerWeeklyHistoryStore(
+            storageFolder: CombinedAppRuntime.previewStorageFolderName,
+            fileURL: CombinedAppRuntime.historyURL(named: "claude-weekly-history.json")
+        )
+        let state = AppState(
+            settings: settings,
+            stats: stats,
+            updatesEnabled: false,
+            weeklyHistory: weeklyHistory,
+            scheduledDecisionProvider: { _, _, _ in .skipQuotaExhausted },
+            fixturePingSender: { _, _, _, conversationID in
+                AppState.FixtureSendOutcome(conversationID: conversationID, matchedExpected: true)
+            },
+            notificationHandler: { _, _, _ in },
+            usageRefreshOverride: { fixtureUsage }
+        )
+        state.usage = fixtureUsage
+        return state
+    }
+
+    private static func fixtureClaudeUsage() -> ClaudeUsage {
+        let fetchedAt = Date(timeIntervalSince1970: 1_797_000_000)
+        return ClaudeUsage(
+            planType: "max",
+            sessionPercent: 34,
+            sessionResetsAt: fetchedAt.addingTimeInterval(7_200),
+            weeklyPercent: 12,
+            weeklyResetsAt: fetchedAt.addingTimeInterval(86_400 * 3),
+            fetchedAt: fetchedAt
+        )
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -76,6 +122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if ProcessInfo.processInfo.arguments.contains("--verify-notifications") {
             Task {
+                guard CombinedAppRuntime.allowsNotificationVerification(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+                    print("Notification verification is disabled in the fixture-only preview.")
+                    NSApp.terminate(nil)
+                    return
+                }
                 print(await TrackerNotifications.shared.verifyDelivery())
                 NSApp.terminate(nil)
             }

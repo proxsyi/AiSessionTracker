@@ -118,10 +118,12 @@ final class SettingsStore: ObservableObject {
 
     private let serviceDefaults: UserDefaults
     private let usesKeychain: Bool
+    let fixtureOnly: Bool
 
-    init(defaultsOverride: UserDefaults? = nil, usesKeychain: Bool = true) {
+    init(defaultsOverride: UserDefaults? = nil, usesKeychain: Bool = true, fixtureOnly: Bool = false) {
         self.serviceDefaults = defaultsOverride ?? Self.defaultServiceDefaults
         self.usesKeychain = usesKeychain
+        self.fixtureOnly = fixtureOnly
         credentialPersistenceError = nil
         let defaults = serviceDefaults
         organizationID = defaults.string(forKey: Keys.organizationID) ?? ""

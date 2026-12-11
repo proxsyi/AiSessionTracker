@@ -23,12 +23,31 @@ public struct GPTMenuBarMeterOption: Identifiable, Equatable, Sendable {
 /// history, preferences, and alerts isolated from Claude.
 @MainActor
 public final class GPTFeatureState: ObservableObject {
-    let settings = SettingsStore()
-    let history = UsageHistoryStore()
-    lazy var appState = AppState(settings: settings, history: history, updatesEnabled: false)
+    public static let fixtureDefaultsSuiteName = "com.proxsyi.sessiontracker.rustpreview.gpt"
+
+    enum FixtureDefaultsError: Error {
+        case suiteUnavailable(String)
+    }
+
+    static func makeFixtureDefaults(
+        suiteFactory: (String) -> UserDefaults? = { UserDefaults(suiteName: $0) }
+    ) throws -> UserDefaults {
+        guard let defaults = suiteFactory(fixtureDefaultsSuiteName) else {
+            throw FixtureDefaultsError.suiteUnavailable(fixtureDefaultsSuiteName)
+        }
+        return defaults
+    }
+
+    let settings: SettingsStore
+    let history: UsageHistoryStore
+    private let fixtureOnly: Bool
+    private let fixtureDefaults: UserDefaults?
+    lazy var appState = AppState(settings: settings, history: history, updatesEnabled: false,
+                                 scheduleRefreshes: !fixtureOnly, fixtureOnly: fixtureOnly)
     lazy var codexSessionPinger = CodexSessionPinger(
         settings: settings,
-        hostAllowsPinging: true,
+        hostAllowsPinging: !fixtureOnly,
+        defaultsOverride: fixtureDefaults,
         refreshUsage: { [weak self] in
             await self?.appState.refreshUsageIfStale()
             return self?.appState.usage
@@ -36,9 +55,25 @@ public final class GPTFeatureState: ObservableObject {
     )
     private var cancellables = Set<AnyCancellable>()
 
-    public init() {
+    public init(fixtureOnly: Bool = false) {
+        self.fixtureOnly = fixtureOnly
+        let defaults: UserDefaults?
+        if fixtureOnly {
+            do {
+                defaults = try Self.makeFixtureDefaults()
+            } catch {
+                preconditionFailure("Unable to create isolated GPT preview defaults: \\(error)")
+            }
+        } else {
+            defaults = nil
+        }
+        self.fixtureDefaults = defaults
+        self.settings = SettingsStore(defaultsOverride: defaults, usesKeychain: !fixtureOnly, fixtureOnly: fixtureOnly)
+        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : nil)
         _ = appState
+        if fixtureOnly { appState.usage = Self.fixtureUsage() }
         _ = codexSessionPinger
+        if fixtureOnly { codexSessionPinger.updateUsage(appState.usage) }
         appState.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -54,6 +89,34 @@ public final class GPTFeatureState: ObservableObject {
         appState.$usage
             .sink { [weak self] usage in self?.codexSessionPinger.updateUsage(usage) }
             .store(in: &cancellables)
+    }
+
+    private static func fixtureHistoryURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let folder = base.appendingPathComponent("SessionTrackerRustPreview", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("gpt-usage-history.json")
+    }
+
+    private static func fixtureUsage() -> GPTUsage {
+        let fetchedAt = Date(timeIntervalSince1970: 1_797_000_000)
+        let sessionReset = fetchedAt.addingTimeInterval(7_200)
+        let weeklyReset = fetchedAt.addingTimeInterval(86_400 * 3)
+        return GPTUsage(
+            tracks: [
+                GPTUsageTrack(id: "codex-session", scope: .codex, title: "Session (5h)",
+                              usedPercent: 42, remaining: nil, limit: nil, resetsAt: sessionReset,
+                              windowSeconds: 18_000, isBlocked: false, modelSlug: nil),
+                GPTUsageTrack(id: "codex-weekly", scope: .codex, title: "Weekly",
+                              usedPercent: 19, remaining: nil, limit: nil, resetsAt: weeklyReset,
+                              windowSeconds: 604_800, isBlocked: false, modelSlug: nil),
+                GPTUsageTrack(id: "chatgpt-message-usage", scope: .chatGPTModel, title: "Messages",
+                              usedPercent: 22, remaining: nil, limit: nil, resetsAt: nil,
+                              windowSeconds: nil, isBlocked: false, modelSlug: nil)
+            ],
+            blockedFeatures: [], planType: "plus", fetchedAt: fetchedAt
+        )
     }
 
     public var codexWeeklyPercent: Int? {
@@ -98,6 +161,7 @@ public final class GPTFeatureState: ObservableObject {
     }
 
     public func modelCatalogReport() async -> String {
+        if fixtureOnly { return "Fixture-only preview: live model catalog reads are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -112,6 +176,7 @@ public final class GPTFeatureState: ObservableObject {
     }
 
     public func verifyLowestModelPings() async -> String {
+        if fixtureOnly { return "Fixture-only preview: live model lookups and pings are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -170,6 +235,7 @@ public final class GPTFeatureState: ObservableObject {
     /// Opt-in signed-app diagnostic. It never creates or resets a chat and
     /// reports only identifiers and results, never account credentials.
     public func verifyCodexChatReuse() async -> String {
+        if fixtureOnly { return "{\"passed\":false,\"error\":\"Fixture-only preview disables live pings\"}" }
         let originalID = codexSessionPinger.conversationID
         let originalChatGPTID = settings.pingConversationID
         guard !originalID.isEmpty, originalID != originalChatGPTID else {

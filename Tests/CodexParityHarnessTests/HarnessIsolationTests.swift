@@ -18,6 +18,7 @@ final class HarnessIsolationTests: XCTestCase {
         let files = try swiftFiles(under: "Sources")
             .filter {
                 !$0.path.contains("/Sources/CodexParityHarness/")
+                    && !$0.path.contains("/Sources/CombinedSessionTrackerRustPreview/")
                     && !$0.path.contains("/Sources/CodexParityPreview/")
             }
         XCTAssertFalse(files.isEmpty)
@@ -42,7 +43,8 @@ final class HarnessIsolationTests: XCTestCase {
         }
     }
 
-    func testOnlyTheHarnessTestTargetDependsOnTheHarness() throws {
+    /// The harness may be linked only by fixture-only preview tools/apps and tests.
+    func testOnlyPreviewToolsAndHarnessTestsDependOnTheHarness() throws {
         let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
         var current: String?
         var dependents: [String] = []
@@ -54,7 +56,7 @@ final class HarnessIsolationTests: XCTestCase {
                 dependents.append(current)
             }
         }
-        XCTAssertEqual(dependents, ["CodexParityPreview", "CodexParityHarnessTests"])
+        XCTAssertEqual(dependents, ["CodexParityPreview", "CombinedSessionTrackerRustPreview", "CodexParityHarnessTests", "RustPreviewTests"])
     }
 
     func testPreviewToolIsNotPartOfAnyAppBuildOrReleaseScript() throws {

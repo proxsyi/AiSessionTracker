@@ -43,12 +43,10 @@ final class AppState: ObservableObject {
     @Published var activeModel: String?
     /// Result line for the Settings "Send test notification" button.
     @Published var notificationTestStatus: String?
-    @Published var wakeHelperInstalled = WakeSupport.isInstalled
+    @Published var wakeHelperInstalled = false
     @Published var isInstallingWakeSupport = false
-    @Published var wakeSupportStatus = WakeSupport.isInstalled
-        ? "Wake support is installed."
-        : "One-time administrator installation required."
-    @Published var wakeTestResult = WakeSupport.lastTestResult
+    @Published var wakeSupportStatus = "One-time administrator installation required."
+    @Published var wakeTestResult: WakeTestResult?
 
     let settings: SettingsStore
     let stats: StatsStore
@@ -86,10 +84,14 @@ final class AppState: ObservableObject {
     /// A non-empty result replaces only `observedModels`; nil/empty
     /// keeps prior rows, the stored pin, and `availableModels`.
     private let claudeCatalogProvider: (() async -> [ClaudeObservedModel]?)?
-    private var isOfflineFixture: Bool {
+    var isOfflineFixture: Bool {
         scheduledDecisionProvider != nil || fixturePingSender != nil ||
             usageRefreshOverride != nil || notificationHandler != nil ||
             claudeCatalogProvider != nil
+    }
+
+    static func fixtureSystemActionsAllowed(isOfflineFixture: Bool) -> Bool {
+        !isOfflineFixture
     }
 
     init(settings: SettingsStore, stats: StatsStore, updatesEnabled: Bool = true,
@@ -108,6 +110,16 @@ final class AppState: ObservableObject {
         self.notificationHandler = notificationHandler
         self.usageRefreshOverride = usageRefreshOverride
         self.claudeCatalogProvider = claudeCatalogProvider
+        if Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) {
+            let installed = WakeSupport.isInstalled
+            wakeHelperInstalled = installed
+            wakeSupportStatus = installed
+                ? "Wake support is installed."
+                : "One-time administrator installation required."
+            wakeTestResult = WakeSupport.lastTestResult
+        } else {
+            wakeSupportStatus = "System wake actions are disabled in the fixture-only preview."
+        }
         guard !isOfflineFixture else { return }
         scheduler.onFire = { [weak self] in
             Task { await self?.runScheduledPing() }
@@ -276,6 +288,10 @@ final class AppState: ObservableObject {
     }
 
     func installWakeSupport() {
+        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
+            wakeSupportStatus = "System wake actions are disabled in the fixture-only preview."
+            return
+        }
         guard !isInstallingWakeSupport else { return }
         isInstallingWakeSupport = true
         wakeSupportStatus = "Waiting for administrator approval\u{2026}"
@@ -299,6 +315,10 @@ final class AppState: ObservableObject {
     }
 
     func testWakeSupport() {
+        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
+            wakeSupportStatus = "System wake actions are disabled in the fixture-only preview."
+            return
+        }
         guard wakeHelperInstalled else {
             wakeSupportStatus = "Install wake support before scheduling a test."
             return
@@ -364,11 +384,18 @@ final class AppState: ObservableObject {
     }
 
     func refreshWakeTestResult() {
+        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
+            wakeHelperInstalled = false
+            wakeTestResult = nil
+            wakeSupportStatus = "System wake actions are disabled in the fixture-only preview."
+            return
+        }
         wakeHelperInstalled = WakeSupport.isInstalled
         wakeTestResult = WakeSupport.lastTestResult
     }
 
     private func updateWakeTestResult(outcome: WakeTestOutcome, message: String) {
+        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else { return }
         WakeSupport.saveTestResult(outcome: outcome, message: message)
         wakeTestResult = WakeSupport.lastTestResult
     }
@@ -961,6 +988,10 @@ final class AppState: ObservableObject {
     /// Requests permission on the spot if it was never granted, and reports
     /// exactly why nothing appeared otherwise.
     func sendTestNotification() {
+        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
+            notificationTestStatus = "Notifications are disabled in the fixture-only preview."
+            return
+        }
         notificationTestStatus = nil
         Task { [weak self] in
             self?.notificationTestStatus = await TrackerNotifications.shared.sendTest(provider: .claude)
