@@ -126,6 +126,20 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
     }
 
+    func testChatGPTWhitespaceNumericStringsAreRejectedLikeSwift() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": " 1", "limit": "2 "]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first)
+
+        XCTAssertNil(track.remaining)
+        XCTAssertNil(track.limit)
+        XCTAssertNil(track.usedPercent)
+    }
+
     func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {
         let object: [String: Any] = [
             "model_limits": [
