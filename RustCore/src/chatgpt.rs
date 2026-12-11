@@ -613,6 +613,23 @@ mod tests {
     }
 
     #[test]
+    fn iso8601_reset_accepts_whitespace_padding_like_swift() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_at": " 2026-08-30T12:34:56Z "}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+
+        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
     fn whitespace_numeric_strings_are_rejected_like_swift() {
         let payload = serde_json::json!({
             "model_limits": {

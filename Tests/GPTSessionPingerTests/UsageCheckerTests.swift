@@ -126,6 +126,19 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
     }
 
+    func testChatGPTISO8601ResetAcceptsWhitespacePaddingLikeSwift() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": " 2026-08-30T12:34:56Z "]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
+    }
+
     func testChatGPTWhitespaceNumericStringsAreRejectedLikeSwift() throws {
         let object: [String: Any] = [
             "model_limits": [
