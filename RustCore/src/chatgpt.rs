@@ -228,6 +228,7 @@ fn first_string(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
 fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
+        Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
         Value::String(s) => s.parse::<f64>().ok().filter(|v| v.is_finite()),
         _ => None,
     }
@@ -627,6 +628,32 @@ mod tests {
             .unwrap();
 
         assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
+    fn boolean_model_counters_match_swift_nsnumber_bridge() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": true, "limit": 4},
+                "gpt-5-mini": {"remaining": false, "limit": 4}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let true_model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+        let false_model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5-mini")
+            .unwrap();
+
+        assert_eq!(true_model.remaining, Some(1));
+        assert_eq!(true_model.used_percent, Some(75));
+        assert_eq!(false_model.remaining, Some(0));
+        assert_eq!(false_model.used_percent, Some(100));
     }
 
     #[test]

@@ -153,6 +153,20 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertNil(track.usedPercent)
     }
 
+    func testChatGPTBooleanCounterBridgesAsNSNumber() throws {
+        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":true,"limit":4},"gpt-5-mini":{"remaining":false,"limit":4}}}"#.utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        let tracks = UsageChecker.parseChatGPTTracks(object)
+        let trueTrack = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5" }))
+        let falseTrack = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5-mini" }))
+
+        XCTAssertEqual(trueTrack.remaining, 1)
+        XCTAssertEqual(trueTrack.usedPercent, 75)
+        XCTAssertEqual(falseTrack.remaining, 0)
+        XCTAssertEqual(falseTrack.usedPercent, 100)
+    }
+
     func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {
         let object: [String: Any] = [
             "model_limits": [
