@@ -160,3 +160,139 @@ enum CodexAllowanceEnvelopeDecoder {
         genuineInteger(value)
     }
 }
+
+/// Workspace credits as reported beside the allowance windows.
+struct CodexCreditsSignal: Equatable {
+    let hasCredits: Bool
+    let unlimited: Bool
+    let balance: String?
+}
+
+/// Workspace spend-control limit as reported beside the allowance windows.
+struct CodexSpendLimitSignal: Equatable {
+    let limit: String
+    let remainingPercent: Int32
+    let resetsAtUnix: Int64
+    let used: String
+}
+
+/// Snapshot-level signals from the same read as the window rows. A `nil`
+/// field means the helper reported nothing for it: unknown, never a guess.
+/// `limitReached` is the Rust tri-state (`true` for any reported reached
+/// type, `false` only for an explicit null with every window below 100,
+/// otherwise `nil`). `observedAtUnix` is the same receipt time as the rows.
+struct CodexAllowanceSnapshotSignals: Equatable {
+    let limitReached: Bool?
+    let rateLimitReachedType: String?
+    let planType: String?
+    let credits: CodexCreditsSignal?
+    let individualLimit: CodexSpendLimitSignal?
+    let ordinaryUsageAllowed: Bool?
+    let observedAtUnix: Int64
+}
+
+extension CodexAllowanceEnvelopeDecoder {
+    static let maxSignalStringCharacters = 64
+    static let allowedReachedTypes: Set<String> = [
+        "rate_limit_reached", "workspace_owner_credits_depleted",
+        "workspace_member_credits_depleted", "workspace_owner_usage_limit_reached",
+        "workspace_member_usage_limit_reached", "other",
+    ]
+    static let allowedPlanTypes: Set<String> = [
+        "free", "go", "plus", "pro", "prolite", "promax", "team",
+        "self_serve_business_prolite", "self_serve_business_usage_based", "business",
+        "ent26", "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise",
+        "edu", "edu_plus", "edu_pro", "sci", "sci_plus", "unknown",
+    ]
+    private static let signalKeys: Set<String> = [
+        "limitReached", "rateLimitReachedType", "planType", "credits",
+        "individualLimit", "ordinaryUsageAllowed", "observedAtUnix",
+    ]
+
+    /// Front-door for the snapshot signals of the selected terminal account.
+    /// Same gate as `boundObservations`: only a valid bound envelope whose
+    /// response-reported scope matches returns anything. A missing or
+    /// malformed `snapshot` object, a session-only envelope and a scope
+    /// mismatch all return `nil`.
+    static func boundSnapshotSignals(
+        _ object: [String: Any],
+        expectedAccountScope: String
+    ) -> CodexAllowanceSnapshotSignals? {
+        guard boundObservations(object, expectedAccountScope: expectedAccountScope) != nil,
+              let snapshot = object["snapshot"] as? [String: Any]
+        else { return nil }
+        return decodeSnapshotSignals(snapshot)
+    }
+
+    private static func decodeSnapshotSignals(_ snapshot: [String: Any]) -> CodexAllowanceSnapshotSignals? {
+        guard Set(snapshot.keys).isSubset(of: signalKeys),
+              let observed = genuineInteger(snapshot["observedAtUnix"]),
+              let limitReached = optional(snapshot["limitReached"], genuineBool),
+              let ordinary = optional(snapshot["ordinaryUsageAllowed"], genuineBool),
+              let reachedType = optional(snapshot["rateLimitReachedType"], { allowedString($0, in: allowedReachedTypes) }),
+              let planType = optional(snapshot["planType"], { allowedString($0, in: allowedPlanTypes) }),
+              let credits = optional(snapshot["credits"], decodeCredits),
+              let individual = optional(snapshot["individualLimit"], decodeSpendLimit)
+        else { return nil }
+        // A reached type and an explicit "not reached" contradict each other.
+        if reachedType.value != nil, limitReached.value == false { return nil }
+        return CodexAllowanceSnapshotSignals(
+            limitReached: limitReached.value,
+            rateLimitReachedType: reachedType.value,
+            planType: planType.value,
+            credits: credits.value,
+            individualLimit: individual.value,
+            ordinaryUsageAllowed: ordinary.value,
+            observedAtUnix: observed
+        )
+    }
+
+    /// Wraps a decoded optional so a malformed value (outer `nil`) stays
+    /// distinct from a legitimately null or absent one (`.value == nil`).
+    private struct Decoded<T> { let value: T? }
+
+    private static func optional<T>(_ raw: Any?, _ decode: (Any?) -> T?) -> Decoded<T>? {
+        guard let raw, !(raw is NSNull) else { return Decoded(value: nil) }
+        guard let value = decode(raw) else { return nil }
+        return Decoded(value: value)
+    }
+
+    private static func genuineBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID()
+        else { return nil }
+        return number.boolValue
+    }
+
+    private static func allowedString(_ value: Any?, in allowed: Set<String>) -> String? {
+        guard let string = value as? String, allowed.contains(string) else { return nil }
+        return string
+    }
+
+    private static func boundedString(_ value: Any?) -> String? {
+        guard let string = value as? String, string.count <= maxSignalStringCharacters else { return nil }
+        return string
+    }
+
+    private static func decodeCredits(_ value: Any?) -> CodexCreditsSignal? {
+        guard let row = value as? [String: Any],
+              Set(row.keys).isSubset(of: ["hasCredits", "unlimited", "balance"]),
+              let hasCredits = genuineBool(row["hasCredits"]),
+              let unlimited = genuineBool(row["unlimited"]),
+              let balance = optional(row["balance"], boundedString)
+        else { return nil }
+        return CodexCreditsSignal(hasCredits: hasCredits, unlimited: unlimited, balance: balance.value)
+    }
+
+    private static func decodeSpendLimit(_ value: Any?) -> CodexSpendLimitSignal? {
+        guard let row = value as? [String: Any],
+              Set(row.keys) == ["limit", "remainingPercent", "resetsAtUnix", "used"],
+              let limit = boundedString(row["limit"]),
+              let used = boundedString(row["used"]),
+              let remaining = genuineInteger(row["remainingPercent"]),
+              let narrowed = Int32(exactly: remaining),
+              let resets = genuineInteger(row["resetsAtUnix"])
+        else { return nil }
+        return CodexSpendLimitSignal(limit: limit, remainingPercent: narrowed, resetsAtUnix: resets, used: used)
+    }
+}
