@@ -333,6 +333,39 @@ enum UsageChecker {
         }
     }
 
+    /// Pure mapping from bound allowance readings to the same Codex
+    /// rolling/weekly track shape the `.web` route produces, so a
+    /// future switch cannot change displayed values or format.
+    /// Mirrors `parseRateLimitGroup`: used percent is rounded and
+    /// clamped like the web path, a window at 100% used is blocked,
+    /// and an omitted reset stays `nil`. Only the windows actually
+    /// reported are returned — nothing is synthesized. Not called by
+    /// any production path; see docs/FEATURE_PARITY.md for what the
+    /// readings cannot supply (credits, code review, spend control,
+    /// plan type, an explicit limit-reached flag).
+    static func codexTracks(fromAllowance readings: [CodexAllowanceReading]) -> [GPTUsageTrack] {
+        let layout: [(window: String, key: String, seconds: Int)] = [
+            ("session", "primary", 18_000),
+            ("weekly", "secondary", 604_800),
+        ]
+        return layout.compactMap { entry in
+            guard let reading = readings.first(where: { $0.window == entry.window }) else { return nil }
+            let used = 100 - reading.remainingPercent
+            return GPTUsageTrack(
+                id: "codex-\(entry.key)-\(entry.seconds)",
+                scope: .codex,
+                title: usageWindowTitle(prefix: "Codex / agentic", seconds: entry.seconds),
+                usedPercent: clampedPercent(used),
+                remaining: nil,
+                limit: nil,
+                resetsAt: reading.resetsAtUnix.flatMap { $0 >= 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil },
+                windowSeconds: entry.seconds,
+                isBlocked: used >= 100,
+                modelSlug: nil
+            )
+        }
+    }
+
     /// Validate the helper's `verifiedAccount` sibling proof summary
     /// (plan type + usage-based flag only; never email/account PII).
     /// Fail closed on absent, mistyped, blank, or `unknown` plan.
