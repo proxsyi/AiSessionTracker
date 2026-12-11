@@ -173,7 +173,7 @@ final class SharedDesignContractTests: XCTestCase {
         ))
 
         XCTAssertTrue(app.contains("CodexSessionPinger(settings: settings)"))
-        XCTAssertTrue(feature.contains("hostAllowsPinging: true"))
+        XCTAssertTrue(feature.contains("hostAllowsPinging: !fixtureOnly"))
         XCTAssertTrue(menu.contains("if embeddedTab != nil, tab == .codex"))
     }
 

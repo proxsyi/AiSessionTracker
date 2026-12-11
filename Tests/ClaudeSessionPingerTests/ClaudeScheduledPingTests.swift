@@ -410,6 +410,17 @@ final class ClaudeScheduledPingTests: XCTestCase {
         )
     }
 
+    func testFixtureSystemActionsAreBlockedOnlyForOfflineFixtures() {
+        XCTAssertFalse(AppState.fixtureSystemActionsAllowed(isOfflineFixture: true))
+        XCTAssertTrue(AppState.fixtureSystemActionsAllowed(isOfflineFixture: false))
+    }
+
+    func testInjectedFixtureDependenciesEnableOfflineModeAtInitialization() throws {
+        let state = try makeAppState(usage: fixtureUsage(sessionUsed: 25, weeklyUsed: 50), spy: Spy())
+        XCTAssertTrue(state.isOfflineFixture)
+        XCTAssertFalse(AppState.fixtureSystemActionsAllowed(isOfflineFixture: state.isOfflineFixture))
+    }
+
     func testPaidOnlyPinCannotSendWithoutFallbackAndAlerts() async throws {
         guard helperAvailable else { throw XCTSkip("Rust helper not built") }
         let spy = Spy()

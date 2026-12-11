@@ -8,6 +8,11 @@ import XCTest
 /// process spawned is the local pure-compute plan helper.
 @MainActor
 final class CodexScheduledPingTests: XCTestCase {
+    func testFixtureModeBlocksCodexWakeSystemActions() {
+        XCTAssertFalse(CodexSessionPinger.systemWakeActionsAllowed(hostAllowsPinging: false))
+        XCTAssertTrue(CodexSessionPinger.systemWakeActionsAllowed(hostAllowsPinging: true))
+    }
+
     private final class Spy {
         var sends: [(model: String, effort: String, message: String, conversationID: String, parentMessageID: String)] = []
         var notifications: [String] = []

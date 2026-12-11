@@ -113,7 +113,17 @@ struct SettingsView: View {
             if isActive { appState.requestSaveAndCloseSettings = nil }
         }
         .sheet(isPresented: $showingLogin) {
-            CookieLoginSheet { capture in handleLoginCapture(capture) }
+            if settings.fixtureOnly {
+                VStack(spacing: 12) {
+                    Text("Sign-in is disabled in the fixture-only preview.")
+                    Text("Your account and Keychain are not used.")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .frame(minWidth: 320, minHeight: 140)
+            } else {
+                CookieLoginSheet { capture in handleLoginCapture(capture) }
+            }
         }
     }
 
@@ -693,7 +703,7 @@ struct SettingsView: View {
     }
 
     private func clearLogin() {
-        guard !isClearingLogin else { return }
+        guard !settings.fixtureOnly, !isClearingLogin else { return }
         isClearingLogin = true
         Task {
             await ChatGPTWebsiteData.clear()

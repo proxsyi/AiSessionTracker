@@ -213,8 +213,9 @@ struct SettingsView: View {
             status: accountStatusText,
             error: settings.credentialPersistenceError,
             busy: isClearingLogin || appState.status == .sending || isTesting, accent: ClaudeTheme.accent,
-            onLogin: { showingLogin = true }, onLogout: clearLogin) {
-            if isFetchingOrganization { caption("Detecting organization…") }
+            onLogin: { if !settings.fixtureOnly { showingLogin = true } }, onLogout: clearLogin) {
+            if settings.fixtureOnly { caption("Sign-in is disabled in the fixture-only preview.") }
+            else if isFetchingOrganization { caption("Detecting organization…") }
             else if loginCaptured && organizationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Add your organization ID under Keys.").font(.system(size: 11)).foregroundColor(.orange)
             }
@@ -376,7 +377,7 @@ struct SettingsView: View {
 
     private var appSection: some View {
         TrackerSettingsSection("App") {
-            if onOpenSystemSettings == nil { toggleRow("Launch at login", isOn: $launchAtLogin) }
+            if onOpenSystemSettings == nil { toggleRow("Launch at login", isOn: $launchAtLogin).disabled(settings.fixtureOnly) }
             toggleRow("Command-U opens menu", isOn: $enableCommandUShortcut)
             TrackerWakeSettings(enabled: $enableScheduledWake, installed: appState.wakeHelperInstalled,
                 status: appState.wakeSupportStatus, result: appState.wakeTestResult?.message, outcome: appState.wakeTestResult?.outcome.rawValue,
@@ -522,7 +523,7 @@ struct SettingsView: View {
     }
 
     private func clearLogin() {
-        guard !isClearingLogin else { return }
+        guard !settings.fixtureOnly, !isClearingLogin else { return }
         isClearingLogin = true
         Task {
             settings.sessionKey = ""
@@ -577,7 +578,7 @@ struct SettingsView: View {
         settings.enableScheduledWake = enableScheduledWake
         settings.preferClearGlass = preferClearGlass
         settings.autoUpdateEnabled = autoUpdate
-        if onOpenSystemSettings == nil {
+        if onOpenSystemSettings == nil && !settings.fixtureOnly {
             LoginItemManager.setEnabled(launchAtLogin)
         }
         appState.rescheduleTimer()

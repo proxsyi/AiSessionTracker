@@ -191,12 +191,10 @@ final class CodexSessionPinger: ObservableObject {
     @Published private(set) var records: [PingRecord]
     @Published private(set) var activeModel: String?
     @Published private(set) var confirmedEffort: String?
-    @Published private(set) var wakeHelperInstalled = CodexWakeSupport.isInstalled
+    @Published private(set) var wakeHelperInstalled = false
     @Published private(set) var isInstallingWakeSupport = false
-    @Published private(set) var wakeSupportStatus = CodexWakeSupport.isInstalled
-        ? "Wake support is installed."
-        : "One-time administrator installation required."
-    @Published private(set) var wakeTestResult = CodexWakeSupport.lastTestResult
+    @Published private(set) var wakeSupportStatus = "One-time administrator installation required."
+    @Published private(set) var wakeTestResult: CodexWakeTestResult?
 
     private let settings: SettingsStore
     private let hostAllowsPinging: Bool
@@ -222,6 +220,10 @@ final class CodexSessionPinger: ObservableObject {
     private var pendingAutomaticWakeIsTest = false
 
     private let defaults: UserDefaults
+
+    static func systemWakeActionsAllowed(hostAllowsPinging: Bool) -> Bool {
+        hostAllowsPinging
+    }
 
     init(settings: SettingsStore, hostAllowsPinging: Bool = false, defaultsOverride: UserDefaults? = nil,
          refreshUsage: (() async -> GPTUsage?)? = nil,
@@ -303,7 +305,17 @@ final class CodexSessionPinger: ObservableObject {
             defaults.removeObject(forKey: Keys.conversationID)
             defaults.removeObject(forKey: Keys.parentMessageID)
         }
-        if hostAllowsPinging {
+        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) {
+            let installed = CodexWakeSupport.isInstalled
+            wakeHelperInstalled = installed
+            wakeSupportStatus = installed
+                ? "Wake support is installed."
+                : "One-time administrator installation required."
+            wakeTestResult = CodexWakeSupport.lastTestResult
+        } else {
+            wakeSupportStatus = "Codex wake actions are disabled in this fixture-only preview."
+        }
+        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) {
             scheduler.onNextFireDateChange = { [weak self] in self?.nextFireDate = $0 }
             scheduler.onFire = { [weak self] in
                 Task { @MainActor in
@@ -685,6 +697,12 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     func refreshWakeSupportState() {
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) else {
+            wakeHelperInstalled = false
+            wakeTestResult = nil
+            wakeSupportStatus = "Codex wake actions are disabled in this fixture-only preview."
+            return
+        }
         wakeHelperInstalled = CodexWakeSupport.isInstalled
         wakeTestResult = CodexWakeSupport.lastTestResult
         if wakeHelperInstalled {

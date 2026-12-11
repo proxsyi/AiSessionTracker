@@ -37,6 +37,7 @@ final class AppState: ObservableObject {
     private var lastModelCatalogRefreshAt: Date?
     private static let modelCatalogRefreshInterval: TimeInterval = 60 * 60
     private let updatesEnabled: Bool
+    private let fixtureOnly: Bool
     /// Internal Codex catalog route (Rust `--models` bridge).
     /// Nil in production: the web catalog path below is unchanged.
     /// When injected, a successful non-empty result replaces only
@@ -48,17 +49,23 @@ final class AppState: ObservableObject {
         history: UsageHistoryStore,
         updatesEnabled: Bool = true,
         codexCatalogProvider: (() async -> [ChatGPTModelOption]?)? = nil,
-        scheduleRefreshes: Bool = true
+        scheduleRefreshes: Bool = true,
+        fixtureOnly: Bool = false
     ) {
         self.settings = settings
         self.history = history
         self.updatesEnabled = updatesEnabled
+        self.fixtureOnly = fixtureOnly
         self.codexCatalogProvider = codexCatalogProvider
         if updatesEnabled { scheduleUpdateChecks() }
         if scheduleRefreshes { scheduleUsageRefreshes() }
         // Fixture-injected instances stay fully offline: no timers,
         // no permission prompt, no provider traffic from init.
-        if codexCatalogProvider == nil { requestNotificationPermission() }
+        if !fixtureOnly && codexCatalogProvider == nil { requestNotificationPermission() }
+    }
+
+    static func fixtureSideEffectsAllowed(fixtureOnly: Bool) -> Bool {
+        !fixtureOnly
     }
 
     private func scheduleUsageRefreshes() {
@@ -78,6 +85,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshUsage() async {
+        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         defer { isRefreshingUsage = false }
@@ -173,6 +181,10 @@ final class AppState: ObservableObject {
     }
 
     func sendChatGPTPing(model: String? = nil, effort: String? = nil, message: String? = nil) async -> ChatGPTPingOutcome? {
+        if fixtureOnly {
+            pingStatus = "Fixture-only preview: ChatGPT ping is disabled."
+            return nil
+        }
         guard !isPinging else { return nil }
         isPinging = true
         let wakeActivity = TrackerWakeActivity.shared.begin()
@@ -309,6 +321,7 @@ final class AppState: ObservableObject {
     }
 
     func installUpdate() {
+        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
         guard let update = availableUpdate, !isInstallingUpdate else { return }
         isInstallingUpdate = true
         installUpdateError = nil
@@ -323,6 +336,10 @@ final class AppState: ObservableObject {
     }
 
     func sendTestNotification(provider: TrackerNotificationProvider = .codex) {
+        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else {
+            notificationTestStatus = "Notifications are disabled in the fixture-only preview."
+            return
+        }
         notificationTestStatus = nil
         Task { [weak self] in
             self?.notificationTestStatus = await TrackerNotifications.shared.sendTest(provider: provider)
@@ -334,6 +351,7 @@ final class AppState: ObservableObject {
     }
 
     private func sendNotification(identifier: String, title: String, body: String, provider: TrackerNotificationProvider = .openAI) {
+        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
         TrackerNotifications.shared.send(provider: provider, event: identifier, title: title, body: body)
     }
 }
