@@ -657,6 +657,44 @@ mod tests {
     }
 
     #[test]
+    fn boolean_reset_values_match_swift_nsnumber_bridge() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "limit": 4, "reset_at": true},
+                "gpt-5-mini": {"remaining": 1, "limit": 4, "reset_at": false},
+                "gpt-4.1": {"remaining": 1, "limit": 4, "reset_after": true},
+                "gpt-4.1-mini": {"remaining": 1, "limit": 4, "reset_after": false}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let reset_at_true = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+        let reset_at_false = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5-mini")
+            .unwrap();
+        let reset_after_true = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4.1")
+            .unwrap();
+        let reset_after_false = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-4.1-mini")
+            .unwrap();
+
+        assert_eq!(reset_at_true.resets_at_unix, Some(1));
+        assert_eq!(reset_at_false.resets_at_unix, Some(0));
+        assert_eq!(reset_after_true.resets_at_unix, Some(101));
+        assert_eq!(reset_after_false.resets_at_unix, Some(100));
+    }
+
+    #[test]
     fn whitespace_numeric_strings_are_rejected_like_swift() {
         let payload = serde_json::json!({
             "model_limits": {

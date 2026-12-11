@@ -167,6 +167,26 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(falseTrack.usedPercent, 100)
     }
 
+    func testChatGPTBooleanResetValuesUseNSNumberAndWallClockDates() throws {
+        let data = Data(#"{"model_limits":{"gpt-5":{"remaining":1,"limit":4,"reset_at":true},"gpt-5-mini":{"remaining":1,"limit":4,"reset_at":false},"gpt-4.1":{"remaining":1,"limit":4,"reset_after":true},"gpt-4.1-mini":{"remaining":1,"limit":4,"reset_after":false}}}"#.utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let beforeParsing = Date()
+        let tracks = UsageChecker.parseChatGPTTracks(object)
+        let afterParsing = Date()
+
+        let resetAtTrue = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5" })?.resetsAt)
+        let resetAtFalse = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5-mini" })?.resetsAt)
+        let resetAfterTrue = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4.1" })?.resetsAt)
+        let resetAfterFalse = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-4.1-mini" })?.resetsAt)
+
+        XCTAssertEqual(resetAtTrue.timeIntervalSince1970, 1, accuracy: 0.001)
+        XCTAssertEqual(resetAtFalse.timeIntervalSince1970, 0, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(resetAfterTrue, beforeParsing.addingTimeInterval(1))
+        XCTAssertLessThanOrEqual(resetAfterTrue, afterParsing.addingTimeInterval(1))
+        XCTAssertGreaterThanOrEqual(resetAfterFalse, beforeParsing)
+        XCTAssertLessThanOrEqual(resetAfterFalse, afterParsing)
+    }
+
     func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {
         let object: [String: Any] = [
             "model_limits": [
