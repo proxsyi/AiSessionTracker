@@ -113,6 +113,26 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(track.remainingText, "20 of 80 remaining")
     }
 
+    func testNegativeFractionalNumericResetValuesRemainDatesNearEpoch() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": -0.6]
+            ],
+            "limits_progress": [[
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after": -0.6
+            ]]
+        ]
+
+        let tracks = UsageChecker.parseChatGPTTracks(object)
+        let modelReset = try XCTUnwrap(tracks.first(where: { $0.id == "model-gpt-5" })?.resetsAt)
+        let featureReset = try XCTUnwrap(tracks.first(where: { $0.id == "feature-deep-research" })?.resetsAt)
+
+        XCTAssertEqual(modelReset.timeIntervalSince1970, -0.6, accuracy: 0.000001)
+        XCTAssertEqual(featureReset.timeIntervalSince1970, -0.6, accuracy: 0.000001)
+    }
+
     func testAgenticCreditsAndCodeReviewArePreserved() {
         let object: [String: Any] = [
             "code_review_rate_limit": [

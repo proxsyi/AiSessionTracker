@@ -538,6 +538,33 @@ mod tests {
     }
 
     #[test]
+    fn negative_fractional_reset_values_truncate_toward_zero() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_at": -0.6}
+            },
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after": -0.6
+            }]
+        });
+        let parsed = parse_conversation_init(&payload, 1_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+        let feature = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Feature)
+            .unwrap();
+        assert_eq!(model.resets_at_unix, Some(0));
+        assert_eq!(feature.resets_at_unix, Some(0));
+    }
+
+    #[test]
     fn iso8601_reset_after_preserves_the_absolute_utc_second() {
         let payload = serde_json::json!({
             "limits_progress": [{
