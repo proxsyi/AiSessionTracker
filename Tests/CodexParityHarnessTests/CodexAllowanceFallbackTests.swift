@@ -110,7 +110,8 @@ final class CodexAllowanceFallbackTests: XCTestCase {
     }
 
     func testInvalidRustValueCountsAsAbsent() throws {
-        for bad in [-1.0, 101.0, Double.nan, Double.infinity] {
+        for bad in [-1.0, 101.0, -Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude,
+                    Double.nan, Double.infinity] {
             let result = try XCTUnwrap(merged(.session,
                 rust: [reading(.session, remaining: bad, observed: freshObserved)],
                 web: [.session: webWindow(used: 9)]))
