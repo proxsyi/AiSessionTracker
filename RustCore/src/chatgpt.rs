@@ -228,7 +228,7 @@ fn first_string(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
 fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        Value::String(s) => s.parse::<f64>().ok().filter(|v| v.is_finite()),
         _ => None,
     }
 }
@@ -610,6 +610,24 @@ mod tests {
             .find(|track| track.window == Window::Model)
             .unwrap();
         assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
+    fn whitespace_numeric_strings_are_rejected_like_swift() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": " 1", "limit": "2 "}
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+        assert_eq!(model.remaining, None);
+        assert_eq!(model.limit, None);
+        assert_eq!(model.used_percent, None);
     }
 
     #[test]
