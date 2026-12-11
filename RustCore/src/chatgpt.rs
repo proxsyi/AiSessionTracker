@@ -1,8 +1,10 @@
 //! Fixture-driven parser for regular ChatGPT `/conversation/init` usage data.
 //!
 //! This module performs no HTTP, cookie, credential, or account access. It is
-//! intentionally not connected to the shipped Swift refresh path. Reset date
-//! strings are not parsed here; Swift additionally accepts ISO-8601 strings.
+//! intentionally not connected to the shipped Swift refresh path. Reset fields
+//! accept numeric epoch values, numeric relative durations anchored to the
+//! supplied observation time, and RFC 3339-style date-times with explicit
+//! offsets; other ISO-8601 variants remain unverified.
 
 use serde_json::{Map, Value};
 
