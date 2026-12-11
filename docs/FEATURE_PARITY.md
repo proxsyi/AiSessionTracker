@@ -76,3 +76,23 @@ Wake scheduling uses one `TrackerWakeSchedule` transaction with distinct Claude 
   3. A track has no observation time, but readings carry one. A stale reading would be displayed as fresh at the refresh time unless stale data is surfaced as stale.
   4. The app has no source for `expectedAccountScope`. It must be shown to equal the identity the terminal account reports, not the web account ID, before a bound snapshot can be accepted.
   5. The helper must be bundled and launched with a configured Codex executable. Alert, history and threshold behavior has not been compared against a live account for this source.
+
+### Claude status-line parity check — December 11, 2026
+
+This is an analysis of the code, not a fixture-test pass. No code or tests were added: nothing Claude-side is buildable as a parity-safe mapping today.
+
+- Verified by reading the code and the existing Rust unit tests: `claude::RateLimits::from_status_line_json` and `quotas()` map `five_hour` to the session window and `seven_day` to the weekly window, with `remaining = 100 - used_percentage`. Values outside 0–100 or non-finite are skipped, `resets_at` passes through as epoch seconds, the gateway `spend_limit` is never mapped, and the caller supplies the observation time because the payload has none. It is library code only. `main.rs` has no Claude subcommand (`--plan`, `--allowance`, `--models` and the default read all drive Codex), and nothing under `Sources`, `Tests`, `Package.swift` or `Scripts` refers to the status line.
+- The shipped Claude display comes from `UsageChecker.fetchUsage`, which reads the claude.ai usage endpoint with the stored session. It produces `ClaudeUsage`: plan type, session and weekly percent as rounded, clamped integers, both reset dates, and a fetch time. Those feed the menu-bar rings and popover, the settings plan label, the next-possible-session countdown, the `claude-weekly` history track, session and weekly threshold alerts, session-available alerts, start-when-available (which needs data under 30 seconds old) and the scheduled-ping exhaustion check (either window at 100).
+- Field comparison, by inspection and not yet tested:
+  - **Session and weekly percent** can be mapped: shipped used percent is `round(100 - remaining)`, clamped to 0–100. Rust skips an out-of-range window where the shipped parser clamps it, so those inputs would differ.
+  - **Reset dates** match for epoch seconds. The shipped parser also accepts milliseconds and ISO strings and drops values at or below 10^9, while Rust passes any value through.
+  - **Blocked state** has no Codex-style gap. Claude has no explicit `limit_reached` flag, and the shipped check is the rounded percent reaching 100, which the mapping reproduces once it rounds first.
+  - **Plan type** has no status-line source. Replacing the web read would lose the settings plan label and plan badge.
+  - **Windows present** differ: the status line omits a window whose reset has passed or that has not been reported yet, while the shipped path reports an error when neither window parses.
+- **The Rust path is not wired in, and no Swift consumer exists.** `.web` stays authoritative. Missing before it could be:
+  1. A bridge or command that reads status-line data. This is a separate increment, and none was built here. Claude Code only emits the data through a configured `statusLine` command, which the app does not set up or read.
+  2. On-demand reads. The status line is produced by a running Claude Code session after its first API response, so the app cannot refresh it when the popover opens or before a ping. The shipped path can, and the scheduled-ping plan requires fresh limits before sending.
+  3. Account binding. The status line describes whichever account the Claude Code CLI is signed in to, and the mirrored `rate_limits` object carries no identity. Nothing proves it is the claude.ai organization the app is signed in to, so a reading could be shown for the wrong account.
+  4. Plan type, an observation time that survives staleness, and the zero-window behavior would all have to be supplied or changed visibly. The Rust path could at most supplement `.web`, not replace it.
+  5. Alert, history and threshold behavior has not been compared against a live account for this source, and no live Claude Code session was read.
+- Not verified: no live Claude Code or claude.ai run, and no visual comparison of the menu bar or settings. Both test suites are unchanged and passed before this entry: 193 XCTest cases (107 in `GPTTrackerFeatureTests`, 86 in `CombinedSessionTrackerTests`) plus 3 Swift Testing cases, and 192 Rust tests.
