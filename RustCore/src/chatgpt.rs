@@ -7,6 +7,7 @@
 //! offsets; other ISO-8601 variants remain unverified.
 
 use serde_json::{Map, Value};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Provider, Window};
 
@@ -435,17 +436,23 @@ fn display_model_name(slug: &str) -> String {
 fn capitalize(word: &str) -> String {
     let mut title = String::with_capacity(word.len());
     let mut starts_word = true;
-    for character in word.chars() {
-        if character.is_alphanumeric() {
+    for grapheme in word.graphemes(true) {
+        let Some(first) = grapheme.chars().next() else {
+            continue;
+        };
+        if first.is_numeric() {
+            title.push_str(grapheme);
+            starts_word = true;
+        } else if first.is_alphanumeric() {
             if starts_word {
-                title.extend(character.to_uppercase());
+                title.push_str(&grapheme.to_uppercase());
             } else {
-                title.extend(character.to_lowercase());
+                title.push_str(&grapheme.to_lowercase());
             }
             starts_word = false;
         } else {
-            title.push(character);
-            starts_word = character != '\'' && character != '’';
+            title.push_str(grapheme);
+            starts_word = grapheme != "'" && grapheme != "’";
         }
     }
     title
@@ -570,6 +577,7 @@ mod tests {
             ("WEB-SEARCH", "Web-Search"),
             ("MIXED.case", "Mixed.Case"),
             ("O'REILLY", "O'reilly"),
+            ("GPT-5-4-T-MINI", "Gpt-5-4-T-Mini"),
         ] {
             let payload = serde_json::json!({
                 "limits_progress": [{"feature_name": feature, "remaining": 1, "limit": 2}]
@@ -577,6 +585,33 @@ mod tests {
             let parsed = parse_conversation_init(&payload, 100);
             assert_eq!(parsed.tracks[0].title, expected, "{feature}");
         }
+    }
+
+    #[test]
+    fn decomposed_combining_mark_does_not_start_a_new_word() {
+        let payload = serde_json::json!({
+            "limits_progress": [{"feature_name": "MIXED\u{301}CASE", "remaining": 1, "limit": 2}]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        assert_eq!(parsed.tracks[0].title, "Mixed\u{301}case");
+    }
+
+    #[test]
+    fn precomposed_accent_stays_with_the_same_word() {
+        let payload = serde_json::json!({
+            "limits_progress": [{"feature_name": "MIXÉDCASE", "remaining": 1, "limit": 2}]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        assert_eq!(parsed.tracks[0].title, "Mixédcase");
+    }
+
+    #[test]
+    fn digits_start_a_new_title_word_like_swift_capitalized() {
+        let payload = serde_json::json!({
+            "limits_progress": [{"feature_name": "GPT5MINI", "remaining": 1, "limit": 2}]
+        });
+        let parsed = parse_conversation_init(&payload, 100);
+        assert_eq!(parsed.tracks[0].title, "Gpt5Mini");
     }
 
     #[test]
