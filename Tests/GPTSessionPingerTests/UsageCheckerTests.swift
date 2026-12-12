@@ -113,7 +113,7 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(track.remainingText, "20 of 80 remaining")
     }
 
-    func testChatGPTResetDateAcceptsLowercaseZuluFallback() throws {
+    func testChatGPTISO8601ResetDateAcceptsLowercaseZuluFallback() throws {
         let object: [String: Any] = [
             "model_limits": [
                 "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56z"]
@@ -124,6 +124,113 @@ final class UsageCheckerTests: XCTestCase {
         let reset = try XCTUnwrap(track.resetsAt)
 
         XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetRejectsLowercaseTMarker() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30t12:34:56Z"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        XCTAssertNil(track.resetsAt)
+    }
+
+    func testChatGPTISO8601ResetAcceptsNumericOffsetForms() throws {
+        let values = [
+            "2026-08-30T14:34:56+02:00",
+            "2026-08-30T07:34:56-05:00",
+            "2026-08-30T12:34:56+0000"
+        ]
+
+        for value in values {
+            let object: [String: Any] = [
+                "model_limits": [
+                    "gpt-5": ["remaining": 1, "reset_at": value]
+                ]
+            ]
+
+            let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }), value)
+            let reset = try XCTUnwrap(track.resetsAt, value)
+            XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001, value)
+        }
+    }
+
+    func testChatGPTISO8601FractionalResetRetainsMillisecondPrecision() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56.123456+00:00"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296.123, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetNormalizesFebruary30IntoMarch() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-02-30T12:34:56Z"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_772_454_896, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetNormalizesPlus2400OffsetToSourceInstant() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56+24:00"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_788_086_096, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetNormalizesSixtyMinuteOffsetToSourceInstant() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56+00:60"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetAfterFallbackNormalizesInvalidCalendarDate() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_after": "2026-02-30T12:34:56Z"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        let reset = try XCTUnwrap(track.resetsAt)
+
+        XCTAssertEqual(reset.timeIntervalSince1970, 1_772_454_896, accuracy: 0.000001)
+    }
+
+    func testChatGPTISO8601ResetRejectsMalformedFraction() throws {
+        let object: [String: Any] = [
+            "model_limits": [
+                "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56.badZ"]
+            ]
+        ]
+
+        let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }))
+        XCTAssertNil(track.resetsAt)
     }
 
     func testChatGPTISO8601ResetAcceptsWhitespacePaddingLikeSwift() throws {
