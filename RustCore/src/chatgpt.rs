@@ -663,6 +663,68 @@ mod tests {
     }
 
     #[test]
+    fn iso8601_reset_at_truncates_fractional_subseconds_to_whole_seconds() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {
+                    "remaining": 1,
+                    "reset_at": "2026-08-30T12:34:56.123456+00:00"
+                }
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+
+        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+    }
+
+    #[test]
+    fn iso8601_rejects_invalid_calendar_and_offset_values() {
+        for value in [
+            "2026-02-30T12:34:56Z",
+            "2026-08-30T12:34:56+24:00",
+            "2026-08-30T12:34:56+00:60",
+            "2026-08-30T12:34:56.badZ",
+        ] {
+            let payload = serde_json::json!({
+                "model_limits": {"gpt-5": {"remaining": 1, "reset_at": value}}
+            });
+            let parsed = parse_conversation_init(&payload, 1_900_000_000);
+            let model = parsed
+                .tracks
+                .iter()
+                .find(|track| track.window == Window::Model)
+                .unwrap();
+
+            assert_eq!(model.resets_at_unix, None, "{value}");
+        }
+    }
+
+    #[test]
+    fn reset_after_iso8601_fallback_rejects_invalid_calendar_date() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {
+                    "remaining": 1,
+                    "reset_after": "2026-02-30T12:34:56Z"
+                }
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_900_000_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.window == Window::Model)
+            .unwrap();
+
+        assert_eq!(model.resets_at_unix, None);
+    }
+
+    #[test]
     fn iso8601_numeric_offsets_are_normalized_to_utc() {
         for value in [
             "2026-08-30T14:34:56+02:00",
