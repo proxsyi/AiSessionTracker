@@ -484,7 +484,11 @@ final class CodexSessionPinger: ObservableObject {
         isPinging = true
         defer { isPinging = false }
         if let planPingSender {
-            return await sendPlanPing(planPingSender, manual: manual)
+            return await sendPlanPing(
+                planPingSender,
+                message: manual ? (preferences?.message ?? message) : message,
+                manual: manual
+            )
         }
         var latestUsage: GPTUsage?
         if let refreshUsage {
@@ -655,7 +659,11 @@ final class CodexSessionPinger: ObservableObject {
         return false
     }
 
-    private func sendPlanPing(_ sender: PlanPingSender, manual: Bool) async -> Bool {
+    private func sendPlanPing(
+        _ sender: PlanPingSender,
+        message: String,
+        manual: Bool
+    ) async -> Bool {
         status = nil
         do {
             switch try await sender(message) {

@@ -225,6 +225,40 @@ final class CodexOAuthRoutingIsolationTests: XCTestCase {
         XCTAssertNil(pinger.conversationURL)
     }
 
+    func testManualPlanConnectionTestUsesDraftMessage() async throws {
+        let suiteName = "codex-plan-test-draft-message-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defaults.set(false, forKey: "codexSessionPingerEnabled")
+        defaults.set(false, forKey: "codexSessionPingerEnableScheduledWake")
+        defaults.set(false, forKey: "codexSessionPingerNotifyOnSuccess")
+        defaults.set(false, forKey: "codexSessionPingerNotifySessionStarted")
+        defaults.set(2, forKey: "codexSessionPingerWorkComposerMigrationVersion")
+
+        var sentMessage: String?
+        var notificationCalls = 0
+        let pinger = CodexSessionPinger(
+            settings: SettingsStore(defaultsOverride: defaults, usesKeychain: false),
+            hostAllowsPinging: true,
+            defaultsOverride: defaults,
+            planPingSender: { message in
+                sentMessage = message
+                return .completed(model: "catalog-selected-model")
+            },
+            notificationHandler: { _, _, _ in notificationCalls += 1 },
+            systemActionsAllowed: false
+        )
+        var draft = pinger.preferences
+        draft.message = "Draft message for one-time test"
+
+        let result = await pinger.testConnection(preferences: draft)
+
+        XCTAssertEqual(sentMessage, draft.message)
+        XCTAssertTrue(result.contains("sent"))
+        XCTAssertEqual(pinger.message, "Say 1", "Testing an unsaved draft must not persist it")
+        XCTAssertEqual(notificationCalls, 0)
+    }
+
     func testPlanResponsesExhaustionSkipsBeforeUsagePreflightAndNeverFallsBack() async throws {
         let suiteName = "codex-appserver-exhaustion-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
