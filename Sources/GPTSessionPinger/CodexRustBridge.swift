@@ -116,25 +116,6 @@ struct CodexRustBridge {
             stdin: stdinPayload)
     }
 
-    /// Observe the CLI's current ChatGPT account for a user-confirmation
-    /// screen. The helper's output is explicitly unconfirmed and contains no
-    /// trusted account scope or quota rows. The timeout is sent only on stdin.
-    func observeAccount(
-        executable: String,
-        timeoutSecs: Int,
-        arguments: [String] = []
-    ) async throws -> [String: Any] {
-        guard (1...300).contains(timeoutSecs) else {
-            throw CodexRustBridgeError.invalidOutput
-        }
-        let stdinPayload = try JSONSerialization.data(withJSONObject: [
-            "timeoutSecs": timeoutSecs,
-        ])
-        return try await runHelper(
-            arguments: ["--observe-account", executable] + arguments,
-            stdin: stdinPayload)
-    }
-
     private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
