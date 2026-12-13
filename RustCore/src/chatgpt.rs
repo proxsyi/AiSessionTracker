@@ -4,16 +4,21 @@
 //! intentionally not connected to the shipped Swift refresh path. Reset fields
 //! accept numeric epoch values, numeric relative durations anchored to the
 //! supplied observation time, and RFC 3339-style date-times with explicit
-//! offsets. The tested date/time separator must be uppercase `T`; the source
-//! fallback also accepts lowercase `z` as the UTC suffix. Other ISO-8601
-//! variants remain unverified.
+//! offsets. Numeric subsecond precision is preserved; ISO date-time fractions
+//! retain the source formatter's tested millisecond precision. Use
+//! `parse_conversation_init_at` when the observation anchor itself is fractional.
+//! The tested date/time separator must be uppercase `T`; the source fallback
+//! also accepts lowercase `z` as the UTC suffix. Invalid calendar dates and
+//! out-of-range offsets are intentionally rejected as malformed input even
+//! though Foundation normalizes selected such values. Other ISO-8601 variants
+//! remain unverified.
 
 use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Provider, Window};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatGptTrack {
     pub id: String,
     pub title: String,
@@ -22,23 +27,31 @@ pub struct ChatGptTrack {
     pub used_percent: Option<i64>,
     pub remaining: Option<i64>,
     pub limit: Option<i64>,
-    pub resets_at_unix: Option<i64>,
+    pub resets_at_unix: Option<f64>,
     pub window_seconds: Option<i64>,
     pub is_blocked: bool,
     pub model_slug: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConversationInitUsage {
     pub tracks: Vec<ChatGptTrack>,
     pub blocked_features: Vec<String>,
-    pub observed_at_unix: i64,
+    pub observed_at_unix: f64,
 }
 
-/// Parse usage-bearing `/conversation/init` fields. This is a pure transform;
-/// callers own transport, authentication and account binding. Observation time
-/// is supplied by the caller and is never inferred from the payload.
+/// Parse usage-bearing `/conversation/init` fields with an integral Unix-second
+/// observation anchor. Callers that have a subsecond observation instant should
+/// use [`parse_conversation_init_at`].
 pub fn parse_conversation_init(payload: &Value, observed_at_unix: i64) -> ConversationInitUsage {
+    parse_conversation_init_at(payload, observed_at_unix as f64)
+}
+
+/// Parse usage-bearing `/conversation/init` fields with a precise observation
+/// instant. This is a pure transform; callers own transport, authentication and
+/// account binding. The observation time is never inferred from the payload.
+/// Relative reset results outside `[i64::MIN, 2^63)` Unix seconds are rejected.
+pub fn parse_conversation_init_at(payload: &Value, observed_at_unix: f64) -> ConversationInitUsage {
     let Some(object) = payload.as_object() else {
         return ConversationInitUsage {
             observed_at_unix,
@@ -130,7 +143,7 @@ pub fn parse_conversation_init(payload: &Value, observed_at_unix: i64) -> Conver
 
 fn global_message_track(
     object: &Map<String, Value>,
-    observed_at_unix: i64,
+    observed_at_unix: f64,
 ) -> Option<ChatGptTrack> {
     let keys = [
         "message_usage",
@@ -266,7 +279,7 @@ fn clamp_percent(value: f64) -> i64 {
 fn bool_field(object: &Map<String, Value>, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool) == Some(true)
 }
-fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
+fn reset_at(object: &Map<String, Value>, observed_at_unix: f64) -> Option<f64> {
     if let Some(value) = object
         .get("reset_at")
         .or_else(|| object.get("resets_at"))
@@ -280,36 +293,39 @@ fn reset_at(object: &Map<String, Value>, observed_at_unix: i64) -> Option<i64> {
         .or_else(|| object.get("reset_after_seconds"))?;
     if let Some(seconds) = number(value) {
         if (0.0..10_000_000.0).contains(&seconds) {
-            let delta = seconds.trunc();
-            if delta >= i64::MIN as f64 && delta < i64::MAX as f64 {
-                return observed_at_unix.checked_add(delta as i64);
-            }
-            return None;
+            let reset = observed_at_unix + seconds;
+            return supported_epoch_seconds(reset).then_some(reset);
         }
     }
     timestamp(value)
 }
 
-fn timestamp(value: &Value) -> Option<i64> {
+fn timestamp(value: &Value) -> Option<f64> {
     epoch_seconds(value).or_else(|| value.as_str().and_then(parse_iso8601))
 }
 
-fn epoch_seconds(value: &Value) -> Option<i64> {
+const MIN_SUPPORTED_UNIX_SECONDS: f64 = i64::MIN as f64;
+// `i64::MAX as f64` rounds up to 2^63, the exclusive upper bound.
+const MAX_SUPPORTED_UNIX_SECONDS_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
+
+fn supported_epoch_seconds(seconds: f64) -> bool {
+    seconds.is_finite()
+        && (MIN_SUPPORTED_UNIX_SECONDS..MAX_SUPPORTED_UNIX_SECONDS_EXCLUSIVE).contains(&seconds)
+}
+
+fn epoch_seconds(value: &Value) -> Option<f64> {
     let stamp = number(value)?;
     let seconds = if stamp > 10_000_000_000.0 {
         stamp / 1000.0
     } else {
         stamp
     };
-    let whole_seconds = seconds.trunc();
-    (whole_seconds >= i64::MIN as f64 && whole_seconds < i64::MAX as f64)
-        .then_some(whole_seconds as i64)
+    supported_epoch_seconds(seconds).then_some(seconds)
 }
 
 /// Parse an RFC 3339-style ISO-8601 date-time with an explicit UTC offset.
-/// Fractional seconds are accepted and truncated because track timestamps are
-/// represented in whole Unix seconds.
-fn parse_iso8601(raw: &str) -> Option<i64> {
+/// Match the source formatter's millisecond precision for fractional seconds.
+fn parse_iso8601(raw: &str) -> Option<f64> {
     let value = raw.trim();
     let separator = value.find('T')?;
     let (date, time_zone) = value.split_at(separator);
@@ -388,12 +404,20 @@ fn parse_iso8601(raw: &str) -> Option<i64> {
     if second_text.len() != 2 || second_part.matches('.').count() > 1 {
         return None;
     }
-    if let Some((_, fraction)) = second_part.split_once('.') {
+    let second = second_text.parse::<i64>().ok()?;
+    let fractional_seconds = if let Some((_, fraction)) = second_part.split_once('.') {
         if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-    }
-    let second = second_text.parse::<i64>().ok()?;
+        fraction
+            .bytes()
+            .take(3)
+            .enumerate()
+            .map(|(index, digit)| f64::from(digit - b'0') * 10_f64.powi(-((index as i32) + 1)))
+            .sum::<f64>()
+    } else {
+        0.0
+    };
     if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
         return None;
     }
@@ -405,10 +429,12 @@ fn parse_iso8601(raw: &str) -> Option<i64> {
     let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days_since_epoch = era * 146_097 + day_of_era - 719_468;
-    days_since_epoch
+    let whole_seconds = days_since_epoch
         .checked_mul(86_400)?
         .checked_add(hour * 3_600 + minute * 60 + second)?
-        .checked_sub(offset_seconds)
+        .checked_sub(offset_seconds)?;
+    let timestamp = whole_seconds as f64 + fractional_seconds;
+    timestamp.is_finite().then_some(timestamp)
 }
 fn normalized_feature_id(raw: &str) -> String {
     let normalized = raw.to_lowercase().replace('_', "-");
@@ -462,7 +488,7 @@ fn capitalize(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_conversation_init;
+    use super::{parse_conversation_init, parse_conversation_init_at};
     use crate::{Provider, Window};
 
     #[test]
@@ -487,7 +513,7 @@ mod tests {
         assert_eq!(model.remaining, Some(3));
         assert_eq!(model.limit, Some(5));
         assert_eq!(model.used_percent, Some(40));
-        assert_eq!(model.resets_at_unix, Some(2_000_000_000));
+        assert_eq!(model.resets_at_unix, Some(2_000_000_000.0));
         let feature = parsed
             .tracks
             .iter()
@@ -540,9 +566,9 @@ mod tests {
             .find(|track| track.id == "chatgpt-message-usage")
             .unwrap();
 
-        assert_eq!(model.resets_at_unix, Some(1_800_000_030));
-        assert_eq!(feature.resets_at_unix, Some(1_800_000_090));
-        assert_eq!(global.resets_at_unix, Some(1_800_000_120));
+        assert_eq!(model.resets_at_unix, Some(1_800_000_030.0));
+        assert_eq!(feature.resets_at_unix, Some(1_800_000_090.0));
+        assert_eq!(global.resets_at_unix, Some(1_800_000_120.0));
     }
 
     #[test]
@@ -578,7 +604,7 @@ mod tests {
             assert_eq!(
                 tracks
                     .iter()
-                    .filter(|track| track.id == id && track.resets_at_unix == Some(reset))
+                    .filter(|track| track.id == id && track.resets_at_unix == Some(reset as f64))
                     .count(),
                 1,
                 "expected exactly one anchored reset for {id} at {reset}"
@@ -592,11 +618,79 @@ mod tests {
             "limits_progress": [{"feature_name": "deep_research", "remaining": 2, "reset_after_seconds": 3600}]
         });
         let parsed = parse_conversation_init(&payload, 1_900_000_000);
-        assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_900_003_600));
+        assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_900_003_600.0));
     }
 
     #[test]
-    fn fractional_reset_timestamps_truncate_to_whole_seconds() {
+    fn fractional_observation_time_is_preserved_for_relative_resets() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_after": 0.2}
+            },
+            "limits_progress": [{
+                "feature_name": "deep_research",
+                "remaining": 1,
+                "reset_after": 0.4
+            }],
+            "message_usage": {
+                "remaining_messages": 1,
+                "message_limit": 4,
+                "reset_after": 0.6
+            }
+        });
+        let parsed = parse_conversation_init_at(&payload, 1_000.125);
+        for (id, expected) in [
+            ("model-gpt-5", 1_000.325),
+            ("feature-deep-research", 1_000.525),
+            ("chatgpt-message-usage", 1_000.725),
+        ] {
+            let track = parsed.tracks.iter().find(|track| track.id == id).unwrap();
+            assert!(
+                (track.resets_at_unix.unwrap() - expected).abs() < 0.000_001,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_resets_outside_supported_unix_range_are_rejected() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {"remaining": 1, "reset_after": 1.0}
+            }
+        });
+
+        let integer_anchor = parse_conversation_init(&payload, i64::MAX);
+        assert_eq!(integer_anchor.tracks[0].resets_at_unix, None);
+
+        for anchor in [f64::MAX, f64::MIN] {
+            let parsed = parse_conversation_init_at(&payload, anchor);
+            assert_eq!(parsed.tracks[0].resets_at_unix, None, "anchor={anchor}");
+        }
+    }
+
+    #[test]
+    fn numeric_millisecond_epoch_rejects_the_exclusive_i64_upper_bound() {
+        let payload = serde_json::json!({
+            "model_limits": {
+                "gpt-5": {
+                    "remaining": 1,
+                    "reset_at": 9_223_372_036_854_775_808_000.0
+                }
+            }
+        });
+        let parsed = parse_conversation_init(&payload, 1_000);
+        let model = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "model-gpt-5")
+            .unwrap();
+
+        assert_eq!(model.resets_at_unix, None);
+    }
+
+    #[test]
+    fn fractional_reset_timestamps_preserve_subsecond_precision() {
         let payload = serde_json::json!({
             "model_limits": {
                 "gpt-5": {"remaining": 1, "reset_at": 2_000_000_000.6}
@@ -605,25 +699,36 @@ mod tests {
                 "feature_name": "deep_research",
                 "remaining": 1,
                 "reset_after": 3600.6
-            }]
+            }],
+            "message_usage": {
+                "remaining_messages": 1,
+                "message_limit": 4,
+                "reset_after": 0.25
+            }
         });
         let parsed = parse_conversation_init(&payload, 1_000);
         let model = parsed
             .tracks
             .iter()
-            .find(|track| track.window == Window::Model)
+            .find(|track| track.window == Window::Model && track.model_slug.is_some())
             .unwrap();
         let feature = parsed
             .tracks
             .iter()
             .find(|track| track.window == Window::Feature)
             .unwrap();
-        assert_eq!(model.resets_at_unix, Some(2_000_000_000));
-        assert_eq!(feature.resets_at_unix, Some(4_600));
+        let global = parsed
+            .tracks
+            .iter()
+            .find(|track| track.id == "chatgpt-message-usage")
+            .unwrap();
+        assert!((model.resets_at_unix.unwrap() - 2_000_000_000.6).abs() < 0.000_001);
+        assert!((feature.resets_at_unix.unwrap() - 4_600.6).abs() < 0.000_001);
+        assert!((global.resets_at_unix.unwrap() - 1_000.25).abs() < 0.000_001);
     }
 
     #[test]
-    fn negative_fractional_reset_values_truncate_toward_zero() {
+    fn negative_fractional_reset_values_preserve_subsecond_precision() {
         let payload = serde_json::json!({
             "model_limits": {
                 "gpt-5": {"remaining": 1, "reset_at": -0.6}
@@ -645,12 +750,12 @@ mod tests {
             .iter()
             .find(|track| track.window == Window::Feature)
             .unwrap();
-        assert_eq!(model.resets_at_unix, Some(0));
-        assert_eq!(feature.resets_at_unix, Some(0));
+        assert!((model.resets_at_unix.unwrap() + 0.6).abs() < 0.000_001);
+        assert!((feature.resets_at_unix.unwrap() + 0.6).abs() < 0.000_001);
     }
 
     #[test]
-    fn iso8601_reset_after_preserves_the_absolute_utc_second() {
+    fn iso8601_reset_after_preserves_fractional_millisecond_precision() {
         let payload = serde_json::json!({
             "limits_progress": [{
                 "feature_name": "deep_research",
@@ -659,27 +764,35 @@ mod tests {
             }]
         });
         let parsed = parse_conversation_init(&payload, 1_900_000_000);
-        assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_788_093_296));
+        assert!((parsed.tracks[0].resets_at_unix.unwrap() - 1_788_093_296.123).abs() < 0.000_001);
     }
 
     #[test]
-    fn iso8601_reset_at_truncates_fractional_subseconds_to_whole_seconds() {
-        let payload = serde_json::json!({
-            "model_limits": {
-                "gpt-5": {
-                    "remaining": 1,
-                    "reset_at": "2026-08-30T12:34:56.123456+00:00"
+    fn iso8601_reset_at_preserves_source_millisecond_precision_for_variable_digit_counts() {
+        for (fraction, expected_fraction) in
+            [("1", 0.1), ("12", 0.12), ("123", 0.123), ("1234", 0.123)]
+        {
+            let payload = serde_json::json!({
+                "model_limits": {
+                    "gpt-5": {
+                        "remaining": 1,
+                        "reset_at": format!("2026-08-30T12:34:56.{fraction}+00:00")
+                    }
                 }
-            }
-        });
-        let parsed = parse_conversation_init(&payload, 1_900_000_000);
-        let model = parsed
-            .tracks
-            .iter()
-            .find(|track| track.window == Window::Model)
-            .unwrap();
+            });
+            let parsed = parse_conversation_init(&payload, 1_900_000_000);
+            let model = parsed
+                .tracks
+                .iter()
+                .find(|track| track.window == Window::Model)
+                .unwrap();
 
-        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+            assert!(
+                (model.resets_at_unix.unwrap() - (1_788_093_296.0 + expected_fraction)).abs()
+                    < 0.000_001,
+                "fraction={fraction}"
+            );
+        }
     }
 
     #[test]
@@ -735,7 +848,7 @@ mod tests {
                 "model_limits": {"gpt-5": {"remaining": 1, "reset_at": value}}
             });
             let parsed = parse_conversation_init(&payload, 1_900_000_000);
-            assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_788_093_296));
+            assert_eq!(parsed.tracks[0].resets_at_unix, Some(1_788_093_296.0));
         }
     }
 
@@ -752,7 +865,7 @@ mod tests {
             .iter()
             .find(|track| track.window == Window::Model)
             .unwrap();
-        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+        assert_eq!(model.resets_at_unix, Some(1_788_093_296.0));
     }
 
     #[test]
@@ -769,7 +882,7 @@ mod tests {
             .find(|track| track.window == Window::Model)
             .unwrap();
 
-        assert_eq!(model.resets_at_unix, Some(1_788_093_296));
+        assert_eq!(model.resets_at_unix, Some(1_788_093_296.0));
     }
 
     #[test]
@@ -922,13 +1035,13 @@ mod tests {
             .find(|track| track.id == "model-gpt-4.1-nano")
             .unwrap();
 
-        assert_eq!(reset_at_true.resets_at_unix, Some(1));
-        assert_eq!(reset_at_false.resets_at_unix, Some(0));
-        assert_eq!(reset_after_true.resets_at_unix, Some(101));
-        assert_eq!(reset_after_false.resets_at_unix, Some(100));
-        assert_eq!(resets_at_alias.resets_at_unix, Some(1));
-        assert_eq!(reset_time_alias.resets_at_unix, Some(0));
-        assert_eq!(reset_after_seconds_alias.resets_at_unix, Some(101));
+        assert_eq!(reset_at_true.resets_at_unix, Some(1.0));
+        assert_eq!(reset_at_false.resets_at_unix, Some(0.0));
+        assert_eq!(reset_after_true.resets_at_unix, Some(101.0));
+        assert_eq!(reset_after_false.resets_at_unix, Some(100.0));
+        assert_eq!(resets_at_alias.resets_at_unix, Some(1.0));
+        assert_eq!(reset_time_alias.resets_at_unix, Some(0.0));
+        assert_eq!(reset_after_seconds_alias.resets_at_unix, Some(101.0));
     }
 
     #[test]
