@@ -44,6 +44,14 @@ public final class GPTFeatureState: ObservableObject {
     private let fixtureDefaults: UserDefaults?
     lazy var appState = AppState(settings: settings, history: history, updatesEnabled: false,
                                  scheduleRefreshes: !fixtureOnly, fixtureOnly: fixtureOnly)
+    private func makeSIWCPlanPingSender() -> CodexSessionPinger.PlanPingSender? {
+        guard !fixtureOnly else { return nil }
+        let sender: CodexSessionPinger.PlanPingSender = { message in
+            try await SIWCOAuthFlow.shared.sendScheduledPing(message: message)
+        }
+        return sender
+    }
+
     lazy var codexSessionPinger = CodexSessionPinger(
         settings: settings,
         hostAllowsPinging: !fixtureOnly,
@@ -51,7 +59,8 @@ public final class GPTFeatureState: ObservableObject {
         refreshUsage: { [weak self] in
             await self?.appState.refreshUsageIfStale()
             return self?.appState.usage
-        }
+        },
+        planPingSender: makeSIWCPlanPingSender()
     )
     private var cancellables = Set<AnyCancellable>()
 

@@ -103,7 +103,7 @@ final class CodexSessionPinger: ObservableObject {
         let conversationID: String?
         /// Neutral quiet-skip marker (confirmed quota exhaustion on
         /// a scheduled slot): neither a successful nor a failed
-        /// ping. Optional so pre-existing history JSON without the
+        /// Optional so pre-existing history JSON without the
         /// key still decodes; counters exclude skipped records.
         let skipped: Bool?
 
@@ -131,16 +131,23 @@ final class CodexSessionPinger: ObservableObject {
         var parentMessageID: String
     }
 
+    typealias PlanPingSender = @MainActor (_ message: String) async throws -> SIWCResponsesOutcome
+
     typealias ScheduledDecisionProvider = (_ usage: GPTUsage?, _ preferences: Preferences) async -> ScheduledDecision
     typealias FixturePingSender = (_ model: String, _ effort: String, _ message: String, _ conversationID: String, _ parentMessageID: String) async throws -> FixtureSendOutcome
+    /// Test-only substitute for the legacy web-session sender. Production
+    /// leaves this nil and continues through ChatGPTWebSession/ChatGPTClient.
+    typealias LegacyPingSender = @MainActor (_ model: String, _ effort: String, _ message: String, _ conversationID: String, _ parentMessageID: String) async throws -> ChatGPTPingOutcome
     typealias PingNotificationHandler = (_ identifier: String, _ title: String, _ body: String) -> Void
 
     private enum Keys {
         static let enabled = "codexSessionPingerEnabled"
+        static let enabledPreferenceConfirmed = "codexSessionPingerEnabledPreferenceConfirmed"
         static let model = "codexSessionPingerModel"
         static let reasoningEffort = "codexSessionPingerReasoningEffort"
         static let message = "codexSessionPingerMessage"
         static let conversationID = "codexSessionPingerConversationID"
+
         static let parentMessageID = "codexSessionPingerParentMessageID"
         static let firstPingPending = "codexSessionPingerFirstPingPending"
         static let slots = "codexSessionPingerScheduleSlots"
@@ -168,11 +175,12 @@ final class CodexSessionPinger: ObservableObject {
     private static let minimumSpacing: TimeInterval = 5 * 60 * 60
     private static let autoStartFailureCooldown: TimeInterval = 30 * 60
 
-    @Published var enabled: Bool { didSet { save(); reschedule() } }
+    @Published var enabled: Bool { didSet { defaults.set(true, forKey: Keys.enabledPreferenceConfirmed); save(); reschedule() } }
     @Published var model: String { didSet { save() } }
     @Published var reasoningEffort: String { didSet { save() } }
     @Published var message: String { didSet { save() } }
     @Published private(set) var conversationID: String { didSet { save() } }
+
     @Published var parentMessageID: String { didSet { save() } }
     @Published var slots: [ScheduleSlot] { didSet { save(); reschedule() } }
     @Published var notifyOnFailure: Bool { didSet { save() } }
@@ -198,6 +206,7 @@ final class CodexSessionPinger: ObservableObject {
 
     private let settings: SettingsStore
     private let hostAllowsPinging: Bool
+    private let systemActionsAllowed: Bool
     private let refreshUsage: (() async -> GPTUsage?)?
     /// Offline fixture seams (nil in production — route stays off):
     /// planner decision for scheduled attempts, fixture sender, and
@@ -205,6 +214,8 @@ final class CodexSessionPinger: ObservableObject {
     /// records, and alert preferences are shared with production.
     private let scheduledDecisionProvider: ScheduledDecisionProvider?
     private let fixturePingSender: FixturePingSender?
+    private let legacyPingSender: LegacyPingSender?
+    private let planPingSender: PlanPingSender?
     private let notificationHandler: PingNotificationHandler?
     private let scheduler = TrackerDailyScheduler()
     private var rollingFiveHourPercent: Int?
@@ -221,27 +232,34 @@ final class CodexSessionPinger: ObservableObject {
 
     private let defaults: UserDefaults
 
-    static func systemWakeActionsAllowed(hostAllowsPinging: Bool) -> Bool {
-        hostAllowsPinging
+    static func systemWakeActionsAllowed(hostAllowsPinging: Bool, systemActionsAllowed: Bool = true) -> Bool {
+        hostAllowsPinging && systemActionsAllowed
     }
 
     init(settings: SettingsStore, hostAllowsPinging: Bool = false, defaultsOverride: UserDefaults? = nil,
          refreshUsage: (() async -> GPTUsage?)? = nil,
          scheduledDecisionProvider: ScheduledDecisionProvider? = nil,
          fixturePingSender: FixturePingSender? = nil,
-         notificationHandler: PingNotificationHandler? = nil) {
+         legacyPingSender: LegacyPingSender? = nil,
+         planPingSender: PlanPingSender? = nil,
+         notificationHandler: PingNotificationHandler? = nil,
+         systemActionsAllowed: Bool = true) {
         self.defaults = defaultsOverride ?? Self.defaultDefaults
         self.settings = settings
         self.hostAllowsPinging = hostAllowsPinging
+        self.systemActionsAllowed = systemActionsAllowed
         self.refreshUsage = refreshUsage
         self.scheduledDecisionProvider = scheduledDecisionProvider
         self.fixturePingSender = fixturePingSender
+        self.legacyPingSender = legacyPingSender
+        self.planPingSender = planPingSender
         self.notificationHandler = notificationHandler
         let defaults = self.defaults
         let workComposerMigrationVersion = defaults.integer(forKey: Keys.workComposerMigrationVersion)
         let requiresWorkComposerMigration = workComposerMigrationVersion < 1
         let requiresLowestWorkSelectionMigration = workComposerMigrationVersion < 2
-        enabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
+        let hasExplicitSchedulePreference = defaults.bool(forKey: Keys.enabledPreferenceConfirmed)
+        enabled = hasExplicitSchedulePreference ? (defaults.object(forKey: Keys.enabled) as? Bool ?? false) : false
         let storedModel = defaults.string(forKey: Keys.model)
         let selectedModel = requiresLowestWorkSelectionMigration || storedModel == nil || storedModel?.hasSuffix("-wm") != true
             ? ChatGPTModelCatalog.lowestUsageWorkModelSlug
@@ -253,6 +271,7 @@ final class CodexSessionPinger: ObservableObject {
             : storedEffort!
         message = defaults.string(forKey: Keys.message) ?? "Say 1"
         conversationID = requiresWorkComposerMigration ? "" : (defaults.string(forKey: Keys.conversationID) ?? "")
+
         parentMessageID = requiresWorkComposerMigration ? "" : (defaults.string(forKey: Keys.parentMessageID) ?? "")
         if let data = defaults.data(forKey: Keys.slots),
            let decoded = try? JSONDecoder().decode([ScheduleSlot].self, from: data),
@@ -305,7 +324,7 @@ final class CodexSessionPinger: ObservableObject {
             defaults.removeObject(forKey: Keys.conversationID)
             defaults.removeObject(forKey: Keys.parentMessageID)
         }
-        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) {
+        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) {
             let installed = CodexWakeSupport.isInstalled
             wakeHelperInstalled = installed
             wakeSupportStatus = installed
@@ -315,7 +334,7 @@ final class CodexSessionPinger: ObservableObject {
         } else {
             wakeSupportStatus = "Codex wake actions are disabled in this fixture-only preview."
         }
-        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) {
+        if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) {
             scheduler.onNextFireDateChange = { [weak self] in self?.nextFireDate = $0 }
             scheduler.onFire = { [weak self] in
                 Task { @MainActor in
@@ -375,11 +394,15 @@ final class CodexSessionPinger: ObservableObject {
         defaults.removeObject(forKey: Keys.firstPingPending)
         conversationID = ""
         parentMessageID = ""
-        status = "The next Codex ping will use a new dedicated chat."
+        save()
+        status = planPingSender == nil
+            ? "The next Codex ping will use a new dedicated chat."
+            : "Plan pings are stateless Responses requests; there is no chat to reset."
     }
 
     var needsChatRecovery: Bool {
-        conversationID.isEmpty && defaults.bool(forKey: Keys.firstPingPending)
+        guard planPingSender == nil else { return false }
+        return conversationID.isEmpty && defaults.bool(forKey: Keys.firstPingPending)
     }
 
     func nextPossibleSessionDate(now: Date = Date(), resetDate: Date? = nil) -> Date {
@@ -405,7 +428,7 @@ final class CodexSessionPinger: ObservableObject {
     }
     var lastResultText: String { records.last?.summary ?? "—" }
     var conversationURL: URL? {
-        guard !conversationID.isEmpty else { return nil }
+        guard planPingSender == nil, !conversationID.isEmpty else { return nil }
         return URL(string: "https://chatgpt.com/c/\(conversationID)")
     }
 
@@ -436,7 +459,7 @@ final class CodexSessionPinger: ObservableObject {
 
     func reschedule() {
         scheduler.stop()
-        guard hostAllowsPinging else {
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else {
             nextFireDate = nil
             return
         }
@@ -460,6 +483,9 @@ final class CodexSessionPinger: ObservableObject {
         guard manual || TrackerSessionTiming.allowsAutomaticPing(now: Date(), lastSuccess: lastSuccess) else { return false }
         isPinging = true
         defer { isPinging = false }
+        if let planPingSender {
+            return await sendPlanPing(planPingSender, manual: manual)
+        }
         var latestUsage: GPTUsage?
         if let refreshUsage {
             guard let usage = await refreshUsage(), Date().timeIntervalSince(usage.fetchedAt) < 60 else {
@@ -486,8 +512,11 @@ final class CodexSessionPinger: ObservableObject {
         var effectiveModel = requested.model
         var effectiveEffort = requested.reasoningEffort
         // Partial fixture wiring must never fall through to a live send.
-        if (scheduledDecisionProvider != nil || fixturePingSender != nil) &&
-            (manual || scheduledDecisionProvider == nil || fixturePingSender == nil) {
+        let hasInjectedSender = fixturePingSender != nil || legacyPingSender != nil
+        let hasCompleteFixtureRoute = scheduledDecisionProvider != nil && fixturePingSender != nil && legacyPingSender == nil
+        let hasIsolatedLegacyRoute = scheduledDecisionProvider == nil && fixturePingSender == nil && legacyPingSender != nil
+        if (scheduledDecisionProvider != nil || hasInjectedSender) &&
+            (manual || (!hasCompleteFixtureRoute && !hasIsolatedLegacyRoute)) {
             recordFailure("Codex scheduled ping fixture is not configured for this attempt.", manual: manual)
             reschedule()
             return false
@@ -516,13 +545,13 @@ final class CodexSessionPinger: ObservableObject {
             reschedule()
             return false
         }
-        guard settings.isConfigured || fixturePingSender != nil else {
+        guard settings.isConfigured || fixturePingSender != nil || legacyPingSender != nil else {
             recordFailure("Sign in to ChatGPT before sending a Codex ping.", manual: manual)
             reschedule()
             return false
         }
-        let wakeActivity = TrackerWakeActivity.shared.begin()
-        defer { TrackerWakeActivity.shared.end(wakeActivity) }
+        let wakeActivity = systemActionsAllowed ? TrackerWakeActivity.shared.begin() : nil
+        defer { if let wakeActivity { TrackerWakeActivity.shared.end(wakeActivity) } }
         status = nil
         let maxAttempts = 3
         var finalError: Error?
@@ -543,6 +572,15 @@ final class CodexSessionPinger: ObservableObject {
                     confirmedConversationID = outcome.conversationID
                     confirmedParentMessageID = outcome.parentMessageID
                     defaults.removeObject(forKey: Keys.firstPingPending)
+                } else if let legacyPingSender {
+                    // Offline routing test substitute. The production
+                    // legacy sender remains the following nil-only path.
+                    let outcome = try await legacyPingSender(
+                        effectiveModel, effectiveEffort, requested.message, conversationID, parentMessageID)
+                    confirmedModel = outcome.confirmedModel
+                    confirmedReasoningEffort = outcome.confirmedReasoningEffort
+                    confirmedConversationID = outcome.conversationID
+                    confirmedParentMessageID = outcome.parentMessageID
                 } else {
                     let auth = try await ChatGPTWebSession.resolve(
                         savedCredential: settings.sessionKey,
@@ -617,6 +655,54 @@ final class CodexSessionPinger: ObservableObject {
         return false
     }
 
+    private func sendPlanPing(_ sender: PlanPingSender, manual: Bool) async -> Bool {
+        status = nil
+        do {
+            switch try await sender(message) {
+            case .quotaExhausted:
+                status = "Skipped — limit reached"
+                if !manual { recordSkippedScheduledSlot(useCurrentConversationID: false) }
+                reschedule()
+                return false
+            case .completed(let model):
+                guard !model.isEmpty, model.utf8.count <= 256 else {
+                    throw CodexRustBridgeError.invalidOutput
+                }
+                lastSuccess = Date()
+                defaults.removeObject(forKey: Keys.autoStartRetryAfter)
+                activeModel = model
+                confirmedEffort = nil
+                let confirmation = Self.modelConfirmationText(
+                    requestedModel: model,
+                    requestedEffort: "none",
+                    confirmedModel: model,
+                    confirmedEffort: nil
+                )
+                status = (manual ? "Codex plan ping sent. " : "Scheduled Codex plan ping sent. ") + confirmation
+                addRecord(success: true, summary: "Got reply", model: model, useCurrentConversationID: false)
+                defaults.set(lastSuccess, forKey: Keys.lastSuccess)
+                save()
+                if let alert = TrackerPingAlertPolicy.success(
+                    manual: manual,
+                    pingSent: notifySessionStarted,
+                    scheduledPingSent: notifyOnSuccess
+                ) {
+                    notify(
+                        identifier: "ping-sent",
+                        title: alert == .scheduledPingSent ? "Scheduled Codex ping sent" : "Codex ping sent",
+                        body: "Your ChatGPT plan responded to a Codex ping."
+                    )
+                }
+                reschedule()
+                return true
+            }
+        } catch {
+            recordFailure(error.localizedDescription, manual: manual, useCurrentConversationID: false)
+            reschedule()
+            return false
+        }
+    }
+
     /// Record one confirmed-exhausted scheduled slot as a neutral
     /// Activity entry. Shared by the production no-provider
     /// preflight branch and the fixture decision branch. No stable
@@ -625,13 +711,23 @@ final class CodexSessionPinger: ObservableObject {
     /// delivery of one slot records separate entries; scheduling/
     /// wake timing is unchanged and prevents duplicate fires.
     /// Counters exclude skipped records.
-    private func recordSkippedScheduledSlot() {
-        addRecord(success: false, summary: "Skipped — limit reached", model: nil, skipped: true)
+    private func recordSkippedScheduledSlot(useCurrentConversationID: Bool = true) {
+        addRecord(
+            success: false,
+            summary: "Skipped — limit reached",
+            model: nil,
+            skipped: true,
+            useCurrentConversationID: useCurrentConversationID
+        )
     }
 
-    private func recordFailure(_ message: String, manual: Bool) {
+    private func recordFailure(
+        _ message: String,
+        manual: Bool,
+        useCurrentConversationID: Bool = true
+    ) {
         status = message
-        addRecord(success: false, summary: message, model: nil)
+        addRecord(success: false, summary: message, model: nil, useCurrentConversationID: useCurrentConversationID)
         save()
         if notifyOnFailure {
             notify(
@@ -673,7 +769,7 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     func installWakeSupport() {
-        guard hostAllowsPinging else { return }
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else { return }
         guard !isInstallingWakeSupport else { return }
         isInstallingWakeSupport = true
         wakeSupportStatus = "Waiting for administrator approval…"
@@ -697,7 +793,7 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     func refreshWakeSupportState() {
-        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging) else {
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else {
             wakeHelperInstalled = false
             wakeTestResult = nil
             wakeSupportStatus = "Codex wake actions are disabled in this fixture-only preview."
@@ -713,7 +809,7 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     func testWakeSupport() {
-        guard hostAllowsPinging else { return }
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else { return }
         guard wakeHelperInstalled else {
             wakeSupportStatus = "Install wake support before scheduling a test."
             return
@@ -733,7 +829,7 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     @objc private func handleWake() {
-        guard hostAllowsPinging else { return }
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else { return }
         if CodexWakeSupport.consumeSuccessfulTestWake() {
             queueAutomaticWakePing(at: Date().addingTimeInterval(15), isTest: true)
         } else if enableScheduledWake, enabled,
@@ -824,7 +920,7 @@ final class CodexSessionPinger: ObservableObject {
     }
 
     private func synchronizeWakeSchedule() {
-        guard hostAllowsPinging else { return }
+        guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else { return }
         wakeSyncGeneration += 1
         let generation = wakeSyncGeneration
         let wakeEnabled = enabled && enableScheduledWake
@@ -862,8 +958,23 @@ final class CodexSessionPinger: ObservableObject {
         }
     }
 
-    private func addRecord(success: Bool, summary: String, model: String?, skipped: Bool = false) {
-        records.append(PingRecord(id: UUID(), date: Date(), success: success, summary: summary, model: model, conversationID: conversationID.isEmpty ? nil : conversationID, skipped: skipped ? true : nil))
+    private func addRecord(
+        success: Bool,
+        summary: String,
+        model: String?,
+        skipped: Bool = false,
+        useCurrentConversationID: Bool = true
+    ) {
+        let relatedConversationID = useCurrentConversationID && !conversationID.isEmpty ? conversationID : nil
+        records.append(PingRecord(
+            id: UUID(),
+            date: Date(),
+            success: success,
+            summary: summary,
+            model: model,
+            conversationID: relatedConversationID,
+            skipped: skipped ? true : nil
+        ))
         trimRecords()
         if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: Keys.history) }
     }
@@ -928,6 +1039,7 @@ final class CodexSessionPinger: ObservableObject {
         defaults.set(reasoningEffort, forKey: Keys.reasoningEffort)
         defaults.set(message, forKey: Keys.message)
         defaults.set(conversationID, forKey: Keys.conversationID)
+
         defaults.set(parentMessageID, forKey: Keys.parentMessageID)
         defaults.set(notifyOnFailure, forKey: Keys.notifyOnFailure)
         defaults.set(notifyOnSuccess, forKey: Keys.notifyOnSuccess)
