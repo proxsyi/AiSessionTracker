@@ -3,6 +3,35 @@ import XCTest
 
 @MainActor
 final class SettingsPersistenceTests: XCTestCase {
+    func testCodexSchedulingIsOptInForFreshPreferences() throws {
+        let name = "test.codex-schedule-opt-in.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let pinger = CodexSessionPinger(
+            settings: SettingsStore(defaultsOverride: defaults, usesKeychain: false),
+            defaultsOverride: defaults
+        )
+
+        XCTAssertFalse(pinger.enabled)
+        XCTAssertNil(pinger.nextFireDate)
+    }
+
+    func testLegacyEnabledValueRequiresExplicitOptInAfterUpgrade() throws {
+        let name = "test.codex-legacy-opt-in.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "codexSessionPingerEnabled")
+
+        let settings = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        let pinger = CodexSessionPinger(settings: settings, defaultsOverride: defaults)
+        XCTAssertFalse(pinger.enabled, "legacy true may have been the historical default")
+
+        pinger.enabled = true
+        let reloaded = CodexSessionPinger(settings: settings, defaultsOverride: defaults)
+        XCTAssertTrue(reloaded.enabled, "an explicit new opt-in should persist")
+    }
+
     func testCodexPingerRoundTripsEveryPreferenceWithoutScheduling() throws {
         let name = "test.codex-settings.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

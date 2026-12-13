@@ -140,6 +140,7 @@ struct SettingsView: View {
                 settingsCard { accountSection }
                 settingsCard { displaySection }
                 if combinedMode && settingsScope == .codex {
+                    settingsCard { SIWCConnectionSettings(fixtureOnly: settings.fixtureOnly) }
                     settingsCard { codexSessionPingerSection }
                     settingsCard { codexSessionActivitySection }
                 } else if settingsScope != .codex {
@@ -253,23 +254,9 @@ struct SettingsView: View {
     private var codexSessionPingerSection: some View {
         TrackerPingSettings(enabled: $codexDraft.enabled, message: $codexDraft.message,
                             accent: GPTTheme.accent, clearGlass: preferClearGlass) {
-            Picker("Model", selection: $codexDraft.model) {
-                ForEach(pingModelOptions(for: codexDraft.model, workMode: true)) { option in Text(modelPickerTitle(option)).tag(option.slug) }
-            }.labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).tint(GPTTheme.accent)
-                .help("Uses this model in the saved Codex Work chat. Actual usage varies by model and effort.")
-                .onChange(of: codexDraft.model) { selected in
-                    codexDraft.reasoningEffort = normalizedEffort(codexDraft.reasoningEffort, for: selected, workMode: true)
-                }
-            modelActions(workMode: true)
+            TrackerSettingsCaption("Uses the model selected in the ChatGPT plan Model catalog above. Catalog discovery does not guarantee entitlement.")
         } effort: {
-            VStack(alignment: .leading, spacing: 6) {
-                fieldLabel("Reasoning effort")
-                Picker("Reasoning effort", selection: $codexDraft.reasoningEffort) {
-                    ForEach(effortOptions(for: codexDraft.model, workMode: true)) { effort in
-                        Text(TrackerModelLabels.effort(effort.id, title: effort.title)).tag(effort.id)
-                    }
-                }.labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).tint(GPTTheme.accent)
-            }
+            EmptyView()
         } schedule: {
             TrackerScheduleEditor(slots: Binding(
                 get: { codexDraft.slots.map { .init(hour: $0.hour, minute: $0.minute) } },
@@ -279,13 +266,26 @@ struct SettingsView: View {
     }
 
     private var codexSessionActivitySection: some View {
-        TrackerActivitySettings(successRate: codexSessionPinger.successRateText, lastResult: codexSessionPinger.lastResultText,
-            activeModel: codexSessionPinger.activeModel.map { settings.pingModelOption(for: $0)?.displayTitle ?? TrackerModelLabels.openAI($0) },
-            hasChat: codexSessionPinger.conversationURL != nil, canStartFresh: codexSessionPinger.needsChatRecovery,
-            busy: codexSessionPinger.isPinging || isTestingConnection,
-            error: (codexSessionPinger.records.last?.success == false && codexSessionPinger.records.last?.isSkipped != true) || codexSessionPinger.needsChatRecovery ? codexSessionPinger.status : nil,
-            onOpen: { if let url = codexSessionPinger.conversationURL { NSWorkspace.shared.open(url) } },
-            onStartFresh: { codexSessionPinger.startFreshChat() })
+        TrackerSettingsSection("Activity") {
+            HStack {
+                fieldLabel("Success rate")
+                Spacer()
+                Text(codexSessionPinger.successRateText).font(.system(size: 12, weight: .medium).monospacedDigit())
+            }
+            HStack(alignment: .firstTextBaseline) {
+                fieldLabel("Last result")
+                Spacer()
+                Text(codexSessionPinger.lastResultText).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.trailing)
+            }
+            if let model = codexSessionPinger.activeModel {
+                TrackerSettingsCaption("Last successful model: \(TrackerModelLabels.openAI(model))")
+            }
+            if (codexSessionPinger.records.last?.success == false && codexSessionPinger.records.last?.isSkipped != true)
+                || codexSessionPinger.needsChatRecovery, let status = codexSessionPinger.status {
+                Text(status).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            TrackerSettingsCaption("Each plan ping is a stateless Responses request. No chat or local tools are used.")
+        }
     }
 
     private var codexSessionDisplaySection: some View {
