@@ -154,6 +154,7 @@ struct SettingsView: View {
                 settingsCard { serviceAlertsSection }
             case .app:
                 settingsCard { appSection }
+                settingsCard { claudeCodeStatusLineSection }
                 if showsUpdateControls {
                     settingsCard { updatesSection }
                 }
@@ -388,6 +389,23 @@ struct SettingsView: View {
             toggleRow("Use clear Liquid Glass", isOn: $preferClearGlass, help: "Changes Settings glass transparency immediately.")
             Button("Clear weekly trend history") { appState.clearWeeklyHistory() }.claudeGhostButton().help("Clears local samples only.")
         }
+    }
+
+    private var claudeCodeStatusLineSection: some View {
+        TrackerSettingsSection(ClaudeCodeStatusLineSetup.title) {
+            caption(ClaudeCodeStatusLineSetup.instruction)
+            Button("Open Claude Code status-line guide") {
+                NSWorkspace.shared.open(ClaudeCodeStatusLineSetup.guideURL)
+            }
+            .claudeGhostButton()
+            caption(ClaudeCodeStatusLineSetup.privacyBoundary)
+            caption(ClaudeCodeStatusLineSetup.usageBoundary)
+            caption(ClaudeCodeStatusLineSetup.billingBoundary)
+            caption(ClaudeCodeStatusLineSetup.availabilityBoundary)
+            caption(ClaudeCodeStatusLineSetup.trackerBoundary)
+            caption(ClaudeCodeStatusLineSetup.existingConnectionBoundary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var updatesSection: some View {
