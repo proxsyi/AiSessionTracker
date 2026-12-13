@@ -14,15 +14,16 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 
 swift build -c release
 
-# Rust transport helper (Codex app-server stdio). REQUIRED: a fresh
-# locked build from the in-repo RustCore crate, bundled beside the
-# wake helper. Fails the build if cargo is unavailable or the helper
-# cannot be produced — never package a stale or missing binary. The
-# production usage path does not call it yet; the bundle must still
-# ship a signature-valid copy of exactly what was built.
-command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo is required to build ais-codex-transport." >&2; exit 1; }
-(cd RustCore && cargo build --release --locked --bin ais-codex-transport)
-test -x RustCore/target/release/ais-codex-transport || { echo "ERROR: ais-codex-transport helper was not built." >&2; exit 1; }
+# Rust local-data helpers are built from the in-repo RustCore crate and
+# bundled beside the wake helper. The Claude status-line exporter reads only
+# user-provided JSON on stdin; it makes no provider calls. Fails the build if
+# cargo or either helper is unavailable — never package a stale or missing
+# binary. Neither helper changes the production web usage path by itself.
+command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo is required to build the Rust helpers." >&2; exit 1; }
+(cd RustCore && cargo build --release --locked --bin ais-codex-transport --bin ais-claude-statusline)
+for helper in ais-codex-transport ais-claude-statusline; do
+    test -x "RustCore/target/release/${helper}" || { echo "ERROR: ${helper} helper was not built." >&2; exit 1; }
+done
 
 # The combined tracker is a third, separately identified product. Building it
 # never removes either standalone app from dist or /Applications.
@@ -33,10 +34,10 @@ mkdir -p "${APP_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/CombinedSessionTracker" "${APP_DIR}/Contents/MacOS/CombinedSessionTracker"
 cp "${BUILD_DIR}/SessionPingerWakeHelper" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
 chmod 755 "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
-# Required helper: unconditional copy so a missing build fails here
-# (set -e) instead of silently shipping an app without it.
 cp "RustCore/target/release/ais-codex-transport" "${APP_DIR}/Contents/Resources/ais-codex-transport"
 chmod 755 "${APP_DIR}/Contents/Resources/ais-codex-transport"
+cp "RustCore/target/release/ais-claude-statusline" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
+chmod 755 "${APP_DIR}/Contents/Resources/ais-claude-statusline"
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
@@ -68,10 +69,12 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
     if [[ "${DISTRIBUTION:-0}" == "1" ]]; then
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
+        codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     else
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
+        codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     fi
 else
@@ -79,6 +82,7 @@ else
     echo "         The keychain will re-prompt on every update until this identity exists."
     codesign --force --sign - "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
     codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-transport"
+    codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-statusline"
     codesign --force --sign - "${APP_DIR}"
 fi
 

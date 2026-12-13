@@ -62,3 +62,17 @@ Prepared: 2026-12-13.
 [4] https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server — OpenAI Codex app-server
 [5] https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution — Apple notarizing macOS software before distribution
 [6] https://developer.apple.com/documentation/security/customizing-the-notarization-workflow — Apple customizing the notarization workflow
+
+## Source-only follow-up — Claude Code status-line ingestion (December 13, 2026)
+
+This addendum records the feature-branch implementation on `feat/rust-usage-core` based on `0d4437f`; it is **not included** in the signed 0.1.7 candidate above and does not change its notarization, launch, or release status.
+
+- The production Settings → App card now has an optional, user-controlled local status-line export line and a snapshot reader with explicit unavailable/current/stale per-window values. The Rust helper stores only 5-hour and 7-day rate-limit percent/reset fields with private file permissions; it makes no provider requests and does not affect the existing Claude usage path or the approved Codex app-server/terminal work.
+- The app never edits Claude's status-line configuration. The user must add the copied exporter line to their existing user-owned script after it has read stdin as `input`; existing stdout/rendering remains unchanged.
+- The helper writes beneath the status-line process's `$HOME/Library/Application Support/SessionTracker`; the app reads the current user's Application Support directory. Use the same macOS user and matching home directories for both, or the snapshot may not appear in Tracker.
+- **Interface boundary:** Claude Code's documented status-line mechanism invokes a configured user command with JSON on stdin and displays its stdout. No separate app-readable event, file, or IPC feed is documented, so Session Tracker cannot independently subscribe to a running status-line process. Owner-initiated forwarding from the existing script is required; no OS permission can substitute for that missing interface.
+- Missing/invalid windows remain unavailable, not zero. Samples are marked stale after 20 minutes or after a window reset. They are explicitly unbound from Tracker's Claude account and are not used for alerts, histories, usage decisions, or scheduled pings.
+- **Local verification:** the signed app bundle and helper passed signature verification, and `Bundle` resolves the packaged helper. The synthetic helper test preserved explicit 0%, excluded unrelated fields, emitted no stdout/stderr, and verified `0700`/`0600` permissions. Rust tests passed 253/253; the 10 focused Claude status-line Swift tests passed; Rust formatting and Clippy passed with the five established lint allowances and other warnings denied.
+- **Remaining boundary:** no live Claude Code session or real account was read, no user status-line script was modified, and the app was not launched; real payload/script compatibility and live-window UI remain unverified. The full Swift suite still has one unrelated source-parity failure in the untouched `Sources/GPTSessionPinger/SettingsView.swift` expectation (`TrackerActivitySettings(`). No credentials, provider sign-in, inference, scheduled/live ping, notarization, or release occurred.
+
+[7] https://code.claude.com/docs/en/statusline — Claude Code status line contract and optional rate-limit fields
