@@ -11,14 +11,26 @@ final class ClaudeCodeStatusLineSetupTests: XCTestCase {
         XCTAssertTrue(ClaudeCodeStatusLineSetup.instruction.contains("Claude Code"))
     }
 
-    func testGuidanceKeepsCliCredentialsAndUsageOutsideTrackerDecisions() {
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.privacyBoundary.contains("never asks Tracker to read or store"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.usageBoundary.contains("does not import"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.billingBoundary.contains("runs locally and uses no API tokens"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.billingBoundary.contains("no API key"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.billingBoundary.contains("paid inference"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.availabilityBoundary.contains("missing values stay unavailable, not zero"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.trackerBoundary.contains("does not yet display"))
-        XCTAssertTrue(ClaudeCodeStatusLineSetup.existingConnectionBoundary.contains("does not configure"))
+    func testGuidanceKeepsCredentialsAndUnapprovedUsageDecisionsOutsideTracker() {
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.privacyBoundary.contains("does not read or store Claude Code credentials"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.usageBoundary.contains("not account-bound"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.usageBoundary.contains("do not replace Claude web usage"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.pathBoundary.contains("same macOS user"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.pathBoundary.contains("custom HOME"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.billingBoundary.contains("no provider requests"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.billingBoundary.contains("no paid inference path"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.availabilityBoundary.contains("Missing values stay unavailable, not zero"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.trackerBoundary.contains("cannot be verified"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.existingConnectionBoundary.contains("does not edit"))
+    }
+
+    func testExportLineShellQuotesPathsWithoutReplacingExistingOutput() {
+        let line = ClaudeCodeStatusLineSetup.exportLine(helperPath: "/tmp/Cash's Session.app/ais-claude-statusline")
+        XCTAssertEqual(
+            line,
+            "printf '%s' \"$input\" | '/tmp/Cash'\\''s Session.app/ais-claude-statusline' --export >/dev/null 2>&1 || true"
+        )
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.exportInstruction.contains("existing"))
+        XCTAssertTrue(ClaudeCodeStatusLineSetup.exportInstruction.contains("input"))
     }
 }

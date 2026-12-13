@@ -52,6 +52,8 @@ struct SettingsView: View {
     @State private var loginCaptured = false
     @State private var isFetchingOrganization = false
     @State private var showManualKeys = false
+    @State private var claudeStatusLineSnapshot: ClaudeCodeStatusLineSnapshot?
+    @State private var statusLineExportCopied = false
 
     init(
         topLeadingInset: CGFloat = 0,
@@ -120,6 +122,24 @@ struct SettingsView: View {
                     organizationIDFromCookie: organizationIDFromCookie,
                     cookieHeader: cookieHeader
                 )
+            }
+        }
+        .task(id: "\(selectedTab.wrappedValue.rawValue):\(isActive):\(settings.fixtureOnly)") {
+            guard isActive,
+                  selectedTab.wrappedValue.rawValue == TrackerSettingsTab.app.rawValue,
+                  !settings.fixtureOnly else {
+                claudeStatusLineSnapshot = nil
+                return
+            }
+            while !Task.isCancelled {
+                claudeStatusLineSnapshot = ClaudeCodeStatusLineSnapshot.defaultFileURL.flatMap {
+                    ClaudeCodeStatusLineSnapshot.read(from: $0)
+                }
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                } catch {
+                    return
+                }
             }
         }
     }
@@ -393,19 +413,121 @@ struct SettingsView: View {
 
     private var claudeCodeStatusLineSection: some View {
         TrackerSettingsSection(ClaudeCodeStatusLineSetup.title) {
-            caption(ClaudeCodeStatusLineSetup.instruction)
+            if settings.fixtureOnly {
+                caption("Unavailable in the fixture-only preview. It never reads production status-line data.")
+            } else {
+                caption(ClaudeCodeStatusLineSetup.instruction)
+                claudeStatusLineReadout
+                if let helperPath = claudeStatusLineHelperPath {
+                    caption(ClaudeCodeStatusLineSetup.exportInstruction)
+                    Text(ClaudeCodeStatusLineSetup.exportLine(helperPath: helperPath))
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(statusLineExportCopied ? "Export line copied" : "Copy exporter line") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(
+                            ClaudeCodeStatusLineSetup.exportLine(helperPath: helperPath),
+                            forType: .string
+                        )
+                        statusLineExportCopied = true
+                    }
+                    .claudeGhostButton()
+                } else {
+                    caption("The local exporter is not bundled in this build.")
+                }
+            }
             Button("Open Claude Code status-line guide") {
                 NSWorkspace.shared.open(ClaudeCodeStatusLineSetup.guideURL)
             }
             .claudeGhostButton()
             caption(ClaudeCodeStatusLineSetup.privacyBoundary)
             caption(ClaudeCodeStatusLineSetup.usageBoundary)
+            caption(ClaudeCodeStatusLineSetup.pathBoundary)
             caption(ClaudeCodeStatusLineSetup.billingBoundary)
             caption(ClaudeCodeStatusLineSetup.availabilityBoundary)
             caption(ClaudeCodeStatusLineSetup.trackerBoundary)
             caption(ClaudeCodeStatusLineSetup.existingConnectionBoundary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var claudeStatusLineHelperPath: String? {
+        Bundle.main.url(forResource: "ais-claude-statusline", withExtension: nil)?.path
+    }
+
+    private var claudeStatusLineReadout: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let snapshot = claudeStatusLineSnapshot {
+                let now = Date()
+                let age = now.timeIntervalSince1970 - TimeInterval(snapshot.observedAtUnix)
+                let hasStaleWindow = snapshot.hasStaleWindow(now: now)
+                let summary = hasStaleWindow
+                    ? "Stale · last local report \(relativeTime(age))"
+                    : "Local report \(relativeTime(age)) · account not verified"
+                Text(summary)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(hasStaleWindow ? .orange : ClaudeTheme.textSecondary)
+                claudeStatusLineWindowRow("Session (5 hour)", kind: .session, snapshot: snapshot, now: now)
+                claudeStatusLineWindowRow("Weekly (7 day)", kind: .weekly, snapshot: snapshot, now: now)
+            } else {
+                caption("Unavailable · waiting for a valid local status-line sample. Missing values are not treated as zero.")
+                claudeStatusLineWindowRow("Session (5 hour)", kind: .session, snapshot: nil, now: Date())
+                claudeStatusLineWindowRow("Weekly (7 day)", kind: .weekly, snapshot: nil, now: Date())
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func claudeStatusLineWindowRow(
+        _ title: String,
+        kind: ClaudeCodeStatusLineWindowKind,
+        snapshot: ClaudeCodeStatusLineSnapshot?,
+        now: Date
+    ) -> some View {
+        let status = snapshot?.status(for: kind, now: now) ?? .unavailable
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(ClaudeTheme.textSecondary)
+            Spacer(minLength: 8)
+            Text(statusLineStatusText(status))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(statusLineStatusColor(status))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func statusLineStatusText(_ status: ClaudeCodeStatusLineWindowStatus) -> String {
+        switch status {
+        case .unavailable:
+            return "Unavailable"
+        case let .current(usedPercentage, resetsAtUnix):
+            return "\(statusLinePercent(usedPercentage)) used · \(statusLineResetText(resetsAtUnix))"
+        case let .stale(usedPercentage, _):
+            return "Stale · \(statusLinePercent(usedPercentage)) used"
+        }
+    }
+
+    private func statusLineStatusColor(_ status: ClaudeCodeStatusLineWindowStatus) -> Color {
+        if case .stale = status { return .orange }
+        if case .unavailable = status { return ClaudeTheme.textSecondary }
+        return ClaudeTheme.accent
+    }
+
+    private func statusLinePercent(_ value: Double) -> String {
+        let rounded = value.rounded()
+        let label = rounded == value ? String(Int(rounded)) : String(format: "%.1f", value)
+        return "\(label)%"
+    }
+
+    private func statusLineResetText(_ unix: Int64?) -> String {
+        guard let unix else { return "reset unavailable" }
+        return "resets \(Date(timeIntervalSince1970: TimeInterval(unix)).formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    private func relativeTime(_ age: TimeInterval) -> String {
+        RelativeDateTimeFormatter().localizedString(fromTimeInterval: -max(0, age))
     }
 
     private var updatesSection: some View {

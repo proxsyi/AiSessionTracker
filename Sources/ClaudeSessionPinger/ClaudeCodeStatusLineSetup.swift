@@ -1,14 +1,26 @@
 import Foundation
 
+/// Presentation and opt-in local export instructions for Claude Code's
+/// user-owned status-line command. Tracker never edits Claude settings.
 enum ClaudeCodeStatusLineSetup {
     static let title = "Claude Code status line"
     static let command = "/statusline"
     static let guideURL = URL(string: "https://code.claude.com/docs/en/statusline")!
-    static let instruction = "Use the official manual setup steps to configure Claude Code's local status line."
-    static let privacyBoundary = "This setup uses Claude Code's own sign-in; it never asks Tracker to read or store Claude Code credentials or status-line output."
-    static let usageBoundary = "This guide configures Claude Code's local display only; Tracker does not import status-line values or use them for usage, alerts, scheduled pings, or model choices."
-    static let billingBoundary = "The documented status-line script runs locally and uses no API tokens; this guide adds no API key or separate paid inference path."
-    static let availabilityBoundary = "Claude Code reports 5-hour/7-day limits for Pro, Max, or Ultra; gateways may report spend limits. Data appears after the first response and fields may be absent; missing values stay unavailable, not zero."
-    static let trackerBoundary = "Tracker does not yet display or import values from Claude Code's status line."
-    static let existingConnectionBoundary = "This guide does not configure, remove, or replace Tracker's existing Claude connection settings."
+    static let instruction = "Add the local exporter to your existing Claude Code status-line script; Tracker never configures it for you."
+    static let exportInstruction = "After your existing script reads the JSON into a variable named input, add this line. Keep the existing rendering and output logic unchanged."
+    static let privacyBoundary = "The exporter stores only reported 5-hour and 7-day rate-limit fields. Tracker does not read or store Claude Code credentials or other status-line fields."
+    static let usageBoundary = "These local readings are displayed here only. They are not account-bound and do not replace Claude web usage or affect alerts, scheduled pings, or model choices."
+    static let pathBoundary = "The exporter writes under the status-line process's $HOME, while Tracker reads the current user's Application Support folder. Run both as the same macOS user with matching home directories; a custom HOME can prevent this snapshot from appearing."
+    static let billingBoundary = "Export is local, makes no provider requests, uses no API token, and adds no paid inference path."
+    static let availabilityBoundary = "Claude Code may omit rate limits until a response and when a window is unavailable. Missing values stay unavailable, not zero; expired or older-than-20-minute readings are marked stale."
+    static let trackerBoundary = "The local status-line reading is supplementary and cannot be verified as the same account as Tracker's Claude connection."
+    static let existingConnectionBoundary = "Tracker does not edit, remove, or replace your existing status-line command or Claude connection settings."
+
+    static func exportLine(helperPath: String) -> String {
+        "printf '%s' \"$input\" | \(shellQuote(helperPath)) --export >/dev/null 2>&1 || true"
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
 }
