@@ -26,4 +26,19 @@ public enum ProviderCLIConnectionState: Equatable {
         }
         return .connected(observedAt: observedAt)
     }
+
+    public var nextStep: String {
+        switch self {
+        case .missingCLI:
+            return "Install the provider CLI, then return to Settings."
+        case .needsSignIn:
+            return "Sign in through the provider CLI, then verify the connection again."
+        case .waitingForUsage:
+            return "Start a provider CLI session and complete a response to report usage."
+        case .connected:
+            return "Usage data is current."
+        case .stale:
+            return "Usage data is stale. Start a provider CLI session or reconnect, then verify again."
+        }
+    }
 }
