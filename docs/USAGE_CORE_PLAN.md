@@ -88,6 +88,60 @@ availability alerts intact. Actual delivery or authentication errors continue
 to honor the existing failure-alert preference. An ambiguous throttle is not
 proof of exhaustion. No live notification setting is changed by this prototype.
 
+## OpenAI plan-usage integration boundary — December 13, 2026
+
+Current OpenAI documentation describes Sign in with ChatGPT plan usage for
+open-source apps and documents Codex app-server as one supported client route,
+currently subject to the published preview limitations. That route uses the
+Responses API with the user's OAuth access token. Its stdio protocol initializes
+a session, starts a thread/turn, and considers the ping successful only when
+`turn/completed` reports `turn.status == completed`; `failed` or `interrupted`
+are not successes. The preview route is explicitly documented, but still
+requires its limits to be observed.
+
+This does **not** authorize reusing the user's existing Codex CLI credentials
+as the app's integration. The app must implement the documented self-service
+Sign in with ChatGPT OAuth registration/consent flow, request and verify the
+plan-use scope, persist the issued client ID and a stable opaque host ID,
+securely store/refresh its own token set, and pass the access token to the
+app-server child through its documented environment-key mechanism. Do not
+place tokens in argv, URLs, logs, browser storage or analytics. For requests
+through this route, honor its documented Responses constraints (including
+`store: false` and streaming) and unsupported-capability/error handling.
+
+Use the same authorized token to fetch account-specific model choices from
+`GET /v1/models`, displaying the returned `display_name` and sending the
+selected `slug`. Codex app-server's `model/list` may return a bundled/cached
+client catalog rather than current account-specific models. A model's presence
+in the list is not an entitlement guarantee; a completed inference proves
+access only for that request. The published catalog contains no usage-weight
+evidence, so do not claim a verified lowest-usage Auto choice until a trusted
+ranking source is established. The current helper's `account/read`,
+`account/rateLimits/read`, and `model/list` run through the installed Codex
+CLI's existing local sign-in and are a separate, unwired mechanism. Do not use
+them to bind usage to an OAuth registration without a verified identity bridge.
+
+**Usage/reset parity remains unresolved for this supported route.** OpenAI's
+current docs say Plus's five-hour usage limit is shared across apps and does
+not apply to Pro; usage by this app consumes the same shared allowance. They
+document handling `subscription_sharing_usage_limit_exceeded` by pausing
+requests that use the plan and linking to Settings → Usage. The code may mean
+either the account plan limit or an app-specific limit, so it does not prove
+account-wide exhaustion or disclose a reset time. Preserve that uncertainty:
+on this exact response, pause the scheduled request, record a quiet Activity
+skip with the provider reason, send no failure notification, and link to
+Settings → Usage; do not invent an account-wide reset. Treat
+`subscription_sharing_usage_unavailable` as temporary unavailability, not
+exhaustion. The docs do not establish that SIWC-authorized app-server calls can
+read account `rateLimits` or exact reset timestamps. Keep the existing `.web`
+usage/reset display authoritative unless a documented, account-bound source for
+the SIWC registration is independently verified. No live account or
+quota-spending test was performed. See the official
+[Sign in with ChatGPT overview](https://developers.openai.com/siwc/token-sharing-open-source),
+[Codex app-server guide](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server),
+[preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations),
+and [usage-limit recovery guidance](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery).
+
 ## Fixture-only UI preview — December 11, 2026
 
 A separate ad-hoc bundle can be built with `Scripts/build_rust_preview_app.sh`. It packages the existing combined-app executable under `com.proxsyi.sessiontracker.rustpreview`; the bundle-ID guard supplies fixed Claude and GPT/Codex fixtures and isolated settings/history storage. Preview defaults-suite creation fails closed instead of falling back to the standard domain. The build is not a Rust-backed production refresh and does not establish parity. It disables login, Keychain, network, ping, wake, notification, update, and login-item side effects. The builder writes only under `$HOME/.hermes/cache/scratch/rust-preview-dist` because the repository's file-provider-backed `dist` folder attaches metadata that invalidates code signatures. It ignores `TMPDIR` and accepts no output-path override.
