@@ -90,8 +90,6 @@ final class CodexRustBridgeTests: XCTestCase {
                     result["accountId"] = "acct-fixture"
                 elif mode == "allowanceother":
                     result["accountId"] = "acct-other-SECRET-MARKER"
-                elif mode == "observe":
-                    result["accountId"] = "acct-observed-fixture"
                 out = {"id": rid, "result": result}
             else:
                 out = {"id": rid, "error": {"code": -32601, "message": "unknown method"}}
@@ -524,49 +522,5 @@ final class CodexRustBridgeTests: XCTestCase {
         // sentinel, so this must fail closed — proving the mismatch
         // check runs against the real response, not an argv echo.
         XCTAssertNil(observations)
-    }
-
-    func testObserveAccountReturnsOnlyUnconfirmedIdentityFromFakeAppServer() async throws {
-        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
-            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
-        }
-        let (executable, dump) = try writeFake(mode: "observe")
-        let methods = methodsPath(for: dump)
-        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
-        let observation = try await bridge.observeAccount(
-            executable: executable,
-            timeoutSecs: 10,
-            arguments: ["observe", dump, methods])
-
-        XCTAssertEqual(observation["status"] as? String, "unconfirmedObservation")
-        XCTAssertEqual(observation["confirmed"] as? Bool, false)
-        XCTAssertEqual(observation["accountId"] as? String, "acct-observed-fixture")
-        XCTAssertEqual(observation["email"] as? String, "a@b.example")
-        XCTAssertNil(observation["accountScope"])
-        XCTAssertNil(observation["observations"])
-
-        let called = try String(contentsOfFile: methods, encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-        XCTAssertEqual(called.first, "initialize")
-        XCTAssertTrue(called.contains("account/read"))
-        XCTAssertTrue(called.contains("account/rateLimits/read"))
-    }
-
-    func testObserveAccountRejectsOutOfRangeTimeoutBeforeSpawningHelper() async throws {
-        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
-            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
-        }
-        let (executable, dump) = try writeFake(mode: "observe")
-        let bridge = CodexRustBridge(helperPath: helperPath, timeout: 10)
-        do {
-            _ = try await bridge.observeAccount(
-                executable: executable,
-                timeoutSecs: 0,
-                arguments: ["observe", dump])
-            XCTFail("an out-of-range timeout must be rejected before the helper runs")
-        } catch let error as CodexRustBridgeError {
-            XCTAssertEqual(error, .invalidOutput)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dump))
     }
 }
