@@ -71,4 +71,11 @@ final class ProviderCLIConnectionStateTests: XCTestCase {
             )
         }
     }
+
+    func testEachUnavailableStateHasAnActionableNextStep() {
+        XCTAssertTrue(ProviderCLIConnectionState.missingCLI.nextStep.contains("Install"))
+        XCTAssertTrue(ProviderCLIConnectionState.needsSignIn.nextStep.contains("Sign in"))
+        XCTAssertTrue(ProviderCLIConnectionState.waitingForUsage.nextStep.contains("Start"))
+        XCTAssertTrue(ProviderCLIConnectionState.stale(observedAt: now).nextStep.contains("stale"))
+    }
 }
