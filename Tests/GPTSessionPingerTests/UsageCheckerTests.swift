@@ -170,6 +170,20 @@ final class UsageCheckerTests: XCTestCase {
         XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296.123, accuracy: 0.000001)
     }
 
+    func testChatGPTISO8601FractionalResetUsesMillisecondPrecisionForVariableDigitCounts() throws {
+        for (fraction, expectedFraction) in [("1", 0.1), ("12", 0.12), ("123", 0.123), ("1234", 0.123)] {
+            let object: [String: Any] = [
+                "model_limits": [
+                    "gpt-5": ["remaining": 1, "reset_at": "2026-08-30T12:34:56.\(fraction)+00:00"]
+                ]
+            ]
+
+            let track = try XCTUnwrap(UsageChecker.parseChatGPTTracks(object).first(where: { $0.id == "model-gpt-5" }), fraction)
+            let reset = try XCTUnwrap(track.resetsAt, fraction)
+            XCTAssertEqual(reset.timeIntervalSince1970, 1_788_093_296 + expectedFraction, accuracy: 0.000001, fraction)
+        }
+    }
+
     func testChatGPTISO8601ResetNormalizesFebruary30IntoMarch() throws {
         let object: [String: Any] = [
             "model_limits": [
