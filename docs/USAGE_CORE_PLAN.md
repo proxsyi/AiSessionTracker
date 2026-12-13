@@ -100,47 +100,114 @@ are not successes. The preview route is explicitly documented, but still
 requires its limits to be observed.
 
 This does **not** authorize reusing the user's existing Codex CLI credentials
-as the app's integration. The app must implement the documented self-service
-Sign in with ChatGPT OAuth registration/consent flow, request and verify the
-plan-use scope, persist the issued client ID and a stable opaque host ID,
-securely store/refresh its own token set, and pass the access token to the
-app-server child through its documented environment-key mechanism. Do not
-place tokens in argv, URLs, logs, browser storage or analytics. For requests
-through this route, honor its documented Responses constraints (including
-`store: false` and streaming) and unsupported-capability/error handling.
+as the app's integration. Implement the documented self-service OAuth flow:
+first registration uses `client_id=dynamic_agent_client`, the actual app name
+as `agent_name_hint`, and a stable opaque `ext_agent_host_id`; save the issued
+client ID returned by that callback for later sign-ins. Open the system browser
+with fresh PKCE/state/nonce per attempt and use the exact HTTP loopback callback
+`http://127.0.0.1:{port}/auth/callback` (same scheme, host, path and selected
+port for that authorization and its code exchange; only the port may vary
+between attempts). Include `resource=https://api.openai.com/v1`, identity
+scopes `openid profile email`, and plan-use scopes
+`offline_access resource.invoke chatgpt.tokens.use.direct`. Validate state and
+OAuth errors before exchanging the code; validate the ID-token signature/JWKS,
+issuer, audience, expiry and nonce; use its validated `sub` as account
+identity. Email and `sub` are not workspace identifiers: keep the issued client
+ID as the workspace-bound registration key and reject a changed client ID or
+subject on reauthorization. Enable plan usage only if the token response grants
+`chatgpt.tokens.use.direct`. Keep separate protected credentials per issued
+client ID/account; use Keychain, not browser storage or unprotected files.
+Replace access token, expiry, granted scopes and rotating refresh token
+together after a successful refresh. For app-server, pass only the OAuth access
+token through its `ACCESS_TOKEN` environment setting; never put tokens in argv,
+URLs, logs or analytics. Honor its Responses constraints (`store: false`,
+streaming, and supported fields/tools).
+Count a ping as successful only after a completed inference/turn; if a request
+may have reached the provider but completion is uncertain, do not automatically
+resend it.
 
-Use the same authorized token to fetch account-specific model choices from
-`GET /v1/models`, displaying the returned `display_name` and sending the
-selected `slug`. Codex app-server's `model/list` may return a bundled/cached
-client catalog rather than current account-specific models. A model's presence
-in the list is not an entitlement guarantee; a completed inference proves
-access only for that request. The published catalog contains no usage-weight
-evidence, so do not claim a verified lowest-usage Auto choice until a trusted
-ranking source is established. The current helper's `account/read`,
-`account/rateLimits/read`, and `model/list` run through the installed Codex
-CLI's existing local sign-in and are a separate, unwired mechanism. Do not use
-them to bind usage to an OAuth registration without a verified identity bridge.
+Use the same token as inference for current account-specific models from
+`GET /v1/models`; show only entries with `visibility == "list"`, display each
+returned `display_name`, and send the selected `slug`. Preserve server ordering
+and refresh when the user switches ChatGPT accounts. Codex app-server's
+`model/list` may return a bundled/cached
+client catalog instead of the current account-specific models. A model's
+presence in the list is not an entitlement guarantee; a completed inference
+proves access only for that request. The catalog has no usage weights. OpenAI's
+current approximate five-hour local-message estimates for Plus and Standard
+Business include: GPT-6 Astra 5–45, GPT-6.1 Sol 15–160, GPT-6 Sol 15–150, and
+GPT-6 Luna 350–3,000. They are not fixed message allowances or universal
+per-token costs: task, settings, cloud work and weekly limits change actual
+allowance. Only use an exact published model name and verified Plus/Standard
+Business plan as *estimated* ranking evidence; ranges for the two Sol models
+overlap, so they are not definitively ordered by this table. Never infer an
+alias, estimate another plan, claim a measured saving, or spend live quota to
+rank. Within this exact table, GPT-6 Luna's lower estimate (350) exceeds every
+other model's upper estimate (at most 160), making it the only unambiguous
+lowest-usage *estimate* in that set. It is an Auto candidate only if that exact
+model is listed for the selected account and its Plus/Standard Business plan is
+verified; it is not proof of actual per-ping consumption. No production
+ranking map or account-plan binding has been verified yet.
 
-**Usage/reset parity remains unresolved for this supported route.** OpenAI's
-current docs say Plus's five-hour usage limit is shared across apps and does
-not apply to Pro; usage by this app consumes the same shared allowance. They
-document handling `subscription_sharing_usage_limit_exceeded` by pausing
-requests that use the plan and linking to Settings → Usage. The code may mean
-either the account plan limit or an app-specific limit, so it does not prove
-account-wide exhaustion or disclose a reset time. Preserve that uncertainty:
-on this exact response, pause the scheduled request, record a quiet Activity
-skip with the provider reason, send no failure notification, and link to
-Settings → Usage; do not invent an account-wide reset. Treat
-`subscription_sharing_usage_unavailable` as temporary unavailability, not
-exhaustion. The docs do not establish that SIWC-authorized app-server calls can
-read account `rateLimits` or exact reset timestamps. Keep the existing `.web`
-usage/reset display authoritative unless a documented, account-bound source for
-the SIWC registration is independently verified. No live account or
-quota-spending test was performed. See the official
+The current helper's `account/read`, `account/rateLimits/read`, and `model/list`
+run through the installed Codex CLI's existing local sign-in and are a separate,
+unwired mechanism. Do not use them to bind usage to an OAuth registration
+without a verified identity bridge.
+
+OpenAI's current help article says ChatGPT and Codex plan allowance will be
+shared beginning in December 2026, with a phased rollout; a per-app cap can also
+apply. Do not assume this account has received the change—check its own Usage
+page. Whether a five-hour window applies depends on the plan. The current docs
+say Pro 100, Pro 200 and Pro 500 have no five-hour Work/Codex limit, though
+other included limits remain. Where a five-hour window applies, the next
+window starts with the first Work/Codex message after the prior window ends;
+read the reset from ChatGPT Settings → Usage, not by guessing from ping time.
+For Plus users, the SIWC account guide says a five-hour limit is shared across
+all apps using that ChatGPT plan, including open-source clients; no app has a
+separate five-hour pool. This does not replace checking the selected account's
+usage page or per-app caps.
+OpenAI documents handling `subscription_sharing_usage_limit_exceeded` by
+pausing plan-use requests and linking to Settings → Usage. The error may mean
+either the account limit or the app-specific cap, so it does not identify which
+limit was reached or disclose a reset time. On this exact response, pause the
+scheduled request, record a quiet Activity skip with the provider reason, send
+no failure notification, and link to Settings → Usage; do not invent a reset.
+Treat `subscription_sharing_usage_unavailable` as temporary unavailability, not
+exhaustion: preserve credentials and use bounded backoff; if the scheduled
+attempt remains unavailable, skip that attempt without treating it as a quota
+reset. Treat `subscription_sharing_user_not_eligible` (403) as a user,
+workspace, or policy restriction; explain it and do not repeat the request or
+loop OAuth. Treat `subscription_sharing_unsupported_capability` (400) as a
+request/model capability mismatch: inspect `error.param` and remove the
+unsupported feature without retrying the same request. Treat
+`subscription_sharing_route_not_supported` (403) as a method/endpoint mismatch;
+do not try a different route as a fallback. Treat
+`subscription_sharing_user_unavailable` (503) as temporary and preserve
+credentials during bounded backoff. For `subscription_sharing_invalid_user`
+(401), preserve the request ID and request reauthentication only after a
+confirmed revocation or terminal refresh failure. OpenAI does not send a
+disconnect notification to the app; stop using credentials only after a
+request or refresh confirms revocation, and do not clear them for network/5xx
+errors. Some direct-route admission failures occur before a stream and return
+plain diagnostic text instead of a machine-code error object; do not parse that
+text as a stable code. Preserve HTTP status, response shape, machine code and
+request ID; unknown errors are not proof of exhaustion. No app-server
+`rateLimits` or exact reset source for the SIWC registration has been
+established. Keep the existing
+`.web` usage/reset display
+authoritative unless a documented, account-bound source for the SIWC
+registration is independently verified. Do not join an OAuth registration to
+the `.web` session by email alone. No live account or quota-spending test was
+performed. See the official
 [Sign in with ChatGPT overview](https://developers.openai.com/siwc/token-sharing-open-source),
+[models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference),
 [Codex app-server guide](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server),
 [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations),
-and [usage-limit recovery guidance](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery).
+[accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions),
+[usage-limit recovery guidance](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery),
+[ChatGPT and Codex usage limits](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits),
+[model usage ranges](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-work-and-codex),
+and [Pro tier limits](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers).
 
 ## Fixture-only UI preview — December 11, 2026
 
