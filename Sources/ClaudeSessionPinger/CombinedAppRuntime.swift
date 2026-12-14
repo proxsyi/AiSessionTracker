@@ -19,6 +19,10 @@ enum CombinedAppRuntime {
                 || !arguments.contains("--allow-live-provider-actions"))
     }
 
+    static func usesCodexAppServer(bundleIdentifier: String?) -> Bool {
+        bundleIdentifier == sideBySideCandidateBundleIdentifier
+    }
+
     static func shouldReadStoredCredentials(bundleIdentifier: String?, arguments: [String]) -> Bool {
         !isFixturePreview(bundleIdentifier: bundleIdentifier)
             && !isOfflineSideBySideTest(bundleIdentifier: bundleIdentifier, arguments: arguments)

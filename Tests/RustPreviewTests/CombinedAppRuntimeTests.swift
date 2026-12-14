@@ -46,6 +46,18 @@ final class CombinedAppRuntimeTests: XCTestCase {
         ))
     }
 
+    func testCodexAppServerOnlyEnabledForSideBySideCandidate() {
+        XCTAssertTrue(
+            CombinedAppRuntime.usesCodexAppServer(
+                bundleIdentifier: CombinedAppRuntime.sideBySideCandidateBundleIdentifier
+            )
+        )
+        XCTAssertFalse(
+            CombinedAppRuntime.usesCodexAppServer(bundleIdentifier: "com.proxsyi.sessiontracker")
+        )
+        XCTAssertFalse(CombinedAppRuntime.usesCodexAppServer(bundleIdentifier: nil))
+    }
+
     func testOfflineCandidateCannotConfigureOrVerifyNotifications() {
         let candidate = CombinedAppRuntime.sideBySideCandidateBundleIdentifier
         let offlineArguments = ["Session Tracker"]
