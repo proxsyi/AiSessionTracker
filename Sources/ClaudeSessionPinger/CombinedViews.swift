@@ -11,13 +11,17 @@ enum CombinedServiceTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private enum CombinedSettingsSection: String, CaseIterable, Identifiable {
+enum CombinedSettingsSection: String, CaseIterable, Identifiable {
     case system = "System"
     case claude = "Claude"
     case codex = "Codex"
     case chatGPT = "ChatGPT"
 
     var id: String { rawValue }
+
+    static func available(terminalMetadataOnly: Bool) -> [Self] {
+        terminalMetadataOnly ? [.system, .claude, .codex] : allCases
+    }
 }
 
 enum ClaudeMenuBarMeterSource: String, CaseIterable, Identifiable {
@@ -82,6 +86,7 @@ final class CombinedSelectionStore: ObservableObject {
             rawValue: defaults.string(forKey: Self.claudeMeterSourceKey) ?? ""
         ) ?? .session
         gptMeterSourceID = defaults.string(forKey: Self.gptMeterSourceKey) ?? "codex-weekly"
+        if terminalMetadataOnly && !claudeVisible && !codexVisible { claudeVisible = true }
         ensureSelectedTabIsVisible()
         ensureMenuBarItemIsReachable()
     }
@@ -374,16 +379,7 @@ struct CombinedSettingsView: View {
                 )
                 .settingsLayer(isActive: selectedSection == .codex)
 
-                if selection.terminalMetadataOnly {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("ChatGPT web").font(.headline)
-                        Text("This CLI-only build tracks Claude Code and Codex. ChatGPT web usage and pings are unavailable here.")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(24)
-                    .frame(width: 500, height: 640, alignment: .topLeading)
-                    .settingsLayer(isActive: selectedSection == .chatGPT)
-                } else {
+                if !selection.terminalMetadataOnly {
                     GPTCombinedSettingsContent(
                         feature: gptFeature,
                         tab: .chatGPT,
@@ -400,7 +396,7 @@ struct CombinedSettingsView: View {
 
             HStack(spacing: 8) {
                 Picker("Settings service", selection: $selectedSection) {
-                    ForEach(CombinedSettingsSection.allCases) { section in
+                    ForEach(CombinedSettingsSection.available(terminalMetadataOnly: selection.terminalMetadataOnly)) { section in
                         Text(section.rawValue).tag(section)
                     }
                 }
@@ -638,11 +634,11 @@ struct CombinedSettingsView: View {
 
                 Toggle(selection.terminalMetadataOnly ? "Show Codex percentage" : "Show GPT percentage", isOn: $selection.gptPercentVisible)
                 if gptMenuBarMeterOptions.isEmpty {
-                    Text("No visible GPT percentage counters are currently reported.")
+                    Text("No visible \(selection.terminalMetadataOnly ? "Codex" : "GPT") percentage counters are currently reported.")
                         .font(.system(size: 11))
                         .foregroundColor(ClaudeTheme.textSecondary)
                 } else {
-                    Picker("GPT percentage source", selection: $selection.gptMeterSourceID) {
+                    Picker(selection.terminalMetadataOnly ? "Codex percentage source" : "GPT percentage source", selection: $selection.gptMeterSourceID) {
                         ForEach(gptMenuBarMeterOptions) { option in
                             Text(option.title).tag(option.id)
                         }
