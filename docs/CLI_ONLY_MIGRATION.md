@@ -47,3 +47,27 @@ usage only when the ranking is supported by current provider evidence.
 4. Verify UI and feature parity and the signed, notarized combined installer.
    Do not cut the installed app over or announce a release while a provider
    still depends on the old route.
+
+### December 14 implementation and verification
+
+- The isolated signed combined candidate reads two live plan windows and discovers
+  models through each installed CLI, with no inference, paid fallback, use of legacy
+  web routes, or change to the installed app.
+- A terminal ping has a provider-specific account binding and a durable schedule
+  reservation before dispatch. Restarting after an uncertain receipt cannot replay the
+  same slot or silently create a new first conversation. The launcher uses exact
+  conversation UUIDs and passes the prompt on stdin.
+- Codex 0.166.0 was observed in a loopback-only capture to create and resume the
+  same conversation identity with an empty advertised tool catalog. The same
+  test proved that the CLI includes the global instruction file even with
+  `--ignore-user-config`, while project instructions were suppressed. The
+  candidate therefore blocks sending if that global file is present instead of
+  altering the user's setup. This can be reopened with a documented no-global-
+  instructions switch or a user-approved dedicated CLI profile.
+- Anthropic's built-in usage reader reports session and all-model weekly limits.
+  It does not attest that separately billed usage credits are disabled. A
+  positive preflight for that setting is still required to enable automatic
+  sends; a low usage percentage alone is not permission to incur charges.
+- A live exhausted allowance is a quiet skip. Auto model ranking cannot rely on
+  names or model catalog ordering as usage evidence. The final scheduler, live
+  delivery in both exact chats, UI parity, and installable candidate are not signed off.
