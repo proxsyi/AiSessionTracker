@@ -5,6 +5,7 @@ use ai_session_tracker_core::cli_ping::{
     LocalSessionId, UsageGate, VERIFIED_CODEX_VERSION, codex_arguments, codex_usage_gate,
 };
 use ai_session_tracker_core::codex::GetAccountRateLimitsResponse;
+use ai_session_tracker_core::ping_ledger::{PingLedger, PingProvider, PingReservation};
 use ai_session_tracker_core::process::fetch_rate_limits_json;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,8 +23,8 @@ struct Request {
     model: String,
     effort: Option<String>,
     expected_account: String,
-    session_id: Option<String>,
-    allow_first_session: bool,
+    account_scope: String,
+    scheduled_at: i64,
     acknowledged_live_ping: bool,
     message: Option<String>,
 }
@@ -162,6 +163,7 @@ fn ping_message(value: Option<&str>) -> Option<String> {
 fn dispatch(
     cli: PathBuf,
     cwd: PathBuf,
+    ledger_path: PathBuf,
     request: Request,
 ) -> (&'static str, Option<LocalSessionId>) {
     if !request.acknowledged_live_ping
@@ -180,17 +182,23 @@ fn dispatch(
     let Some(message) = ping_message(request.message.as_deref()) else {
         return ("blocked_message", None);
     };
-    let chosen = match request.session_id {
-        Some(value) => match LocalSessionId::parse(&value) {
-            Some(valid) => Some(valid),
-            None => return ("blocked_session", None),
-        },
-        None if request.allow_first_session => None,
-        None => return ("blocked_session", None),
+    let Some(scope) = LocalSessionId::parse(&request.account_scope) else {
+        return ("blocked_account", None);
     };
-    let Some(args) = codex_arguments(&request.model, request.effort.as_deref(), chosen.as_ref())
-    else {
+    let Some(time) = now() else {
+        return ("blocked_schedule", None);
+    };
+    if !time
+        .checked_sub(request.scheduled_at)
+        .is_some_and(|age| (0..=120).contains(&age))
+    {
+        return ("blocked_schedule", None);
+    }
+    if codex_arguments(&request.model, request.effort.as_deref(), None).is_none() {
         return ("blocked_model", None);
+    }
+    let Ok(ledger) = PingLedger::open(&ledger_path) else {
+        return ("blocked_storage", None);
     };
     let Some((true, version)) = run(
         &cli,
@@ -245,8 +253,19 @@ fn dispatch(
         UsageGate::BlockCreditsAvailable => return ("blocked_billing", None),
         UsageGate::BlockUnverified => return ("blocked_preflight", None),
     }
-    // The transport is single attempt. The scheduler must reserve its slot
-    // durably before invoking this helper, including on unknown delivery.
+    let chosen = match ledger.reserve(PingProvider::Codex, &scope, request.scheduled_at) {
+        Ok(PingReservation::Begin) => None,
+        Ok(PingReservation::Resume(session)) => Some(session),
+        Ok(PingReservation::AlreadyAttempted) => return ("already_attempted", None),
+        Ok(PingReservation::NeedsSessionRecovery) => return ("blocked_session", None),
+        Err(_) => return ("blocked_storage", None),
+    };
+    let Some(args) = codex_arguments(&request.model, request.effort.as_deref(), chosen.as_ref())
+    else {
+        return ("blocked_model", None);
+    };
+    // The durable slot has already been consumed. Never repeat on an
+    // ambiguous reply or if writing the initial local chat receipt fails.
     let Some((true, output)) = run(
         &cli,
         &args,
@@ -257,7 +276,16 @@ fn dispatch(
         return ("delivery_unknown", None);
     };
     match completion(&output, chosen.as_ref()) {
-        Some(id) => ("delivered", Some(id)),
+        Some(id) => {
+            if chosen.is_none()
+                && ledger
+                    .bind_first_session(PingProvider::Codex, &scope, &id)
+                    .is_err()
+            {
+                return ("delivery_unknown", None);
+            }
+            ("delivered", Some(id))
+        }
         None => ("delivery_unknown", None),
     }
 }
@@ -272,7 +300,12 @@ fn main() {
         .filter(|&count| count <= 4096)
         .and_then(|_| serde_json::from_slice::<Request>(&bytes).ok());
     let result = match (args.as_slice(), request) {
-        ([cli, cwd], Some(request)) => dispatch(PathBuf::from(cli), PathBuf::from(cwd), request),
+        ([cli, cwd, ledger], Some(request)) => dispatch(
+            PathBuf::from(cli),
+            PathBuf::from(cwd),
+            PathBuf::from(ledger),
+            request,
+        ),
         _ => ("blocked_setup", None),
     };
     println!(
