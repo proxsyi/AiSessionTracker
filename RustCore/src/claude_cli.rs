@@ -28,8 +28,16 @@ pub const MAX_BYTES: usize = 2048;
 
 #[derive(Serialize)]
 pub struct PingReadiness {
-    account_scope: String,
-    usage: CliUsage,
+    #[serde(serialize_with = "serialize_scope")]
+    pub account_scope: crate::cli_ping::LocalSessionId,
+    pub usage: CliUsage,
+}
+
+fn serialize_scope<S: serde::Serializer>(
+    value: &crate::cli_ping::LocalSessionId,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.as_str())
 }
 
 /// Private sanitized output of the no-inference ping readiness probe. The
@@ -54,7 +62,7 @@ pub fn parse_ping_readiness(input: &[u8]) -> Result<PingReadiness, ParseError> {
         crate::cli_ping::LocalSessionId::parse(&out.account_scope).ok_or(ParseError::Envelope)?;
     let usage = parse_windows(out.windows)?;
     Ok(PingReadiness {
-        account_scope: account.as_str().to_string(),
+        account_scope: account,
         usage,
     })
 }

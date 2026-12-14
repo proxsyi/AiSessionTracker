@@ -49,8 +49,8 @@ if [[ "${BUNDLE_TERMINAL_METADATA:-0}" == "1" ]]; then
         exit 1
     fi
     command -v npm >/dev/null 2>&1 && command -v bun >/dev/null 2>&1 || { echo "ERROR: npm and Bun are required on the build machine." >&2; exit 1; }
-    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-codex-cli-ping)
-    for helper in ais-claude-usage ais-codex-cli-ping; do
+    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-claude-cli-ping --bin ais-codex-cli-ping)
+    for helper in ais-claude-usage ais-claude-cli-ping ais-codex-cli-ping; do
         cp "RustCore/target/release/${helper}" "${APP_DIR}/Contents/Resources/${helper}"
         chmod 755 "${APP_DIR}/Contents/Resources/${helper}"
     done
@@ -97,6 +97,7 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
         if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
             codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
             codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
             codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli"
         fi
@@ -107,6 +108,7 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
         if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
             codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
             codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
             codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli"
         fi
@@ -120,6 +122,7 @@ else
     codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-statusline"
         if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
             codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
             codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
             codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-cli"
         fi

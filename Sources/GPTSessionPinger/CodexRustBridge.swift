@@ -128,6 +128,15 @@ public struct CodexRustBridge {
             .runHelper(arguments: arguments, stdin: stdin)
     }
 
+    /// Bounded I/O for the packaged Claude ping runner. The caller must
+    /// prepare explicit account-scoped consent and a provider-local slot.
+    public static func runClaudePingHelper(executable: String, arguments: [String], stdin: Data) async throws -> [String: Any] {
+        guard URL(fileURLWithPath: executable).lastPathComponent == "ais-claude-cli-ping",
+              stdin.count <= 4096 else { throw CodexRustBridgeError.invalidOutput }
+        return try await Self(helperPath: executable, timeout: 80, maxOutputBytes: 2048,
+                              usesHostHomeForMetadata: true).runHelper(arguments: arguments, stdin: stdin)
+    }
+
     /// Candidate-only terminal ping transport uses the same bounded subprocess I/O.
     func runTerminalHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
         try await runHelper(arguments: arguments, stdin: stdin)

@@ -20,11 +20,13 @@ enum ClaudeTerminalMetadataSource {
         paths.first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
-    private static func metadata(_ action: String) async throws -> [String: Any] {
+    static func locatedCLI() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        guard let cli = executable([home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]) else {
-            throw Failure.missingCLI
-        }
+        return executable([home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"])
+    }
+
+    private static func metadata(_ action: String) async throws -> [String: Any] {
+        guard let cli = locatedCLI() else { throw Failure.missingCLI }
         guard let helper = Bundle.main.path(forResource: "ais-claude-cli", ofType: nil),
               FileManager.default.isExecutableFile(atPath: helper) else { throw Failure.missingSupport }
         do {
