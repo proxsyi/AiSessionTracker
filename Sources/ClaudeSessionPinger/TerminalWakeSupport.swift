@@ -31,24 +31,25 @@ enum TerminalWakeSupport {
         return true
     }
 
+    static let installerScript = #"""
+    on run argv
+        set sourcePath to item 1 of argv
+        set targetPath to item 2 of argv
+        set supportPath to item 3 of argv
+        set uid to item 4 of argv
+        set hashValue to item 5 of argv
+        set cmd to "set -eu; d=" & quoted form of supportPath & "; target=" & quoted form of targetPath & "; source=" & quoted form of sourcePath & "; /bin/mkdir -p /Library/PrivilegedHelperTools; test ! -L /Library/PrivilegedHelperTools; test ! -L \"$target\"; test ! -L \"$d\"; /usr/bin/install -d -o root -g wheel -m 755 \"$d\"; tmp=$(/usr/bin/mktemp -d \"$d/.install.XXXXXX\"); trap '/bin/rm -rf -- \"$tmp\"' EXIT; /bin/cp \"$source\" \"$tmp/helper\"; actual=$(/usr/bin/shasum -a 256 \"$tmp/helper\"); actual=${actual%% *}; test \"$actual\" = " & quoted form of hashValue & "; /usr/bin/printf '%s\\n' " & quoted form of uid & " > \"$tmp/uid\"; /usr/sbin/chown root:wheel \"$tmp/uid\"; /bin/chmod 600 \"$tmp/uid\"; /usr/sbin/chown root:wheel \"$tmp/helper\"; /bin/chmod 4755 \"$tmp/helper\"; /bin/mv -f \"$tmp/uid\" \"$d/allowed_uid\"; /bin/mv -f \"$tmp/helper\" \"$target\""
+        do shell script cmd with administrator privileges
+    end run
+    """#
+
     static func install() throws {
         if isInstalled { return }
         guard let source = bundledURL else { throw WakeSupportError.bundledHelperMissing }
-        let script = #"""
-        on run argv
-            set sourcePath to item 1 of argv
-            set targetPath to item 2 of argv
-            set supportPath to item 3 of argv
-            set uid to item 4 of argv
-            set hashValue to item 5 of argv
-            set cmd to "set -eu; d=" & quoted form of supportPath & "; target=" & quoted form of targetPath & "; source=" & quoted form of sourcePath & "; /bin/mkdir -p /Library/PrivilegedHelperTools; test ! -L /Library/PrivilegedHelperTools; test ! -L \"$target\"; test ! -L \"$d\"; /usr/bin/install -d -o root -g wheel -m 755 \"$d\"; tmp=$(/usr/bin/mktemp -d \"$d/.install.XXXXXX\"); trap '/bin/rm -rf -- \"$tmp\"' EXIT; /bin/cp \"$source\" \"$tmp/helper\"; actual=$(/usr/bin/shasum -a 256 \"$tmp/helper\"); actual=${actual%% *}; test \"$actual\" = " & quoted form of hashValue & "; /usr/bin/printf '%s\\n' " & quoted form of uid & " > \"$tmp/uid\"; /bin/chown root:wheel \"$tmp/uid\"; /bin/chmod 600 \"$tmp/uid\"; /bin/chown root:wheel \"$tmp/helper\"; /bin/chmod 4755 \"$tmp/helper\"; /bin/mv -f \"$tmp/uid\" \"$d/allowed_uid\"; /bin/mv -f \"$tmp/helper\" \"$target\""
-            do shell script cmd with administrator privileges
-        end run
-        """#
         let digest = try runProcess("/usr/bin/shasum", ["-a", "256", source.path]).split(separator: " ").first
         guard let digest, digest.count == 64 else { throw WakeSupportError.bundledHelperMissing }
         do {
-            _ = try runProcess("/usr/bin/osascript", ["-e", script, source.path, installPath, supportPath, String(getuid()), String(digest)])
+            _ = try runProcess("/usr/bin/osascript", ["-e", installerScript, source.path, installPath, supportPath, String(getuid()), String(digest)])
         } catch let error as CommandFailure {
             throw WakeSupportError.installationFailed(error.installMessage)
         } catch {
