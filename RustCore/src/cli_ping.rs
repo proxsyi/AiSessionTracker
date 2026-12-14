@@ -3,6 +3,7 @@
 //! account, allowance, tool isolation, and scheduled slot at dispatch time.
 
 use crate::{Provider, Reading, Window, codex::GetAccountRateLimitsResponse};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct LocalSessionId(String);
@@ -36,6 +37,37 @@ impl LocalSessionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Stable internal key derived from a provider account identifier. This
+/// keeps raw account IDs out of app state and paths; it is not a credential
+/// and should not be shown in UI or logs.
+pub fn account_scope(provider: Provider, reported_id: &str) -> Option<LocalSessionId> {
+    let namespace: &[u8] = match provider {
+        Provider::Codex => b"session-pinger.codex.account.v1",
+        Provider::Claude => b"session-pinger.claude.account.v1",
+        _ => return None,
+    };
+    if reported_id.is_empty()
+        || reported_id.len() > 256
+        || reported_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(namespace);
+    hash.update([0]);
+    hash.update(reported_id.as_bytes());
+    let bytes = hash.finalize()[..16].to_vec();
+    let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    LocalSessionId::parse(&format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,6 +210,8 @@ pub fn codex_arguments(
         "model_provider=\"openai\"",
         "approval_policy=\"never\"",
         "web_search=\"disabled\"",
+        "project_doc_max_bytes=0",
+        "skills.include_instructions=false",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.enable_mcp_apps=false",
@@ -216,6 +250,25 @@ mod tests {
             value["rateLimits"]["credits"] = json!({"hasCredits":credits,"unlimited":false});
         }
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn account_namespaces_are_stable_and_do_not_reuse_scopes() {
+        let a = account_scope(Provider::Codex, "example-account").unwrap();
+        assert_eq!(
+            a,
+            account_scope(Provider::Codex, "example-account").unwrap()
+        );
+        assert_ne!(
+            a,
+            account_scope(Provider::Codex, "different-account").unwrap()
+        );
+        assert_ne!(
+            a,
+            account_scope(Provider::Claude, "example-account").unwrap()
+        );
+        assert!(account_scope(Provider::Codex, "oops\n").is_none());
+        assert!(account_scope(Provider::ChatGpt, "example-account").is_none());
     }
 
     #[test]

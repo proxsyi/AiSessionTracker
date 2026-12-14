@@ -2,11 +2,12 @@
 //! Input is bounded JSON on stdin; the CLI prompt is never passed on argv.
 
 use ai_session_tracker_core::cli_ping::{
-    LocalSessionId, UsageGate, VERIFIED_CODEX_VERSION, codex_arguments, codex_usage_gate,
+    LocalSessionId, UsageGate, VERIFIED_CODEX_VERSION, account_scope, codex_arguments,
+    codex_usage_gate,
 };
-use ai_session_tracker_core::codex::GetAccountRateLimitsResponse;
 use ai_session_tracker_core::ping_ledger::{PingLedger, PingProvider, PingReservation};
 use ai_session_tracker_core::process::fetch_rate_limits_json;
+use ai_session_tracker_core::{Provider, codex::GetAccountRateLimitsResponse};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -22,7 +23,6 @@ use std::{
 struct Request {
     model: String,
     effort: Option<String>,
-    expected_account: String,
     account_scope: String,
     scheduled_at: i64,
     acknowledged_live_ping: bool,
@@ -53,6 +53,9 @@ fn command(cli: &Path) -> Command {
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
         .stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
     command
 }
 
@@ -160,6 +163,75 @@ fn ping_message(value: Option<&str>) -> Option<String> {
     Some(format!("{value}\n"))
 }
 
+fn inspect(cli: &Path) -> Result<(GetAccountRateLimitsResponse, LocalSessionId), &'static str> {
+    if !cli.is_absolute() || cli.file_name().and_then(|name| name.to_str()) != Some("codex") {
+        return Err("blocked_setup");
+    }
+    let fetched = fetch_rate_limits_json(
+        cli,
+        &["app-server".to_owned()],
+        Duration::from_secs(12),
+        "session-tracker",
+        "1.0",
+    )
+    .map_err(|_| "blocked_preflight")?;
+    if !fetched.account.subscription_included() {
+        return Err("blocked_billing");
+    }
+    let usage = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json)
+        .map_err(|_| "blocked_preflight")?;
+    let scope = usage
+        .account_id
+        .as_deref()
+        .and_then(|id| account_scope(Provider::Codex, id))
+        .ok_or("blocked_account")?;
+    Ok((usage, scope))
+}
+
+fn inspect_result(cli: &Path) -> Value {
+    match inspect(cli) {
+        Ok((usage, scope)) => {
+            let Some(read_at) = now() else {
+                return json!({"status":"blocked_preflight"});
+            };
+            let Some(reported) = usage.account_id.as_deref() else {
+                return json!({"status":"blocked_account"});
+            };
+            let status = match codex_usage_gate(&usage, reported, read_at, read_at) {
+                UsageGate::Ready if global_instructions_absent() => "ready",
+                UsageGate::Ready => "blocked_instructions",
+                UsageGate::SkipLimitReached => "skipped_limit",
+                UsageGate::BlockIdentity => "blocked_account",
+                UsageGate::BlockCreditsAvailable => "blocked_billing",
+                UsageGate::BlockUnverified => "blocked_preflight",
+            };
+            json!({"status":status, "accountScope": scope.as_str()})
+        }
+        Err(status) => json!({"status":status}),
+    }
+}
+
+/// The native CLI still appends a global AGENTS file to model prompts
+/// even with --ignore-user-config and project_doc_max_bytes=0. It may
+/// contain unrelated private instructions and is never needed here.
+/// Test presence only; do not open, move, or rewrite either file.
+fn instructions_are_absent(home: &Path) -> bool {
+    home.is_absolute()
+        && ["AGENTS.override.md", "AGENTS.md"].iter().all(|name| {
+            matches!(home.join(".codex").join(name).symlink_metadata(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound)
+        })
+}
+
+fn global_instructions_absent() -> bool {
+    // The Swift host supplies HOME from the OS user; the child receives
+    // that same value. Missing HOME is not permission to skip the gate.
+    std::env::var_os("HOME")
+        .as_deref()
+        .map(Path::new)
+        .is_some_and(instructions_are_absent)
+}
+
 fn dispatch(
     cli: PathBuf,
     cwd: PathBuf,
@@ -174,8 +246,6 @@ fn dispatch(
         || cwd.join(".git").exists()
         || cwd.join(".codex").exists()
         || cwd.join("AGENTS.md").exists()
-        || request.expected_account.is_empty()
-        || request.expected_account.len() > 256
     {
         return ("blocked_setup", None);
     }
@@ -223,35 +293,28 @@ fn dispatch(
             return ("blocked_managed_config", None);
         }
     }
-    let Ok(fetched) = fetch_rate_limits_json(
-        &cli,
-        &["app-server".to_owned()],
-        Duration::from_secs(12),
-        "session-tracker",
-        "1.0",
-    ) else {
-        return ("blocked_preflight", None);
+    let (usage, reported_scope) = match inspect(&cli) {
+        Ok(pair) => pair,
+        Err(reason) => return (reason, None),
     };
-    if !fetched.account.subscription_included() {
-        return ("blocked_billing", None);
-    }
-    let Ok(usage) = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json) else {
-        return ("blocked_preflight", None);
+    if reported_scope != scope {
+        return ("blocked_account", None);
+    };
+    let Some(reported) = usage.account_id.as_deref() else {
+        return ("blocked_account", None);
     };
     let Some(read_at) = now() else {
         return ("blocked_preflight", None);
     };
-    match codex_usage_gate(
-        &usage,
-        &request.expected_account,
-        read_at,
-        now().unwrap_or(read_at),
-    ) {
+    match codex_usage_gate(&usage, reported, read_at, now().unwrap_or(read_at)) {
         UsageGate::Ready => {}
         UsageGate::SkipLimitReached => return ("skipped_limit", None),
         UsageGate::BlockIdentity => return ("blocked_account", None),
         UsageGate::BlockCreditsAvailable => return ("blocked_billing", None),
         UsageGate::BlockUnverified => return ("blocked_preflight", None),
+    }
+    if !global_instructions_absent() {
+        return ("blocked_instructions", None);
     }
     let chosen = match ledger.reserve(PingProvider::Codex, &scope, request.scheduled_at) {
         Ok(PingReservation::Begin) => None,
@@ -292,6 +355,12 @@ fn dispatch(
 
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode, cli] = args.as_slice()
+        && mode == "--inspect"
+    {
+        println!("{}", inspect_result(Path::new(cli)));
+        return;
+    }
     let mut bytes = Vec::new();
     let request = io::stdin()
         .take(4097)
@@ -327,6 +396,22 @@ mod tests {
             json!({"type":"item.completed","item":{"type":"agent_message","text":"OK"}}),
             json!({"type":"turn.completed"})
         )
+    }
+
+    #[test]
+    fn global_codex_instructions_block_transport_without_editing_the_file() {
+        let workspace =
+            std::env::temp_dir().join(format!("ping-instructions-test-{}", std::process::id()));
+        std::fs::create_dir_all(workspace.join(".codex")).unwrap();
+        assert!(instructions_are_absent(&workspace));
+        let path = workspace.join(".codex/AGENTS.md");
+        std::fs::write(&path, "private test fixture").unwrap();
+        assert!(!instructions_are_absent(&workspace));
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "private test fixture"
+        );
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]
