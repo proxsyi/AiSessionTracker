@@ -21,11 +21,11 @@ Open Settings for the original System, Claude, Codex, and Menu Bar controls. Cla
 
 - **Claude Code:** Install the official CLI and sign in with your Claude subscription. The app can read account limits and list models without sending a prompt.
 - **Codex:** Install the official CLI and sign in with your ChatGPT subscription to read usage. Use **Connect Codex** in Session Tracker Settings to sign in to the separate local profile for scheduled pings. If the verification page rejects a device code, use **Browser sign-in (no device code)** and run the generated command, then check the connection. It can use the same subscription, but it keeps ping conversations and configuration separate from everyday Codex work.
-- **Scheduled pings:** Off until you choose a model, add times, confirm credits are off for that account, and enable the schedule. They run while Session Tracker is running. Exhausted limits skip quietly. Automatic lowest-usage selection, physical wake-from-sleep, and live delivery are not release-verified.
+- **Scheduled pings:** Off until you choose a model, add times, and turn on **Schedule pings**. Keep paid extra usage off for Claude; Codex independently checks that credits cannot be used. They run while Session Tracker is running. Exhausted limits skip quietly. Automatic lowest-usage selection, physical wake-from-sleep, and live delivery are not release-verified.
 
 The CLI build does not require browser cookies or API keys. Reading usage is separate from sending pings. A ping uses subscription allowance, and the provider decides when a new usage window starts. The app cannot change a provider's billing settings; leave paid credits and auto-reload disabled for scheduled accounts.
 
-Model pickers group the models reported by each CLI from lighter to heavier by family (Haiku, Sonnet, Opus; Luna, Terra, Sol, Astra). This is a recommendation, not a measured usage rate or automatic model selection. Each provider can save up to eight distinct daily times, and **Edit times** updates an enabled schedule without changing its account, model, or message.
+Model pickers group the models reported by each CLI from lighter to heavier by family (Haiku, Sonnet, Opus; Luna, Terra, Sol, Astra). This is a recommendation, not a measured usage rate or automatic model selection. Each provider can save up to eight distinct daily times. **Save ping settings** changes the model, message, effort, and times without changing the verified account. **Ping now** sends one explicitly requested ping without enabling a schedule. Use **Claude → Usage** to show provider-reported newly discovered model-family limits; those display-only readings do not replace the quota checks used to send a ping.
 
 ## Build and check locally
 
