@@ -167,6 +167,12 @@ struct CombinedMenuBarContentView: View {
             }
             .scrollIndicators(.hidden)
             .frame(height: 410)
+            if selection.terminalMetadataOnly, let terminalPings,
+               selection.selectedTab != .chatGPT {
+                TerminalMenuPingButton(schedules: terminalPings,
+                    provider: selection.selectedTab == .claude ? .claude : .codex,
+                    openSettings: { appState.requestShowSettings?() })
+            }
             actionsSection
         }
         .claudeGlassContainer(spacing: 12)
@@ -279,11 +285,6 @@ struct CombinedSettingsView: View {
                     refreshing: appState.isRefreshingUsage, error: appState.usageError,
                     refresh: { await appState.refreshUsage() }
                 )
-                terminalModelPicker("Ping model", provider: .claude, choices: appState.observedModels.compactMap {
-                    let id = $0.resolvedModel ?? $0.slug
-                    guard ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix) else { return nil }
-                    return .init(id: $0.slug, title: $0.title, canonicalID: id)
-                }, selected: $terminalClaudeModel)
             } else {
                 terminalCard(
                     name: "Codex", signIn: "codex login",
@@ -292,22 +293,70 @@ struct CombinedSettingsView: View {
                     refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
                     refresh: { await gptFeature.refresh() }
                 )
-                terminalModelPicker("Ping model", provider: .codex,
-                    choices: gptFeature.terminalModelChoices.map { .init(id: $0.id, title: $0.title) },
-                    selected: $terminalCodexModel)
             }
             TrackerSettingsCaption("Models are sorted by expected usage class, lighter first. Actual usage varies by request. Choose a model and message to enable a schedule.")
             if terminalPings.available {
                 if provider == .codex {
                     CodexTerminalProfileConnectView { terminalPings.disable(.codex) }
                 }
-                TerminalPingScheduleCard(provider: provider, selectedModel: provider == .claude
-                    ? claudePingSelection : gptFeature.terminalModelChoices.first { $0.id == terminalCodexModel }?.id)
+                TerminalPingScheduleCard(provider: provider,
+                    selectedModel: provider == .claude ? claudePingSelection
+                        : gptFeature.terminalModelChoices.first { $0.id == terminalCodexModel }?.id,
+                    modelPicker: AnyView(terminalModelControls(provider)),
+                    effortOptions: terminalEfforts(provider),
+                    onRestoreModel: { model in
+                        if provider == .claude {
+                            terminalClaudeModel = appState.observedModels.first {
+                                ($0.resolvedModel ?? $0.slug) == model && $0.slug != "default"
+                            }?.slug ?? model
+                        } else {
+                            terminalCodexModel = model
+                        }
+                    })
             } else {
                 TrackerSettingsCaption("CLI scheduling is unavailable in this build's current mode.")
             }
         }
         .accessibilityIdentifier(provider == .claude ? "claude-terminal-settings" : "codex-terminal-settings")
+    }
+
+    private func terminalModelControls(_ provider: CombinedTerminalPingController.Provider) -> some View {
+        let family: TerminalModelClassOrder.Provider = provider == .claude ? .claude : .codex
+        let selection = provider == .claude ? $terminalClaudeModel : $terminalCodexModel
+        let choices: [TerminalModelClassOrder.Choice]
+        if provider == .claude {
+            choices = appState.observedModels.compactMap {
+                let id = $0.resolvedModel ?? $0.slug
+                guard ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix) else { return nil }
+                return .init(id: $0.slug, title: $0.title, canonicalID: id)
+            }
+        } else {
+            choices = gptFeature.terminalModelChoices.map { .init(id: $0.id, title: $0.title) }
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            terminalModelPicker("Ping model", provider: family, choices: choices, selected: selection)
+            HStack {
+                Button("Use lightest class") {
+                    if let first = TerminalModelClassOrder.grouped(choices, provider: family).first,
+                       first.title != "Unranked", let choice = first.choices.first {
+                        selection.wrappedValue = choice.id
+                    }
+                }
+                .disabled(TerminalModelClassOrder.grouped(choices, provider: family).first.map { $0.title == "Unranked" } ?? true)
+                Button("Refresh models") {
+                    Task {
+                        if provider == .claude { await appState.refreshUsage() }
+                        else { await gptFeature.refresh() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func terminalEfforts(_ provider: CombinedTerminalPingController.Provider) -> [(id: String, title: String)] {
+        if provider == .codex { return gptFeature.terminalModelEfforts(for: terminalCodexModel) }
+        guard let model = appState.observedModels.first(where: { $0.slug == terminalClaudeModel }) else { return [] }
+        return ["low", "medium", "high", "xhigh", "max"].filter(model.effortIDs.contains).map { ($0, $0.capitalized) }
     }
 
     private var claudePingSelection: String? {
