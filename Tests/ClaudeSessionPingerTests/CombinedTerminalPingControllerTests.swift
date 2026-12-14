@@ -53,4 +53,43 @@ final class CombinedTerminalPingControllerTests: XCTestCase {
         XCTAssertEqual(disabled, .blocked)
         XCTAssertTrue(sends.isEmpty)
     }
+    @MainActor
+    func testEditingActiveTimesPreservesAccountOptInsAndProviderIsolation() async throws {
+        let suite = "TerminalTimesEdit." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = UUID()
+        let work = URL(fileURLWithPath: "/unused-fixture", isDirectory: true)
+        var reads = 0
+        func make() -> CombinedTerminalPingController {
+            .init(available: true, defaults: defaults, directory: { _ in .init(work: work, ledger: work) },
+                readAccount: { _, _ in reads += 1; return account },
+                send: { _, _, _, _ in XCTFail("Editing must not send a ping"); return .blocked })
+        }
+        let controller = make()
+        let first = CombinedTerminalPingController.DailySlot(hour: 7, minute: 25)
+        let second = CombinedTerminalPingController.DailySlot(hour: 18, minute: 45)
+        await controller.enable(.claude, model: "claude-fixture", slots: [first], attestsCreditsOff: true, message: "Hey")
+        await controller.enable(.codex, model: "codex-fixture", slots: [second], attestsCreditsOff: true)
+        controller.setAutoStart(.claude, enabled: true)
+        let original = try XCTUnwrap(controller.saved[.claude])
+        XCTAssertFalse(controller.updateTimes(.claude, slots: [], expected: original))
+        XCTAssertFalse(controller.updateTimes(.claude, slots: [first, first], expected: original))
+        XCTAssertEqual(controller.saved[.claude], original)
+        XCTAssertTrue(controller.updateTimes(.claude, slots: [second, first], expected: original))
+        XCTAssertFalse(controller.updateTimes(.claude, slots: [second], expected: original))
+        XCTAssertEqual(controller.saved[.claude]?.slots, [first, second])
+        XCTAssertEqual(controller.saved[.claude]?.account, account)
+        XCTAssertEqual(controller.saved[.claude]?.model, "claude-fixture")
+        XCTAssertEqual(controller.saved[.claude]?.message, "Hey")
+        XCTAssertEqual(controller.saved[.codex]?.slots, [second])
+        XCTAssertTrue(controller.autoStartEnabled.contains(.claude))
+        XCTAssertEqual(make().saved, controller.saved)
+        XCTAssertEqual(reads, 2, "Editing existing times is not a new account setup")
+        let current = try XCTUnwrap(controller.saved[.claude])
+        controller.disable(.claude)
+        XCTAssertFalse(controller.updateTimes(.claude, slots: [second], expected: current))
+        XCTAssertNil(controller.saved[.claude])
+    }
+
 }

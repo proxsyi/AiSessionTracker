@@ -193,6 +193,22 @@ final class CombinedTerminalPingController: ObservableObject {
         timers[provider]?.apply(choice.timerConfiguration)
     }
 
+    /// Change only the wall-clock slots of the exact still-active schedule.
+    /// Its previously verified account, model, message and opt-ins remain unchanged.
+    @discardableResult
+    func updateTimes(_ provider: Provider, slots: [DailySlot], expected: Saved) -> Bool {
+        guard available, !checking.contains(provider), saved[provider] == expected else { return false }
+        let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
+        let revised = Saved(account: expected.account, model: expected.model, slots: sorted, message: expected.message)
+        guard revised.valid, revised.slots != expected.slots,
+              let data = try? JSONEncoder().encode(revised) else { return false }
+        defaults.set(data, forKey: key(provider))
+        saved[provider] = revised
+        timers[provider]?.apply(revised.timerConfiguration)
+        notice[provider] = "Daily ping times updated."
+        return true
+    }
+
     func nextFireDate(for provider: Provider) -> Date? { timers[provider]?.nextFireDate }
 
     typealias UsageSample = (observedAt: Date?, fiveHourPercent: Int?, weeklyPercent: Int?)
