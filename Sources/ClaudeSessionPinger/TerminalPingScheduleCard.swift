@@ -8,16 +8,35 @@ struct TerminalPingScheduleCard: View {
     let modelPicker: AnyView
     let effortOptions: [(id: String, title: String)]
     let onRestoreModel: (String) -> Void
+    let refreshModels: () -> Void
+    let refreshingModels: Bool
 
     @State private var times: [TrackerScheduleTime] = [5, 10, 15, 20].map { .init(hour: $0, minute: 0) }
     @State private var message = "Reply only OK."
-    @State private var effort = ""
+    @State private var effortOverride: String?
+    @State private var confirmClaudeSchedule = false
     @State private var confirmManual = false
 
     private var draftSlots: [CombinedTerminalPingController.DailySlot] { times.map { .init(hour: $0.hour, minute: $0.minute) } }
     private var validTimes: Bool { (1...8).contains(times.count) && Set(draftSlots).count == times.count }
     private var draftMessage: String? { CombinedTerminalPingController.normalizedMessage(message) }
+    private var effort: String {
+        Self.displayedEffort(override: effortOverride, advertised: effortOptions.map { $0.id })
+    }
     private var effortChoice: String? { effortOptions.first { $0.id == effort }?.id }
+
+    static func displayedEffort(override: String?, advertised: [String]) -> String {
+        if let override { return override }
+        return advertised.contains("low") ? "low" : ""
+    }
+
+    private func enableSchedule() {
+        guard validPing, validTimes, let model = selectedModel, let text = draftMessage else { return }
+        Task {
+            await schedules.enable(provider, model: model, slots: draftSlots,
+                attestsCreditsOff: true, message: text, effort: effortChoice)
+        }
+    }
     private var busy: Bool { schedules.checking.contains(provider) || schedules.sendingNow.contains(provider) }
     private var saved: CombinedTerminalPingController.Saved? { schedules.saved[provider] }
     private var validPing: Bool { selectedModel != nil && draftMessage != nil && (effort.isEmpty || effortChoice != nil) }
@@ -29,27 +48,25 @@ struct TerminalPingScheduleCard: View {
 
     var body: some View {
         TrackerSettingsSection("Ping") {
-            Toggle("Schedule pings", isOn: Binding(
-                get: { saved != nil },
-                set: { enable in
-                    if enable {
-                        guard validPing, validTimes, let model = selectedModel, let text = draftMessage else { return }
-                        Task {
-                            // The affirmative enable action and inline notice bind
-                            // confirmation to the account just checked by the CLI.
-                            await schedules.enable(provider, model: model, slots: draftSlots,
-                                attestsCreditsOff: true, message: text, effort: effortChoice)
-                        }
-                    } else {
-                        schedules.disable(provider)
+            HStack {
+                Toggle("Schedule pings", isOn: Binding(
+                    get: { saved != nil },
+                    set: { enabled in
+                        if !enabled { schedules.disable(provider) }
+                        else if provider == .claude { confirmClaudeSchedule = true }
+                        else { enableSchedule() }
                     }
-                }
-            ))
-            .disabled(busy || (saved == nil && (!validPing || !validTimes)))
-            .help("Enable pings at the times below; turning it off leaves the draft available.")
+                ))
+                .fixedSize()
+                .disabled(busy || (saved == nil && (!validPing || !validTimes)))
+                .help("Enable pings at the times below; turning it off leaves the draft available.")
+                Spacer()
+                Button(refreshingModels ? "Refreshing…" : "Refresh models", action: refreshModels)
+                    .disabled(refreshingModels)
+            }
             modelPicker
             if !effortOptions.isEmpty || !effort.isEmpty {
-                Picker("Effort", selection: $effort) {
+                Picker("Effort", selection: Binding(get: { effort }, set: { effortOverride = $0 })) {
                     Text("Model default").tag("")
                     if !effort.isEmpty && effortChoice == nil { Text("Saved effort unavailable").tag(effort) }
                     ForEach(effortOptions, id: \.id) { pick in Text(pick.title).tag(pick.id) }
@@ -58,11 +75,6 @@ struct TerminalPingScheduleCard: View {
             TextField("Ping message", text: $message)
                 .textFieldStyle(.roundedBorder)
             TrackerScheduleEditor(slots: $times, accent: .accentColor, allowsDistinctTimes: true)
-            if provider == .claude {
-                TrackerSettingsCaption("Enabling or sending a Claude ping confirms that paid extra usage is off for the signed-in account.")
-            } else {
-                TrackerSettingsCaption("Uses included Codex allowance only. Pings stop when credits or quota can’t be verified.")
-            }
             if let saved {
                 HStack {
                     Button("Save ping settings") {
@@ -96,18 +108,28 @@ struct TerminalPingScheduleCard: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This uses the model and message above. It does not change or start a schedule.")
+            if provider == .claude && saved == nil {
+                Text("Send only with paid extra usage off for this Claude account. This won't enable a schedule.")
+            } else {
+                Text("This uses the model and message above. It does not change or start a schedule.")
+            }
+        }
+        .alert("Enable Claude pings?", isPresented: $confirmClaudeSchedule) {
+            Button("Enable pings", action: enableSchedule)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enable only if paid extra usage is off for your signed-in Claude account.")
         }
         .onAppear { if let saved { load(saved) } }
         .onChange(of: saved) { if let updated = $0 { load(updated) } }
         .onChange(of: selectedModel) { _ in
-            if effortChoice == nil && saved?.model != selectedModel { effort = "" }
+            if saved?.model != selectedModel { effortOverride = nil }
         }
     }
 
     private func load(_ saved: CombinedTerminalPingController.Saved) {
         times = saved.slots.map(\.trackerTime)
         message = saved.message ?? "Reply only OK."
-        effort = saved.effort ?? ""
+        effortOverride = saved.effort ?? ""
     }
 }

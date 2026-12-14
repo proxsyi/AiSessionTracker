@@ -49,4 +49,10 @@ final class TerminalModelClassOrderTests: XCTestCase {
         XCTAssertNil(TerminalModelClassOrder.recommendation(
             in: [.init(id: "unknown", title: "Unknown")], provider: .codex))
     }
+    func testEffortPrefersLowOnlyWhenReportedAndRespectsExplicitOverrides() {
+        XCTAssertEqual(TerminalPingScheduleCard.displayedEffort(override: nil, advertised: ["medium", "low"]), "low")
+        XCTAssertEqual(TerminalPingScheduleCard.displayedEffort(override: nil, advertised: ["medium"]), "")
+        XCTAssertEqual(TerminalPingScheduleCard.displayedEffort(override: "", advertised: ["low"]), "")
+        XCTAssertEqual(TerminalPingScheduleCard.displayedEffort(override: "high", advertised: ["low", "high"]), "high")
+    }
 }

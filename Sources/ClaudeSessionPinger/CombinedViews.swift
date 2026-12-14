@@ -313,7 +313,14 @@ struct CombinedSettingsView: View {
                         } else {
                             terminalCodexModel = model
                         }
-                    })
+                    },
+                    refreshModels: {
+                        Task {
+                            if provider == .claude { await appState.refreshUsage() }
+                            else { await gptFeature.refresh() }
+                        }
+                    },
+                    refreshingModels: provider == .claude ? appState.isRefreshingUsage : gptFeature.terminalMetadataRefreshing)
             } else {
                 TrackerSettingsCaption("CLI scheduling is unavailable in this build's current mode.")
             }
@@ -334,16 +341,7 @@ struct CombinedSettingsView: View {
         } else {
             choices = gptFeature.terminalModelChoices.map { .init(id: $0.id, title: $0.title) }
         }
-        return VStack(alignment: .leading, spacing: 6) {
-            terminalModelPicker("Ping model", provider: family, choices: choices, selected: selection)
-            Button("Refresh models") {
-                Task {
-                    if provider == .claude { await appState.refreshUsage() }
-                    else { await gptFeature.refresh() }
-                }
-            }
-            .disabled(provider == .claude ? appState.isRefreshingUsage : gptFeature.terminalMetadataRefreshing)
-        }
+        return terminalModelPicker("Ping model", provider: family, choices: choices, selected: selection)
     }
 
     private func terminalEfforts(_ provider: CombinedTerminalPingController.Provider) -> [(id: String, title: String)] {
