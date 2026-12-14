@@ -6,12 +6,13 @@ use ai_session_tracker_core::cli_ping::{
     codex_usage_gate,
 };
 use ai_session_tracker_core::ping_ledger::{PingLedger, PingProvider, PingReservation};
-use ai_session_tracker_core::process::fetch_rate_limits_json;
+use ai_session_tracker_core::process::fetch_rate_limits_json_with_codex_home;
 use ai_session_tracker_core::{Provider, codex::GetAccountRateLimitsResponse};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -47,11 +48,12 @@ fn now() -> Option<i64> {
         .ok()
 }
 
-fn command(cli: &Path) -> Command {
+fn command(cli: &Path, profile: &Path) -> Command {
     let mut command = Command::new(cli);
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+        .env("CODEX_HOME", profile)
         .stderr(Stdio::null());
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
@@ -62,12 +64,13 @@ fn command(cli: &Path) -> Command {
 /// Read bounded output even if the peer does not exit, and reap on timeout.
 fn run(
     cli: &Path,
+    profile: &Path,
     args: &[String],
     stdin: Option<&[u8]>,
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<(bool, Vec<u8>)> {
-    let mut cmd = command(cli);
+    let mut cmd = command(cli, profile);
     cmd.args(args)
         .stdout(Stdio::piped())
         .stdin(if stdin.is_some() {
@@ -163,16 +166,26 @@ fn ping_message(value: Option<&str>) -> Option<String> {
     Some(format!("{value}\n"))
 }
 
-fn inspect(cli: &Path) -> Result<(GetAccountRateLimitsResponse, LocalSessionId), &'static str> {
+fn inspect(
+    cli: &Path,
+    profile: &Path,
+) -> Result<(GetAccountRateLimitsResponse, LocalSessionId), &'static str> {
     if !cli.is_absolute() || cli.file_name().and_then(|name| name.to_str()) != Some("codex") {
         return Err("blocked_setup");
     }
-    let fetched = fetch_rate_limits_json(
+    let fetched = fetch_rate_limits_json_with_codex_home(
         cli,
-        &["app-server".to_owned()],
+        &[
+            "app-server".to_owned(),
+            "-c".to_owned(),
+            "cli_auth_credentials_store=\"file\"".to_owned(),
+            "-c".to_owned(),
+            "model_provider=\"openai\"".to_owned(),
+        ],
         Duration::from_secs(12),
         "session-tracker",
         "1.0",
+        profile,
     )
     .map_err(|_| "blocked_preflight")?;
     if !fetched.account.subscription_included() {
@@ -188,8 +201,8 @@ fn inspect(cli: &Path) -> Result<(GetAccountRateLimitsResponse, LocalSessionId),
     Ok((usage, scope))
 }
 
-fn inspect_result(cli: &Path) -> Value {
-    match inspect(cli) {
+fn inspect_result(cli: &Path, profile: &Path) -> Value {
+    match inspect(cli, profile) {
         Ok((usage, scope)) => {
             let Some(read_at) = now() else {
                 return json!({"status":"blocked_preflight"});
@@ -198,7 +211,9 @@ fn inspect_result(cli: &Path) -> Value {
                 return json!({"status":"blocked_account"});
             };
             let status = match codex_usage_gate(&usage, reported, read_at, read_at) {
-                UsageGate::Ready => local_ping_preflight(cli, None).err().unwrap_or("ready"),
+                UsageGate::Ready => local_ping_preflight(cli, profile, Some(profile))
+                    .err()
+                    .unwrap_or("ready"),
                 UsageGate::SkipLimitReached => "skipped_limit",
                 UsageGate::BlockIdentity => "blocked_account",
                 UsageGate::BlockCreditsAvailable => "blocked_billing",
@@ -214,28 +229,38 @@ fn inspect_result(cli: &Path) -> Value {
 /// even with --ignore-user-config and project_doc_max_bytes=0. It may
 /// contain unrelated private instructions and is never needed here.
 /// Test presence only; do not open, move, or rewrite either file.
-fn instructions_are_absent(home: &Path) -> bool {
-    home.is_absolute()
+fn instructions_are_absent(profile: &Path) -> bool {
+    profile.is_absolute()
         && ["AGENTS.override.md", "AGENTS.md"].iter().all(|name| {
-            matches!(home.join(".codex").join(name).symlink_metadata(),
+            matches!(profile.join(name).symlink_metadata(),
             Err(error) if error.kind() == io::ErrorKind::NotFound)
         })
 }
 
-fn global_instructions_absent() -> bool {
-    // The Swift host supplies HOME from the OS user; the child receives
-    // that same value. Missing HOME is not permission to skip the gate.
-    std::env::var_os("HOME")
-        .as_deref()
-        .map(Path::new)
-        .is_some_and(instructions_are_absent)
+/// Only the app's explicit, private profile can be used to inspect or send
+/// through the ping runner. A missing or invalid profile never uses ~/.codex.
+fn private_profile(path: PathBuf) -> Option<PathBuf> {
+    if !path.is_absolute()
+        || path.canonicalize().ok().as_ref() != Some(&path)
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o777 == 0o700)
+    {
+        return None;
+    }
+    Some(path)
 }
 
 /// A ready preview must pass the same local safeguards as dispatch. Keep
 /// quota evaluation first so an exhausted account still skips quietly.
-fn local_ping_preflight(cli: &Path, cwd: Option<&Path>) -> Result<(), &'static str> {
+fn local_ping_preflight(
+    cli: &Path,
+    profile: &Path,
+    cwd: Option<&Path>,
+) -> Result<(), &'static str> {
     let Some((true, version)) = run(
         cli,
+        profile,
         &["--version".to_owned()],
         None,
         cwd,
@@ -257,7 +282,7 @@ fn local_ping_preflight(cli: &Path, cwd: Option<&Path>) -> Result<(), &'static s
             return Err("blocked_managed_config");
         }
     }
-    if !global_instructions_absent() {
+    if !instructions_are_absent(profile) {
         return Err("blocked_instructions");
     }
     Ok(())
@@ -265,6 +290,7 @@ fn local_ping_preflight(cli: &Path, cwd: Option<&Path>) -> Result<(), &'static s
 
 fn dispatch(
     cli: PathBuf,
+    profile: &Path,
     cwd: PathBuf,
     ledger_path: PathBuf,
     request: Request,
@@ -301,7 +327,7 @@ fn dispatch(
     let Ok(ledger) = PingLedger::open(&ledger_path) else {
         return ("blocked_storage", None);
     };
-    let (usage, reported_scope) = match inspect(&cli) {
+    let (usage, reported_scope) = match inspect(&cli, profile) {
         Ok(pair) => pair,
         Err(reason) => return (reason, None),
     };
@@ -321,7 +347,7 @@ fn dispatch(
         UsageGate::BlockCreditsAvailable => return ("blocked_billing", None),
         UsageGate::BlockUnverified => return ("blocked_preflight", None),
     }
-    if let Err(reason) = local_ping_preflight(&cli, Some(&cwd)) {
+    if let Err(reason) = local_ping_preflight(&cli, profile, Some(&cwd)) {
         return (reason, None);
     }
     let chosen = match ledger.reserve(PingProvider::Codex, &scope, request.scheduled_at) {
@@ -339,6 +365,7 @@ fn dispatch(
     // ambiguous reply or if writing the initial local chat receipt fails.
     let Some((true, output)) = run(
         &cli,
+        profile,
         &args,
         Some(message.as_bytes()),
         Some(&cwd),
@@ -363,10 +390,17 @@ fn dispatch(
 
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let Some(profile) = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .and_then(private_profile)
+    else {
+        println!("{}", json!({"status":"blocked_setup"}));
+        return;
+    };
     if let [mode, cli] = args.as_slice()
         && mode == "--inspect"
     {
-        println!("{}", inspect_result(Path::new(cli)));
+        println!("{}", inspect_result(Path::new(cli), &profile));
         return;
     }
     let mut bytes = Vec::new();
@@ -379,6 +413,7 @@ fn main() {
     let result = match (args.as_slice(), request) {
         ([cli, cwd, ledger], Some(request)) => dispatch(
             PathBuf::from(cli),
+            &profile,
             PathBuf::from(cwd),
             PathBuf::from(ledger),
             request,
@@ -410,9 +445,9 @@ mod tests {
     fn global_codex_instructions_block_transport_without_editing_the_file() {
         let workspace =
             std::env::temp_dir().join(format!("ping-instructions-test-{}", std::process::id()));
-        std::fs::create_dir_all(workspace.join(".codex")).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
         assert!(instructions_are_absent(&workspace));
-        let path = workspace.join(".codex/AGENTS.md");
+        let path = workspace.join("AGENTS.md");
         std::fs::write(&path, "private test fixture").unwrap();
         assert!(!instructions_are_absent(&workspace));
         assert_eq!(

@@ -13,11 +13,12 @@ use std::{
 // it has no network support or files from a real Codex account.
 const CASSETTE: &str = r#"#!/usr/bin/python3
 from pathlib import Path
-import json, sys, time
+import json, os, sys, time
 args=sys.argv[1:]
+assert os.environ.get("CODEX_HOME")==str(Path(__file__).parent/"profile")
 if args == ["--version"]:
  print("codex-cli 0.166.0")
-elif args == ["app-server"]:
+elif args == ["app-server", "-c", 'cli_auth_credentials_store="file"', "-c", 'model_provider="openai"']:
  for line in sys.stdin:
   req=json.loads(line)
   if "id" not in req: continue
@@ -37,6 +38,7 @@ elif args[0]=="exec":
  assert args[-1]=="-"
  assert "--last" not in args
  assert "--ignore-user-config" in args
+ assert 'cli_auth_credentials_store="file"' in args
  assert "--strict-config" in args
  assert sys.stdin.readline().rstrip()=="Reply only OK."
  thread="69ab3d21-507e-4d18-9011-8ab54bcb1881"
@@ -55,8 +57,10 @@ else: raise AssertionError(args)
 
 #[test]
 fn account_locked_first_and_resume_are_single_attempt_with_quiet_quota_skip() {
-    let root =
-        std::env::temp_dir().join(format!("tracker-cli-send-fixture-{}", std::process::id()));
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("tracker-cli-send-fixture-{}", std::process::id()));
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -68,6 +72,11 @@ fn account_locked_first_and_resume_are_single_attempt_with_quiet_quota_skip() {
     let work = root.join("empty");
     let ledger = root.join("ledger");
     let cli = root.join("codex");
+    let profile = root.join("profile");
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    // Unrelated host instructions must not take part in the ping.
+    fs::create_dir(root.join(".codex")).unwrap();
+    fs::write(root.join(".codex/AGENTS.md"), b"fixture only").unwrap();
     DirBuilder::new().mode(0o700).create(&work).unwrap();
     DirBuilder::new().mode(0o700).create(&ledger).unwrap();
     fs::write(&cli, CASSETTE).unwrap();
@@ -82,6 +91,7 @@ fn account_locked_first_and_resume_are_single_attempt_with_quiet_quota_skip() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ais-codex-cli-ping"))
             .args([&cli, &work, &ledger])
             .env("HOME", &root)
+            .env("CODEX_HOME", &profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -102,6 +112,24 @@ fn account_locked_first_and_resume_are_single_attempt_with_quiet_quota_skip() {
             .to_owned()
     };
 
+    let missing_profile = Command::new(env!("CARGO_BIN_EXE_ais-codex-cli-ping"))
+        .arg("--inspect")
+        .arg(&cli)
+        .env("HOME", &root)
+        .env_remove("CODEX_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&missing_profile.stdout).unwrap()["status"],
+        "blocked_setup"
+    );
+    fs::write(
+        profile.join("AGENTS.md"),
+        b"private profile must stay empty",
+    )
+    .unwrap();
+    assert_eq!(attempt(now - 3, scope.as_str()), "blocked_instructions");
+    fs::remove_file(profile.join("AGENTS.md")).unwrap();
     assert_eq!(attempt(now - 3, other.as_str()), "blocked_account");
     assert_eq!(attempt(now - 3, scope.as_str()), "delivered");
     assert_eq!(attempt(now - 3, scope.as_str()), "already_attempted");

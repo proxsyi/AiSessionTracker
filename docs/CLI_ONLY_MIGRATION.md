@@ -61,13 +61,19 @@ usage only when the ranking is supported by current provider evidence.
   same conversation identity with an empty advertised tool catalog. The same
   test proved that the CLI includes the global instruction file even with
   `--ignore-user-config`, while project instructions were suppressed. The
-  candidate therefore blocks sending if that global file is present instead of
-  altering the user's setup. This can be reopened with a documented no-global-
-  instructions switch or a user-approved dedicated CLI profile.
+  runner therefore requires the app-owned, separately signed-in Codex profile
+  for both its preflight and send, never the host profile. The isolated profile
+  keeps its own local conversations and uses the file credential backend; the
+  runner still blocks if that profile contains global instructions. The
+  read-only combined usage view can still use the user's existing CLI sign-in.
+  Live sign-in and scheduled delivery on the isolated profile remain unverified.
 - Anthropic's built-in usage reader reports session and all-model weekly limits.
   It does not attest that separately billed usage credits are disabled. A
   positive preflight for that setting is still required to enable automatic
   sends; a low usage percentage alone is not permission to incur charges.
+  Codex's credits snapshot likewise does not prove automatic credit purchases
+  are disabled. The tested CLI exposes no per-turn no-credits option. Scheduled
+  sends remain disconnected until provider billing safeguards are established.
 - A live exhausted allowance is a quiet skip. Auto model ranking cannot rely on
   names or model catalog ordering as usage evidence. The final scheduler, live
   delivery in both exact chats, UI parity, and installable candidate are not signed off.
