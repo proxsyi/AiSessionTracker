@@ -42,6 +42,8 @@ public final class GPTFeatureState: ObservableObject {
     let history: UsageHistoryStore
     private let fixtureOnly: Bool
     private let sideBySideOfflineMode: Bool
+    private let terminalMetadataOnly: Bool
+    private let terminalMetadataDiagnostic: Bool
     /// Keep production app-server I/O opt-in until behavior and UI parity gates pass.
     private let codexAppServerEnabled: Bool
     static func codexLoginAllowed(
@@ -65,19 +67,24 @@ public final class GPTFeatureState: ObservableObject {
         settings: settings,
         history: history,
         updatesEnabled: false,
-        codexAppServerUsageProvider: codexAppServerEnabled && !sideBySideOfflineMode ? { [codexAppServerSource] in
+        codexAppServerUsageProvider: terminalMetadataOnly ? {
+            await CodexTerminalMetadataSource.usage()
+        } : (codexAppServerEnabled && !sideBySideOfflineMode ? { [codexAppServerSource] in
             await codexAppServerSource?.fetchUsageSnapshot()
-        } : nil,
-        codexCatalogProvider: codexAppServerEnabled && !sideBySideOfflineMode ? codexAppServerSource.map { source in
+        } : nil),
+        codexCatalogProvider: terminalMetadataOnly ? {
+            await CodexTerminalMetadataSource.models()
+        } : (codexAppServerEnabled && !sideBySideOfflineMode ? codexAppServerSource.map { source in
             { await source.fetchModelCatalog() }
-        } : nil,
-        scheduleRefreshes: !fixtureOnly && !sideBySideOfflineMode,
+        } : nil),
+        scheduleRefreshes: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataDiagnostic,
+        terminalMetadataOnly: terminalMetadataOnly,
         fixtureOnly: fixtureOnly,
         networkActionsEnabled: !sideBySideOfflineMode,
-        notificationPermissionEnabled: !sideBySideOfflineMode
+        notificationPermissionEnabled: !sideBySideOfflineMode && !terminalMetadataOnly
     )
     private func makeSIWCPlanPingSender() -> CodexSessionPinger.PlanPingSender? {
-        guard !fixtureOnly, !sideBySideOfflineMode else { return nil }
+        guard !fixtureOnly, !sideBySideOfflineMode, !terminalMetadataOnly else { return nil }
         let sender: CodexSessionPinger.PlanPingSender = { message in
             try await SIWCOAuthFlow.shared.sendScheduledPing(message: message)
         }
@@ -86,7 +93,7 @@ public final class GPTFeatureState: ObservableObject {
 
     lazy var codexSessionPinger = CodexSessionPinger(
         settings: settings,
-        hostAllowsPinging: !fixtureOnly && !sideBySideOfflineMode,
+        hostAllowsPinging: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataOnly,
         defaultsOverride: fixtureDefaults,
         refreshUsage: { [weak self] in
             await self?.appState.refreshUsageIfStale()
@@ -101,14 +108,18 @@ public final class GPTFeatureState: ObservableObject {
         fixtureOnly: Bool = false,
         historyFileURL: URL? = nil,
         sideBySideOfflineMode: Bool = false,
-        codexAppServerEnabled: Bool = false
+        codexAppServerEnabled: Bool = false,
+        terminalMetadataOnly: Bool = false,
+        terminalMetadataDiagnostic: Bool = false
     ) {
         self.init(
             fixtureOnly: fixtureOnly,
             codexAppServerSource: codexAppServerEnabled && !fixtureOnly ? .production() : nil,
             historyFileURL: historyFileURL,
             sideBySideOfflineMode: sideBySideOfflineMode,
-            codexAppServerEnabled: codexAppServerEnabled
+            codexAppServerEnabled: codexAppServerEnabled,
+            terminalMetadataOnly: terminalMetadataOnly,
+            terminalMetadataDiagnostic: terminalMetadataDiagnostic
         )
     }
 
@@ -118,10 +129,14 @@ public final class GPTFeatureState: ObservableObject {
         historyFileURL: URL? = nil,
         sideBySideOfflineMode: Bool = false,
         defaultsOverride: UserDefaults? = nil,
-        codexAppServerEnabled: Bool = false
+        codexAppServerEnabled: Bool = false,
+        terminalMetadataOnly: Bool = false,
+        terminalMetadataDiagnostic: Bool = false
     ) {
         self.fixtureOnly = fixtureOnly
         self.sideBySideOfflineMode = sideBySideOfflineMode
+        self.terminalMetadataOnly = terminalMetadataOnly
+        self.terminalMetadataDiagnostic = terminalMetadataDiagnostic
         self.codexAppServerEnabled = codexAppServerEnabled
         self.codexAppServerSource = codexAppServerSource
         let defaults: UserDefaults?
@@ -137,7 +152,7 @@ public final class GPTFeatureState: ObservableObject {
         self.fixtureDefaults = defaults
         self.settings = SettingsStore(
             defaultsOverride: defaults,
-            usesKeychain: !fixtureOnly && !sideBySideOfflineMode,
+            usesKeychain: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataOnly,
             fixtureOnly: fixtureOnly
         )
         self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : historyFileURL)
@@ -231,6 +246,7 @@ public final class GPTFeatureState: ObservableObject {
     }
 
     public func modelCatalogReport() async -> String {
+        if terminalMetadataOnly { return "Use the local Codex model picker for terminal-only builds." }
         if fixtureOnly { return "Fixture-only preview: live model catalog reads are disabled." }
         if sideBySideOfflineMode { return "Offline side-by-side test: live model catalog reads are disabled." }
         do {
@@ -291,6 +307,11 @@ public final class GPTFeatureState: ObservableObject {
             return String(decoding: try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), as: UTF8.self)
         } catch { return "Verification failed: \(error.localizedDescription)" }
     }
+
+    public var terminalMetadataConnected: Bool { appState.usage?.tracks.isEmpty == false }
+    public var terminalMetadataRefreshing: Bool { appState.isRefreshingUsage }
+    public var terminalMetadataError: String? { appState.usageError }
+    public var terminalModelCount: Int { settings.availablePingModels.filter(\.isWorkMode).count }
 
     public func sessionTimingSnapshot(now: Date) -> [String: Any] {
         let pinger = codexSessionPinger

@@ -23,9 +23,17 @@ enum CombinedAppRuntime {
         bundleIdentifier == sideBySideCandidateBundleIdentifier
     }
 
+    static func usesTerminalMetadata(bundleIdentifier: String?, arguments: [String]) -> Bool {
+        bundleIdentifier == sideBySideCandidateBundleIdentifier
+            && arguments.contains("--terminal-metadata")
+            && arguments.contains("--allow-live-provider-actions")
+            && !arguments.contains("--offline-side-by-side-test")
+    }
+
     static func shouldReadStoredCredentials(bundleIdentifier: String?, arguments: [String]) -> Bool {
         !isFixturePreview(bundleIdentifier: bundleIdentifier)
             && !isOfflineSideBySideTest(bundleIdentifier: bundleIdentifier, arguments: arguments)
+            && !usesTerminalMetadata(bundleIdentifier: bundleIdentifier, arguments: arguments)
     }
 
     static func sideBySideClaudeUsage(observedAt: Date = Date()) -> ClaudeUsage {
@@ -131,6 +139,7 @@ enum CombinedAppRuntime {
     static func shouldConfigureNotifications(bundleIdentifier: String?, arguments: [String]) -> Bool {
         !isFixturePreview(bundleIdentifier: bundleIdentifier)
             && !isOfflineSideBySideTest(bundleIdentifier: bundleIdentifier, arguments: arguments)
+            && !usesTerminalMetadata(bundleIdentifier: bundleIdentifier, arguments: arguments)
     }
 
     static func configureNotificationsIfAllowed(

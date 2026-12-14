@@ -80,6 +80,7 @@ final class AppState: ObservableObject {
     private let fixturePingSender: FixturePingSender?
     private let notificationHandler: PingNotificationHandler?
     private let usageRefreshOverride: UsageRefreshOverride?
+    private let terminalMetadataOnly: Bool
     /// Offline Claude observed-catalog playback (nil in production).
     /// A non-empty result replaces only `observedModels`; nil/empty
     /// keeps prior rows, the stored pin, and `availableModels`.
@@ -87,7 +88,7 @@ final class AppState: ObservableObject {
     var isOfflineFixture: Bool {
         scheduledDecisionProvider != nil || fixturePingSender != nil ||
             usageRefreshOverride != nil || notificationHandler != nil ||
-            claudeCatalogProvider != nil
+            claudeCatalogProvider != nil || terminalMetadataOnly
     }
 
     static func fixtureSystemActionsAllowed(isOfflineFixture: Bool) -> Bool {
@@ -100,6 +101,8 @@ final class AppState: ObservableObject {
          fixturePingSender: FixturePingSender? = nil,
          notificationHandler: PingNotificationHandler? = nil,
          usageRefreshOverride: UsageRefreshOverride? = nil,
+         terminalMetadataOnly: Bool = false,
+         terminalMetadataDiagnostic: Bool = false,
          claudeCatalogProvider: (() async -> [ClaudeObservedModel]?)? = nil) {
         self.settings = settings
         self.stats = stats
@@ -109,6 +112,7 @@ final class AppState: ObservableObject {
         self.fixturePingSender = fixturePingSender
         self.notificationHandler = notificationHandler
         self.usageRefreshOverride = usageRefreshOverride
+        self.terminalMetadataOnly = terminalMetadataOnly
         self.claudeCatalogProvider = claudeCatalogProvider
         if Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) {
             let installed = WakeSupport.isInstalled
@@ -119,6 +123,10 @@ final class AppState: ObservableObject {
             wakeTestResult = WakeSupport.lastTestResult
         } else {
             wakeSupportStatus = "System wake actions are disabled in the fixture-only preview."
+        }
+        if terminalMetadataOnly {
+            if !terminalMetadataDiagnostic { scheduleUsageRefreshes() }
+            return
         }
         guard !isOfflineFixture else { return }
         scheduler.onFire = { [weak self] in
@@ -752,6 +760,19 @@ final class AppState: ObservableObject {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         defer { isRefreshingUsage = false }
+        if terminalMetadataOnly {
+            do {
+                usage = try await ClaudeTerminalMetadataSource.usage()
+                usageError = nil
+            } catch {
+                usage = nil
+                usageError = error.localizedDescription
+            }
+            if let models = await ClaudeTerminalMetadataSource.models(), !models.isEmpty {
+                observedModels = models
+            }
+            return
+        }
         if let usageRefreshOverride {
             // Offline fixture refresh: no usage API, service-status,
             // or model-list traffic; history files untouched.
