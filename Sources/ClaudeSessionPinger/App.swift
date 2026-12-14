@@ -262,7 +262,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stats: stats,
             appState: appState,
             gptFeature: gptFeature,
-            selection: selection
+            selection: selection,
+            terminalPings: terminalPings
         )
         installSettingsShortcut()
         observeMenuShortcutSetting()
@@ -294,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // to macOS accessibility tools. Production launches remain accessory
         // menu-bar apps because this method only runs with the test argument.
         NSApp.setActivationPolicy(.regular)
-        let root = CombinedMenuBarContentView(gptFeature: gptFeature)
+        let root = CombinedMenuBarContentView(gptFeature: gptFeature, terminalPings: terminalPings)
             .environmentObject(settings)
             .environmentObject(stats)
             .environmentObject(appState)

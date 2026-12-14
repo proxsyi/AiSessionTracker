@@ -126,6 +126,8 @@ final class CombinedTerminalPingController: ObservableObject {
         timers[provider]?.apply(choice.timerConfiguration)
     }
 
+    func nextFireDate(for provider: Provider) -> Date? { timers[provider]?.nextFireDate }
+
     func disable(_ provider: Provider) {
         generations[provider, default: 0] += 1
         defaults.removeObject(forKey: key(provider))

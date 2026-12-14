@@ -17,6 +17,8 @@ The standalone Claude and GPT branches are retained for history. The combined ap
 
 ## CLI connections
 
+Open Settings for the original System, Claude, Codex, and Menu Bar controls. Claude and Codex each have their own General, Usage, Alerts, and App tabs. Their General tabs contain CLI sign-in, model selection, and scheduling. ChatGPT web, automatic start, wake support, alerts, and weekly history are marked unavailable where the local CLI build does not support them.
+
 - **Claude Code:** Install the official CLI and sign in with your Claude subscription. The app can read account limits and list models without sending a prompt.
 - **Codex:** Install the official CLI and sign in with your ChatGPT subscription to read usage. Use **Connect Codex** in Session Tracker Settings to sign in to the separate local profile for scheduled pings. It can use the same subscription, but it keeps ping conversations and configuration separate from everyday Codex work.
 - **Scheduled pings:** Off until you choose a model, add times, confirm credits are off for that account, and enable the schedule. They run while Session Tracker is running. Exhausted limits skip quietly. Automatic lowest-usage selection, wake-from-sleep support for the CLI schedules, and live delivery are not release-verified.

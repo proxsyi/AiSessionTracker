@@ -2,6 +2,7 @@
 
 ## Unreleased: combined CLI build
 
+- Restore the Settings layout and place terminal sign-in, model and schedule controls under each provider. Show next scheduled times from the CLI timers without enabling legacy ping routes.
 - Read Claude Code and Codex usage windows and model catalogs through their installed CLIs without sending prompts.
 - Add separate opt-in daily schedules, account-bound credit confirmation, and an isolated Codex sign-in for the dedicated ping conversation.
 - Reserve each scheduled slot before dispatch. Skip exhausted limits quietly and never retry an uncertain delivery automatically.

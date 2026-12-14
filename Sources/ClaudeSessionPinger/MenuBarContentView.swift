@@ -8,11 +8,13 @@ struct MenuBarContentView: View {
     @EnvironmentObject var settings: SettingsStore
     @State private var now = Date()
     let embedded: Bool
+    let terminalSchedule: (() -> Date?)?
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    init(embedded: Bool = false) {
+    init(embedded: Bool = false, terminalSchedule: (() -> Date?)? = nil) {
         self.embedded = embedded
+        self.terminalSchedule = terminalSchedule
     }
 
     @ViewBuilder
@@ -23,7 +25,7 @@ struct MenuBarContentView: View {
                     menuCard { updateBanner(update) }
                 }
                 menuCard { usageSection }
-                menuCard { serviceStatusSection }
+                if terminalSchedule == nil { menuCard { serviceStatusSection } }
                 if settings.showNextPossibleCountdown || settings.showScheduledCountdown {
                     menuCard { countdownSection }
                 }
@@ -266,16 +268,24 @@ struct MenuBarContentView: View {
             countdown: primaryCountdownText,
             secondary: secondaryCountdownText
         ) {
-            Button(appState.status == .sending ? "Sending\u{2026}" : "Ping now") {
-                appState.pingNow()
+            if terminalSchedule == nil {
+                Button(appState.status == .sending ? "Sending\u{2026}" : "Ping now") {
+                    appState.pingNow()
+                }
+                .claudePrimaryButton()
+                .disabled(appState.status == .sending)
             }
-            .claudePrimaryButton()
-            .disabled(appState.status == .sending)
         }
     }
 
     private var nextPossibleSessionDate: Date? {
-        appState.nextPossibleSessionDate(now: now)
+        if terminalSchedule != nil {
+            guard let usage = appState.usage,
+                  let session = usage.sessionPercent, let weekly = usage.weeklyPercent else { return nil }
+            if weekly >= 100 { return usage.weeklyResetsAt }
+            return session >= 100 ? usage.sessionResetsAt : now
+        }
+        return appState.nextPossibleSessionDate(now: now)
     }
 
     private var effectiveCountdownFocus: CountdownFocus {
@@ -294,12 +304,17 @@ struct MenuBarContentView: View {
             : "Next scheduled session in"
     }
 
+    private var nextScheduledSessionDate: Date? {
+        if let terminalSchedule { return terminalSchedule() }
+        return appState.nextFireDate
+    }
+
     private var primaryCountdownText: String {
         guard settings.showNextPossibleCountdown || settings.showScheduledCountdown else { return "Hidden" }
         let date = effectiveCountdownFocus == .nextPossible
             ? nextPossibleSessionDate
-            : appState.nextFireDate
-        guard let date else { return effectiveCountdownFocus == .scheduled ? "Off" : "Now" }
+            : nextScheduledSessionDate
+        guard let date else { return effectiveCountdownFocus == .scheduled ? "Off" : (terminalSchedule != nil ? "Unknown" : "Now") }
         if date.timeIntervalSince(now) <= 1 { return "Now" }
         return durationText(until: date)
     }
@@ -307,7 +322,7 @@ struct MenuBarContentView: View {
     private var secondaryCountdownText: String? {
         if effectiveCountdownFocus == .nextPossible,
            settings.showScheduledCountdown,
-           let scheduled = appState.nextFireDate {
+           let scheduled = nextScheduledSessionDate {
             let time = scheduled.formatted(date: .omitted, time: .shortened)
             return "Scheduled session in \(durationText(until: scheduled)) · \(time)"
         }
