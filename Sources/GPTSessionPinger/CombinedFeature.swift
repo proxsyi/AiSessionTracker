@@ -311,7 +311,12 @@ public final class GPTFeatureState: ObservableObject {
     public var terminalMetadataConnected: Bool { appState.usage?.tracks.isEmpty == false }
     public var terminalMetadataRefreshing: Bool { appState.isRefreshingUsage }
     public var terminalMetadataError: String? { appState.usageError }
-    public var terminalModelCount: Int { settings.availablePingModels.filter(\.isWorkMode).count }
+    public var terminalModelChoices: [(id: String, title: String)] {
+        settings.availablePingModels
+            .filter { $0.isWorkMode && $0.discoveredViaRust }
+            .map { ($0.slug, $0.title) }
+    }
+    public var terminalModelCount: Int { terminalModelChoices.count }
 
     public func sessionTimingSnapshot(now: Date) -> [String: Any] {
         let pinger = codexSessionPinger

@@ -61,6 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminalMetadataDiagnostic: AppDelegate.terminalMetadataDiagnostic
     )
     lazy var appState = makeAppState()
+    lazy var terminalPings = CombinedTerminalPingController(available: CombinedAppRuntime.usesTerminalSchedules(
+        bundleIdentifier: Bundle.main.bundleIdentifier, arguments: ProcessInfo.processInfo.arguments
+    ))
     private var statusBarController: StatusBarController?
     private var settingsWindowController: SettingsWindowController?
     private var settingsShortcutMonitor: Any?
@@ -146,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await gptFeature.refresh()
                 let claudePingReadiness = try? await ClaudeTerminalMetadataSource.pingReadiness()
                 let report: [String: Any] = [
+                    "terminalSchedulingEnabled": terminalPings.available,
                     "claudeToolIsolationVerified": claudePingReadiness != nil,
                     "claudeWeeklyExhausted": claudePingReadiness?.usage.weeklyPercent == 100,
                     "claudeUsageAvailable": appState.usage != nil,
@@ -244,7 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stats: stats,
             appState: appState,
             gptFeature: gptFeature,
-            selection: selection
+            selection: selection,
+            terminalPings: terminalPings
         )
         statusBarController = StatusBarController(
             settings: settings,

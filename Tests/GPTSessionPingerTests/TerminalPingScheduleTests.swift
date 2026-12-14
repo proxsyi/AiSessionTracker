@@ -5,9 +5,11 @@ import TrackerDesignSystem
 final class TerminalPingScheduleTests: XCTestCase {
     @MainActor
     func testExplicitConsentAndSameSlotNeverRetriedAfterUnknownDelivery() async {
-        let due = Date(timeIntervalSince1970: 1000)
+        let due = Date(timeIntervalSince1970: 28_800)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
         var sent: [Date] = []
-        let schedule = TrackerTerminalPingSchedule(clock: { due + 19 }) { _, date in
+        let schedule = TrackerTerminalPingSchedule(clock: { due + 19 }, calendar: calendar) { _, date in
             sent.append(date)
             return .deliveryUnknown
         }
@@ -20,6 +22,8 @@ final class TerminalPingScheduleTests: XCTestCase {
         schedule.apply(.init(slots: slots, expectedAccount: account, confirmedUseOfIncludedAllowance: true))
         let expired = await schedule.fire(due: due - 130)
         XCTAssertEqual(expired, .quietSkip)
+        let unrelated = await schedule.fire(due: due - 60)
+        XCTAssertEqual(unrelated, .quietSkip)
         let fired = await schedule.fire(due: due)
         XCTAssertEqual(fired, .deliveryUnknown)
         let repeatResult = await schedule.fire(due: due)

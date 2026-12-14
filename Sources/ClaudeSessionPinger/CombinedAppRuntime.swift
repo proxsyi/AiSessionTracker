@@ -30,6 +30,12 @@ enum CombinedAppRuntime {
             && !arguments.contains("--offline-side-by-side-test")
     }
 
+    static func usesTerminalSchedules(bundleIdentifier: String?, arguments: [String]) -> Bool {
+        usesTerminalMetadata(bundleIdentifier: bundleIdentifier, arguments: arguments)
+            && arguments.contains("--terminal-ping-schedules")
+            && !arguments.contains("--verify-terminal-metadata")
+    }
+
     static func shouldReadStoredCredentials(bundleIdentifier: String?, arguments: [String]) -> Bool {
         !isFixturePreview(bundleIdentifier: bundleIdentifier)
             && !isOfflineSideBySideTest(bundleIdentifier: bundleIdentifier, arguments: arguments)

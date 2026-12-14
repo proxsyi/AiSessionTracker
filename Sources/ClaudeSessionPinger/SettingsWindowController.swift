@@ -11,6 +11,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let appState: AppState
     private let gptFeature: GPTFeatureState
     private let selection: CombinedSelectionStore
+    private let terminalPings: CombinedTerminalPingController
     private var deactivationObserver: TrackerNotificationObservation?
 
     init(
@@ -18,13 +19,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stats: StatsStore,
         appState: AppState,
         gptFeature: GPTFeatureState,
-        selection: CombinedSelectionStore
+        selection: CombinedSelectionStore,
+        terminalPings: CombinedTerminalPingController
     ) {
         self.settings = settings
         self.stats = stats
         self.appState = appState
         self.gptFeature = gptFeature
         self.selection = selection
+        self.terminalPings = terminalPings
         super.init()
         appState.requestShowSettings = { [weak self] in
             self?.show()
@@ -81,6 +84,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             .environmentObject(stats)
             .environmentObject(appState)
             .environmentObject(selection)
+            .environmentObject(terminalPings)
         let hosting = NSHostingController(rootView: rootView)
         let newWindow = NSWindow(contentViewController: hosting)
         newWindow.title = "Settings"
