@@ -367,8 +367,10 @@ fn main() {
                 &executable,
                 child_args,
                 Duration::from_secs(input.timeout_secs),
-                env!("CARGO_PKG_NAME"),
-                env!("CARGO_PKG_VERSION"),
+                ai_session_tracker_core::process::AllowanceClientIdentity {
+                    name: env!("CARGO_PKG_NAME"),
+                    version: env!("CARGO_PKG_VERSION"),
+                },
                 expected_account_scope,
                 clock,
                 &codex_home,

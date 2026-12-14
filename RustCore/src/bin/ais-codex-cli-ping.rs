@@ -1,6 +1,7 @@
 //! One guarded Codex terminal ping. The host owns scheduling.
 //! Input is bounded JSON on stdin; the CLI prompt is never passed on argv.
 
+use ai_session_tracker_core::cli_child::{epoch_seconds as now, restricted_command, run_bounded};
 use ai_session_tracker_core::cli_ping::{
     LocalSessionId, UsageGate, VERIFIED_CODEX_VERSION, account_scope, codex_arguments,
     codex_usage_gate,
@@ -11,12 +12,10 @@ use ai_session_tracker_core::{Provider, codex::GetAccountRateLimitsResponse};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -30,38 +29,6 @@ struct Request {
     message: Option<String>,
 }
 
-struct RunningChild(Child);
-
-impl Drop for RunningChild {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn now() -> Option<i64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs()
-        .try_into()
-        .ok()
-}
-
-fn command(cli: &Path, profile: &Path) -> Command {
-    let mut command = Command::new(cli);
-    command
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-        .env("CODEX_HOME", profile)
-        .stderr(Stdio::null());
-    if let Some(home) = std::env::var_os("HOME") {
-        command.env("HOME", home);
-    }
-    command
-}
-
-/// Read bounded output even if the peer does not exit, and reap on timeout.
 fn run(
     cli: &Path,
     profile: &Path,
@@ -70,44 +37,15 @@ fn run(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<(bool, Vec<u8>)> {
-    let mut cmd = command(cli, profile);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
+    let mut cmd = restricted_command(cli);
+    cmd.args(args).env("CODEX_HOME", profile);
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.env("HOME", home);
+    }
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
-    let mut child = RunningChild(cmd.spawn().ok()?);
-    let mut stdout = child.0.stdout.take()?.take(262_145);
-    let (writer, reader) = std::sync::mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout.read_to_end(&mut bytes).ok().map(|_| bytes);
-        let _ = writer.send(result);
-    });
-    if let Some(stdin) = stdin {
-        child.0.stdin.take()?.write_all(stdin).ok()?;
-    }
-    let deadline = Instant::now() + timeout;
-    let bytes = reader
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()??;
-    if bytes.len() > 262_144 {
-        return None;
-    }
-    loop {
-        if let Some(status) = child.0.try_wait().ok()? {
-            return Some((status.success(), bytes));
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    run_bounded(cmd, stdin, timeout, 262_144)
 }
 
 fn completion(bytes: &[u8], expected: Option<&LocalSessionId>) -> Option<LocalSessionId> {

@@ -5,13 +5,14 @@ pub mod chatgpt;
 pub mod claude;
 pub mod claude_cli;
 pub mod claude_models;
+pub mod cli_child;
 pub mod cli_ping;
-pub mod ping_ledger;
 pub mod codex;
 pub mod discovery;
 pub mod history;
 pub mod picker;
 pub mod ping;
+pub mod ping_ledger;
 pub mod process;
 pub mod schedule;
 pub mod transport;
@@ -130,10 +131,10 @@ impl QuotaGate {
             if !matches!(quota.window, Window::Session | Window::Weekly) {
                 continue;
             }
-            if let Reading::Known(percent) = quota.remaining_at(now_unix, max_age_secs) {
-                if percent == 0.0 {
-                    return Self::Exhausted;
-                }
+            if let Reading::Known(percent) = quota.remaining_at(now_unix, max_age_secs)
+                && percent == 0.0
+            {
+                return Self::Exhausted;
             }
         }
         Self::NoConfirmedExhaustion

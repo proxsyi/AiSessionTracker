@@ -645,12 +645,20 @@ pub fn fetch_codex_allowance(
         executable,
         args,
         timeout,
-        client_name,
-        client_version,
+        AllowanceClientIdentity {
+            name: client_name,
+            version: client_version,
+        },
         expected_account_scope,
         clock,
         None,
     )
+}
+
+#[derive(Clone, Copy)]
+pub struct AllowanceClientIdentity<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
 }
 
 /// Read a bound allowance through the explicitly selected isolated
@@ -659,8 +667,7 @@ pub fn fetch_codex_allowance_with_codex_home(
     executable: &Path,
     args: &[String],
     timeout: Duration,
-    client_name: &str,
-    client_version: &str,
+    client: AllowanceClientIdentity<'_>,
     expected_account_scope: &str,
     clock: impl FnOnce() -> Option<i64>,
     codex_home: &Path,
@@ -672,8 +679,7 @@ pub fn fetch_codex_allowance_with_codex_home(
         executable,
         args,
         timeout,
-        client_name,
-        client_version,
+        client,
         expected_account_scope,
         clock,
         Some(codex_home),
@@ -684,8 +690,7 @@ fn fetch_codex_allowance_at(
     executable: &Path,
     args: &[String],
     timeout: Duration,
-    client_name: &str,
-    client_version: &str,
+    client: AllowanceClientIdentity<'_>,
     expected_account_scope: &str,
     clock: impl FnOnce() -> Option<i64>,
     codex_home: Option<&Path>,
@@ -700,8 +705,8 @@ fn fetch_codex_allowance_at(
         executable,
         args,
         timeout,
-        client_name,
-        client_version,
+        client.name,
+        client.version,
         codex_home,
     )?;
     if !account.subscription_included() {
@@ -1248,8 +1253,10 @@ for line in sys.stdin:
             &fake,
             &["allowancebound".to_string(), dump.display().to_string()],
             Duration::from_secs(10),
-            "ai-session-tracker-core",
-            "0.1.0",
+            AllowanceClientIdentity {
+                name: "ai-session-tracker-core",
+                version: "0.1.0",
+            },
             "acct-fixture",
             || Some(1_000),
             &profile_home,
@@ -1305,7 +1312,7 @@ for line in sys.stdin:
         // Strictly below OS pipe capacity (16 KiB on macOS): with a
         // wedged reader, cumulative writes within this bound can
         // never fill the pipe, so write_all cannot block.
-        assert!(MAX_OUTBOUND_BYTES < 16 * 1024);
+        const { assert!(MAX_OUTBOUND_BYTES < 16 * 1024) };
         // A line fits only entirely within the remaining budget…
         assert!(outbound_fits(0, MAX_OUTBOUND_BYTES - 1));
         assert!(!outbound_fits(0, MAX_OUTBOUND_BYTES));
