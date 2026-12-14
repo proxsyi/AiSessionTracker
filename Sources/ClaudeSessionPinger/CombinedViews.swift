@@ -234,7 +234,6 @@ struct CombinedMenuBarContentView: View {
         HStack {
             Button("Settings") {
                 appState.requestShowSettings?()
-                appState.requestClosePopover?()
             }
             .claudeGhostButton()
             Spacer()
