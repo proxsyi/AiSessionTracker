@@ -28,7 +28,7 @@ struct Request {
 }
 
 fn ping_message(message: Option<&str>) -> Option<&str> {
-    let value = message.unwrap_or("Reply only OK.").trim();
+    let value = message.unwrap_or(r#"Reply only "OK""#).trim();
     (!value.is_empty()
         && value.len() <= 512
         && !value.starts_with('/')
@@ -225,7 +225,7 @@ mod message_tests {
 
     #[test]
     fn message_defaults_and_rejects_cli_commands_or_controls() {
-        assert_eq!(ping_message(None), Some("Reply only OK."));
+        assert_eq!(ping_message(None), Some(r#"Reply only "OK""#));
         assert_eq!(ping_message(Some(" Reply READY. ")), Some("Reply READY."));
         assert_eq!(ping_message(Some(" /usage")), None);
         assert_eq!(ping_message(Some("First\nSecond")), None);

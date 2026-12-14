@@ -12,7 +12,7 @@ struct TerminalMenuPingButton: View {
             VStack(alignment: .leading, spacing: 4) {
                 Button(schedules.sendingNow.contains(provider) ? "Pinging…" : "Ping now") {
                     Task {
-                        await schedules.pingNow(provider, model: saved.model, message: saved.message ?? "Reply only OK.",
+                        await schedules.pingNow(provider, model: saved.model, message: saved.message ?? CombinedTerminalPingController.defaultPingMessage,
                             effort: saved.effort, confirmsIncludedOnly: true, expectedAccount: saved.account)
                     }
                 }

@@ -12,7 +12,7 @@ struct TerminalPingScheduleCard: View {
     let refreshingModels: Bool
 
     @State private var times: [TrackerScheduleTime] = [5, 10, 15, 20].map { .init(hour: $0, minute: 0) }
-    @State private var message = "Reply only OK."
+    @State private var message = CombinedTerminalPingController.defaultPingMessage
     @State private var effortOverride: String?
     @State private var confirmClaudeSchedule = false
     @State private var confirmManual = false
@@ -43,23 +43,19 @@ struct TerminalPingScheduleCard: View {
     private var activeDraftIsChanged: Bool {
         guard let saved else { return false }
         return selectedModel != saved.model || Set(draftSlots) != Set(saved.slots)
-            || draftMessage != (saved.message ?? "Reply only OK.") || effortChoice != saved.effort
+            || draftMessage != (saved.message ?? CombinedTerminalPingController.defaultPingMessage) || effortChoice != saved.effort
     }
 
     var body: some View {
         TrackerSettingsSection("Ping") {
             HStack {
                 Toggle("Schedule pings", isOn: Binding(
-                    get: { saved != nil },
-                    set: { enabled in
-                        if !enabled { schedules.disable(provider) }
-                        else if provider == .claude { confirmClaudeSchedule = true }
-                        else { enableSchedule() }
-                    }
+                    get: { schedules.scheduleRequested(provider) },
+                    set: { schedules.setScheduleRequested(provider, $0) }
                 ))
                 .fixedSize()
-                .disabled(busy || (saved == nil && (!validPing || !validTimes)))
-                .help("Enable pings at the times below; turning it off leaves the draft available.")
+                .disabled(busy)
+                .help("Prepare a daily schedule. Pings begin only after you save and the CLI account is verified.")
                 Spacer()
                 Button(refreshingModels ? "Refreshing…" : "Refresh models", action: refreshModels)
                     .disabled(refreshingModels)
@@ -93,6 +89,15 @@ struct TerminalPingScheduleCard: View {
                     set: { schedules.setAutoStart(provider, enabled: $0) }
                 ))
                 .help("Scheduled pings within five hours take priority.")
+            } else if schedules.scheduleRequested(provider) {
+                HStack {
+                    Button("Save schedule") {
+                        if provider == .claude { confirmClaudeSchedule = true }
+                        else { enableSchedule() }
+                    }
+                    .disabled(busy || !validPing || !validTimes)
+                    TrackerSettingsCaption("Not running until saved.")
+                }
             }
             Button(schedules.sendingNow.contains(provider) ? "Pinging…" : "Ping now") { confirmManual = true }
                 .disabled(!validPing || busy)
@@ -129,7 +134,7 @@ struct TerminalPingScheduleCard: View {
 
     private func load(_ saved: CombinedTerminalPingController.Saved) {
         times = saved.slots.map(\.trackerTime)
-        message = saved.message ?? "Reply only OK."
+        message = saved.message ?? CombinedTerminalPingController.defaultPingMessage
         effortOverride = saved.effort ?? ""
     }
 }

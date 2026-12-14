@@ -4,6 +4,33 @@ import XCTest
 
 final class CombinedTerminalPingControllerTests: XCTestCase {
     @MainActor
+    func testDefaultScheduleIsASetupPreferenceAndCannotArmByItself() async throws {
+        let name = "TerminalScheduleDefaults." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let space = URL(fileURLWithPath: "/unused-fixture", isDirectory: true)
+        func make() -> CombinedTerminalPingController {
+            .init(available: true, defaults: defaults, directory: { _ in .init(work: space, ledger: space) },
+                  readAccount: { _, _ in XCTFail("A preference does not verify accounts"); return nil },
+                  send: { _, _, _, _ in XCTFail("A preference does not send pings"); return .blocked })
+        }
+        let first = make()
+        XCTAssertTrue(first.scheduleRequested(.claude))
+        XCTAssertTrue(first.scheduleRequested(.codex))
+        XCTAssertTrue(first.saved.isEmpty)
+        XCTAssertNil(first.nextFireDate(for: .claude))
+        XCTAssertNil(first.nextFireDate(for: .codex))
+        first.setScheduleRequested(.claude, false)
+        let reopened = make()
+        XCTAssertFalse(reopened.scheduleRequested(.claude))
+        XCTAssertTrue(reopened.scheduleRequested(.codex))
+        reopened.setScheduleRequested(.claude, true)
+        XCTAssertTrue(reopened.scheduleRequested(.claude))
+        XCTAssertTrue(reopened.saved.isEmpty)
+        XCTAssertNil(reopened.nextFireDate(for: .claude))
+    }
+
+    @MainActor
     func testSchedulesAreSeparateAndRequireAccountBoundConsent() async {
         let suite = "TerminalSchedule." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

@@ -5,6 +5,8 @@ import TrackerDesignSystem
 
 @MainActor
 final class CombinedTerminalPingController: ObservableObject {
+    nonisolated static let defaultPingMessage = #"Reply only "OK""#
+
     enum Provider: String, CaseIterable {
         case claude, codex
         var label: String { self == .claude ? "Claude" : "Codex" }
@@ -60,6 +62,9 @@ final class CombinedTerminalPingController: ObservableObject {
     private static let wakeKey = "terminal-wake-enabled-v1"
 
     @Published private(set) var saved: [Provider: Saved] = [:]
+    /// A preference for the editor, not an armed schedule. Only explicit
+    /// Save plus a verified account creates a dispatchable Saved value.
+    @Published private(set) var scheduleDraftOff: Set<Provider> = []
     @Published private(set) var checking: Set<Provider> = []
     @Published private(set) var sendingNow: Set<Provider> = []
     @Published private(set) var notice: [Provider: String] = [:]
@@ -99,6 +104,9 @@ final class CombinedTerminalPingController: ObservableObject {
         refreshTerminalWakeStatus()
         wakeWasManaged = wakeEnabled
         for provider in Provider.allCases {
+            if defaults.bool(forKey: key(provider) + "-editor-off") {
+                scheduleDraftOff.insert(provider)
+            }
             timers[provider] = TrackerTerminalPingSchedule { [weak self] configuration, slot in
                 await self?.fire(provider, account: configuration.expectedAccount, slot: slot) ?? .blocked
             }
@@ -163,7 +171,7 @@ final class CombinedTerminalPingController: ObservableObject {
     }
 
     nonisolated static func normalizedMessage(_ text: String?) -> String? {
-        let trimmed = (text ?? "Reply only OK.").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (text ?? Self.defaultPingMessage).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 512,
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               !trimmed.hasPrefix("/") else { return nil }
@@ -196,6 +204,7 @@ final class CombinedTerminalPingController: ObservableObject {
         defaults.set(data, forKey: key(provider))
         setAutoStart(provider, enabled: false)
         saved[provider] = choice
+        setScheduleRequested(provider, true)
         notice[provider] = nil
         timers[provider]?.apply(choice.timerConfiguration)
     }
@@ -253,6 +262,22 @@ final class CombinedTerminalPingController: ObservableObject {
         case .deliveryUnknown: notice[provider] = "Ping delivery couldn’t be verified. It will not be retried."
         }
         return result
+    }
+
+    func scheduleRequested(_ provider: Provider) -> Bool {
+        available && !scheduleDraftOff.contains(provider)
+    }
+
+    func setScheduleRequested(_ provider: Provider, _ enabled: Bool) {
+        guard available else { return }
+        if enabled {
+            scheduleDraftOff.remove(provider)
+            defaults.removeObject(forKey: key(provider) + "-editor-off")
+        } else {
+            scheduleDraftOff.insert(provider)
+            defaults.set(true, forKey: key(provider) + "-editor-off")
+            disable(provider)
+        }
     }
 
     func nextFireDate(for provider: Provider) -> Date? { timers[provider]?.nextFireDate }
