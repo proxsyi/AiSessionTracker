@@ -318,6 +318,8 @@ public final class GPTFeatureState: ObservableObject {
         return (usage.fetchedAt, observedPercent(usage.rollingFiveHourTrack), observedPercent(usage.weeklyTrack))
     }
 
+    public var terminalCLIInstalled: Bool { CodexExecutableLocator.locate() != nil }
+
     public var terminalMetadataConnected: Bool { appState.usage?.tracks.isEmpty == false }
     public var terminalMetadataRefreshing: Bool { appState.isRefreshingUsage }
     public var terminalMetadataError: String? { appState.usageError }
