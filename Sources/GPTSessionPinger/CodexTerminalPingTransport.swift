@@ -125,11 +125,11 @@ public enum CodexTerminalScheduleEdge {
     }
 
     public static func send(workspace: URL, ledger: URL, model: String, account: UUID,
-                            slot: Date, consent: Bool) async -> TrackerTerminalPingSchedule.Result {
+                            slot: Date, consent: Bool, message: String? = nil) async -> TrackerTerminalPingSchedule.Result {
         guard consent, let transport = CodexTerminalPingTransport.candidate(workspace: workspace, ledger: ledger)
         else { return .blocked }
         let outcome = await transport.send(.init(model: model, effort: nil, account: account,
-            slot: slot, consent: consent, message: nil))
+            slot: slot, consent: consent, message: message))
         if outcome.quietSkip { return .quietSkip }
         switch outcome {
         case .delivered: return .sent

@@ -52,13 +52,18 @@ async function sendRequest() {
     chunks.push(chunk);
   }
   const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const keys = new Set(["accountScope", "model", "effort", "sessionId", "workspace", "creditsOffConfirmed", "scheduledAt"]);
+  const keys = new Set(["accountScope", "model", "effort", "sessionId", "workspace", "creditsOffConfirmed", "scheduledAt", "message"]);
   if (!value || Object.keys(value).some(key => !keys.has(key))
       || !uuid(value.accountScope) || !fullModelId(value.model)
       || (value.effort != null && !["low", "medium", "high", "xhigh", "max"].includes(value.effort))
       || (value.sessionId != null && !uuid(value.sessionId))
       || value.creditsOffConfirmed !== true || !Number.isSafeInteger(value.scheduledAt)
       || !freshSlot(value.scheduledAt) || typeof value.workspace !== "string" || !isAbsolute(value.workspace)) return null;
+  if (value.message === undefined) value.message = "Reply only OK.";
+  if (typeof value.message !== "string") return null;
+  value.message = value.message.trim();
+  if (!value.message || Buffer.byteLength(value.message) > 512 ||
+      /^\//u.test(value.message) || /[\p{Cc}\p{Cf}]/u.test(value.message)) return null;
   const folder = await lstat(value.workspace);
   if (!folder.isDirectory() || (folder.mode & 0o777) !== 0o700 || await realpath(value.workspace) !== value.workspace) return null;
   // The dedicated directory is intentionally empty. Local and ancestor
@@ -118,7 +123,7 @@ async function run() {
     yield { type: "user", message: { role: "user", content: "/usage" },
       session_id: "", parent_tool_use_id: null };
     if (request && await pingLatch) {
-      yield { type: "user", message: { role: "user", content: "Reply only OK." },
+      yield { type: "user", message: { role: "user", content: request.message },
         session_id: "", parent_tool_use_id: null };
     }
   };

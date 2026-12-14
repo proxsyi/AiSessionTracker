@@ -11,15 +11,17 @@ struct ClaudeTerminalPingTransport {
         let acknowledged_live_ping: Bool
         let model: String
         let effort: String?
+        let message: String?
 
         init(model: String, effort: String?, account: UUID, attestedAccount: UUID,
-             slot: Date, consent: Bool) {
+             slot: Date, consent: Bool, message: String? = nil) {
             scheduled_at = Int64(slot.timeIntervalSince1970.rounded(.down))
             account_scope = account.uuidString.lowercased()
             confirmed_credits_off_for = attestedAccount.uuidString.lowercased()
             acknowledged_live_ping = consent
             self.model = model
             self.effort = effort
+            self.message = message
         }
     }
 

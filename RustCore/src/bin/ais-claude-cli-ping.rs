@@ -24,6 +24,16 @@ struct Request {
     acknowledged_live_ping: bool,
     model: String,
     effort: Option<String>,
+    message: Option<String>,
+}
+
+fn ping_message(message: Option<&str>) -> Option<&str> {
+    let value = message.unwrap_or("Reply only OK.").trim();
+    (!value.is_empty()
+        && value.len() <= 512
+        && !value.starts_with('/')
+        && !value.chars().any(char::is_control))
+    .then_some(value)
 }
 
 fn private_directory(path: &Path) -> bool {
@@ -74,6 +84,9 @@ fn dispatch(
     {
         return "blocked_setup";
     }
+    let Some(message) = ping_message(request.message.as_deref()) else {
+        return "blocked_message";
+    };
     let Some(selected) = LocalSessionId::parse(&request.account_scope) else {
         return "blocked_account";
     };
@@ -142,7 +155,7 @@ fn dispatch(
     let input = json!({
         "accountScope": selected.as_str(), "creditsOffConfirmed": true,
         "workspace": workspace, "scheduledAt": request.scheduled_at, "model": request.model,
-        "effort": request.effort, "sessionId": previous.as_ref().map(LocalSessionId::as_str),
+        "effort": request.effort, "message": message, "sessionId": previous.as_ref().map(LocalSessionId::as_str),
     })
     .to_string();
     // Child re-checks same-account auth, effective tool isolation, and quota
@@ -204,4 +217,18 @@ fn main() {
         _ => "blocked_setup",
     };
     println!("{}", json!({"status":status}));
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::ping_message;
+
+    #[test]
+    fn message_defaults_and_rejects_cli_commands_or_controls() {
+        assert_eq!(ping_message(None), Some("Reply only OK."));
+        assert_eq!(ping_message(Some(" Reply READY. ")), Some("Reply READY."));
+        assert_eq!(ping_message(Some(" /usage")), None);
+        assert_eq!(ping_message(Some("First\nSecond")), None);
+        assert_eq!(ping_message(Some(&"é".repeat(257))), None);
+    }
 }

@@ -38,7 +38,7 @@ export function query({ prompt, options }) {
         usage: { input_tokens: 0, output_tokens: 0 },
         result: "Current session: 0% used\\nCurrent week (all models): " + week + "% used" + credits };
       const ping = await input.next();
-      if (ping.done || ping.value.message.content !== "Reply only OK.") throw Error("invalid ping");
+      if (ping.done || ping.value.message.content !== (options.resume ? "Reply with READY." : "Reply only OK.")) throw Error("invalid ping");
       appendFileSync(join(options.cwd, "attempts"), (options.resume ? "resume" : "first") + "\\n");
       writeFileSync(join(options.cwd, "session"), sessionID);
       yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "OK",
@@ -78,9 +78,12 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     assert.equal(run("credits-on").error, "blocked_preflight");
     assert.equal(run("exhausted").status, "skipped_limit");
     assert.equal(run("normal", "dadd9d3a-ffbb-4cc9-8259-1104dd89aaf2").error, "blocked_session");
+    for (const message of ["/help", "hello\n/usage", "", "x".repeat(513)]) {
+      assert.equal(run("normal", null, { message }).error, "invalid_request");
+    }
     const first = run("normal");
     assert.equal(first.status, "delivered");
-    const second = run("normal", first.sessionId, { scheduledAt: Math.floor(Date.now() / 1000) - 1 });
+    const second = run("normal", first.sessionId, { scheduledAt: Math.floor(Date.now() / 1000) - 1, message: " Reply with READY. " });
     assert.deepEqual(second, first);
     assert.equal(await readFile(join(workspace, "attempts"), "utf8"), "first\nresume\n");
   } finally {

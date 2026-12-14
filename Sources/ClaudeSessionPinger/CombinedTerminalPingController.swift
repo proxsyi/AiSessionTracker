@@ -22,9 +22,10 @@ final class CombinedTerminalPingController: ObservableObject {
         let account: UUID
         let model: String
         let slots: [DailySlot]
+        let message: String?
 
         var valid: Bool {
-            !model.isEmpty && (1...8).contains(slots.count) &&
+            (message == nil || CombinedTerminalPingController.normalizedMessage(message) == message) && !model.isEmpty && (1...8).contains(slots.count) &&
                 Set(slots).count == slots.count && slots.allSatisfy { $0.valid }
         }
 
@@ -65,10 +66,10 @@ final class CombinedTerminalPingController: ObservableObject {
                 guard let edge = ClaudeTerminalPingTransport.candidate(workspace: space.work, ledger: space.ledger)
                 else { return .blocked }
                 return await edge.send(.init(model: saved.model, effort: nil, account: saved.account,
-                    attestedAccount: saved.account, slot: slot, consent: true))
+                    attestedAccount: saved.account, slot: slot, consent: true, message: saved.message))
             case .codex:
                 return await CodexTerminalScheduleEdge.send(workspace: space.work, ledger: space.ledger,
-                    model: saved.model, account: saved.account, slot: slot, consent: true)
+                    model: saved.model, account: saved.account, slot: slot, consent: true, message: saved.message)
             }
         })
     }
@@ -103,7 +104,17 @@ final class CombinedTerminalPingController: ObservableObject {
         }
     }
 
-    func enable(_ provider: Provider, model: String, slots: [DailySlot], attestsCreditsOff: Bool) async {
+    nonisolated static func normalizedMessage(_ text: String?) -> String? {
+        let trimmed = (text ?? "Reply only OK.").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 512,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              !trimmed.hasPrefix("/") else { return nil }
+        return trimmed
+    }
+
+    func enable(_ provider: Provider, model: String, slots: [DailySlot], attestsCreditsOff: Bool,
+                message: String? = nil) async {
+        guard let normalized = Self.normalizedMessage(message) else { return }
         guard available, attestsCreditsOff, !checking.contains(provider),
               !model.isEmpty, (1...8).contains(slots.count), Set(slots).count == slots.count,
               slots.allSatisfy({ $0.valid }), let space = directory(provider) else { return }
@@ -118,7 +129,7 @@ final class CombinedTerminalPingController: ObservableObject {
         }
         guard generations[provider, default: 0] == generation else { return }
         let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
-        let choice = Saved(account: account, model: model, slots: sorted)
+        let choice = Saved(account: account, model: model, slots: sorted, message: normalized)
         guard let data = try? JSONEncoder().encode(choice) else { return }
         defaults.set(data, forKey: key(provider))
         saved[provider] = choice
