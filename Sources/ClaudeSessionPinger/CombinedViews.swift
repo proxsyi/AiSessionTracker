@@ -347,7 +347,7 @@ struct CombinedSettingsView: View {
     private func terminalEfforts(_ provider: CombinedTerminalPingController.Provider) -> [(id: String, title: String)] {
         if provider == .codex { return gptFeature.terminalModelEfforts(for: terminalCodexModel) }
         guard let model = appState.observedModels.first(where: { $0.slug == terminalClaudeModel }) else { return [] }
-        return ["low", "medium", "high", "xhigh", "max"].filter(model.effortIDs.contains).map { ($0, $0.capitalized) }
+        return TrackerCLIReasoningEffort.order.filter(model.effortIDs.contains).map { ($0, TrackerCLIReasoningEffort.label($0)) }
     }
 
     private var claudePingSelection: String? {

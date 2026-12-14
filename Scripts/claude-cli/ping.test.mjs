@@ -15,6 +15,9 @@ export async function getSessionInfo(id, { dir }) {
   return existsSync(record) && readFileSync(record, "utf8") === id ? { id } : null;
 }
 export function query({ prompt, options }) {
+  if (options.env.CLAUDE_CODE_DISABLE_FAST_MODE !== "1" || options.settings.fastMode !== false) {
+    throw Error("fast mode must be disabled");
+  }
   const scenario = process.env.SDK_SCENARIO;
   const sessionID = options.resume ?? options.sessionId;
   const input = prompt[Symbol.asyncIterator]();
