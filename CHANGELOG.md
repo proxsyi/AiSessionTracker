@@ -12,6 +12,7 @@
 - Add default-off CLI alerts, local weekly history, custom messages, and a separate auto-start opt-in.
 - Offer optional isolated CLI wake alarms after administrator installation and a separate enable step.
 - Limit the CLI build to Claude and Codex; preserve the legacy ChatGPT-web product.
+- Offer dedicated Codex browser sign-in without a device code, group models by usage class, and edit active daily ping times in place.
 
 Live scheduled sends, physical wake, and a notarized public release remain unverified.
 
