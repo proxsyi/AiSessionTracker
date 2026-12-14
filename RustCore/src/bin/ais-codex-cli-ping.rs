@@ -1,0 +1,326 @@
+//! One explicit Codex terminal ping. This is not bundled or scheduled yet.
+//! Input is bounded JSON on stdin; the CLI prompt is never passed on argv.
+
+use ai_session_tracker_core::cli_ping::{
+    LocalSessionId, UsageGate, VERIFIED_CODEX_VERSION, codex_arguments, codex_usage_gate,
+};
+use ai_session_tracker_core::codex::GetAccountRateLimitsResponse;
+use ai_session_tracker_core::process::fetch_rate_limits_json;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    model: String,
+    effort: Option<String>,
+    expected_account: String,
+    session_id: Option<String>,
+    allow_first_session: bool,
+    acknowledged_live_ping: bool,
+    message: Option<String>,
+}
+
+struct RunningChild(Child);
+
+impl Drop for RunningChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn now() -> Option<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs()
+        .try_into()
+        .ok()
+}
+
+fn command(cli: &Path) -> Command {
+    let mut command = Command::new(cli);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+        .stderr(Stdio::null());
+    command
+}
+
+/// Read bounded output even if the peer does not exit, and reap on timeout.
+fn run(
+    cli: &Path,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Option<(bool, Vec<u8>)> {
+    let mut cmd = command(cli);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    let mut child = RunningChild(cmd.spawn().ok()?);
+    let mut stdout = child.0.stdout.take()?.take(262_145);
+    let (writer, reader) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.read_to_end(&mut bytes).ok().map(|_| bytes);
+        let _ = writer.send(result);
+    });
+    if let Some(stdin) = stdin {
+        child.0.stdin.take()?.write_all(stdin).ok()?;
+    }
+    let deadline = Instant::now() + timeout;
+    let bytes = reader
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()??;
+    if bytes.len() > 262_144 {
+        return None;
+    }
+    loop {
+        if let Some(status) = child.0.try_wait().ok()? {
+            return Some((status.success(), bytes));
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn completion(bytes: &[u8], expected: Option<&LocalSessionId>) -> Option<LocalSessionId> {
+    let mut reported = None;
+    let mut done = false;
+    let mut answered = false;
+    let mut started = false;
+    for line in std::str::from_utf8(bytes).ok()?.lines() {
+        if done {
+            return None;
+        }
+        let row = serde_json::from_str::<Value>(line).ok()?;
+        match row.get("type")?.as_str()? {
+            "thread.started" => {
+                let id = LocalSessionId::parse(row.get("thread_id")?.as_str()?)?;
+                if reported.is_some() || expected.is_some_and(|expected| *expected != id) {
+                    return None;
+                }
+                reported = Some(id);
+            }
+            event @ ("item.started" | "item.updated" | "item.completed") => {
+                if !started {
+                    return None;
+                }
+                match row.pointer("/item/type").and_then(Value::as_str) {
+                    Some("reasoning") => {}
+                    Some("agent_message") => {
+                        if event == "item.completed" {
+                            answered |= row
+                                .pointer("/item/text")
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.trim().is_empty());
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            "turn.completed" if started => done = true,
+            "turn.started" if !started && reported.is_some() => started = true,
+            // An unexpected event cannot justify a blind retry.
+            _ => return None,
+        }
+    }
+    if done && answered { reported } else { None }
+}
+
+fn ping_message(value: Option<&str>) -> Option<String> {
+    let value = value.unwrap_or("Reply only OK.").trim();
+    if value.is_empty()
+        || value.len() > 1600
+        || value.chars().any(|ch| ch.is_control() && ch != '\n')
+        || value.lines().any(|line| line.trim_start().starts_with('/'))
+    {
+        return None;
+    }
+    Some(format!("{value}\n"))
+}
+
+fn dispatch(
+    cli: PathBuf,
+    cwd: PathBuf,
+    request: Request,
+) -> (&'static str, Option<LocalSessionId>) {
+    if !request.acknowledged_live_ping
+        || !cli.is_absolute()
+        || cli.file_name().and_then(|name| name.to_str()) != Some("codex")
+        || !cwd.is_absolute()
+        || !cwd.is_dir()
+        || cwd.join(".git").exists()
+        || cwd.join(".codex").exists()
+        || cwd.join("AGENTS.md").exists()
+        || request.expected_account.is_empty()
+        || request.expected_account.len() > 256
+    {
+        return ("blocked_setup", None);
+    }
+    let Some(message) = ping_message(request.message.as_deref()) else {
+        return ("blocked_message", None);
+    };
+    let chosen = match request.session_id {
+        Some(value) => match LocalSessionId::parse(&value) {
+            Some(valid) => Some(valid),
+            None => return ("blocked_session", None),
+        },
+        None if request.allow_first_session => None,
+        None => return ("blocked_session", None),
+    };
+    let Some(args) = codex_arguments(&request.model, request.effort.as_deref(), chosen.as_ref())
+    else {
+        return ("blocked_model", None);
+    };
+    let Some((true, version)) = run(
+        &cli,
+        &["--version".to_owned()],
+        None,
+        Some(&cwd),
+        Duration::from_secs(3),
+    ) else {
+        return ("blocked_version", None);
+    };
+    if std::str::from_utf8(&version).ok().map(str::trim) != Some(VERIFIED_CODEX_VERSION) {
+        return ("blocked_version", None);
+    }
+    // Do not override managed settings. They can alter the effective tool
+    // configuration, so managed installations are not yet covered by this route.
+    for file in [
+        "/etc/codex/managed_config.toml",
+        "/etc/codex/requirements.toml",
+        "/etc/codex/config.toml",
+    ] {
+        if !matches!(Path::new(file).try_exists(), Ok(false)) {
+            return ("blocked_managed_config", None);
+        }
+    }
+    let Ok(fetched) = fetch_rate_limits_json(
+        &cli,
+        &["app-server".to_owned()],
+        Duration::from_secs(12),
+        "session-tracker",
+        "1.0",
+    ) else {
+        return ("blocked_preflight", None);
+    };
+    if !fetched.account.subscription_included() {
+        return ("blocked_billing", None);
+    }
+    let Ok(usage) = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json) else {
+        return ("blocked_preflight", None);
+    };
+    let Some(read_at) = now() else {
+        return ("blocked_preflight", None);
+    };
+    match codex_usage_gate(
+        &usage,
+        &request.expected_account,
+        read_at,
+        now().unwrap_or(read_at),
+    ) {
+        UsageGate::Ready => {}
+        UsageGate::SkipLimitReached => return ("skipped_limit", None),
+        UsageGate::BlockIdentity => return ("blocked_account", None),
+        UsageGate::BlockCreditsAvailable => return ("blocked_billing", None),
+        UsageGate::BlockUnverified => return ("blocked_preflight", None),
+    }
+    // The transport is single attempt. The scheduler must reserve its slot
+    // durably before invoking this helper, including on unknown delivery.
+    let Some((true, output)) = run(
+        &cli,
+        &args,
+        Some(message.as_bytes()),
+        Some(&cwd),
+        Duration::from_secs(45),
+    ) else {
+        return ("delivery_unknown", None);
+    };
+    match completion(&output, chosen.as_ref()) {
+        Some(id) => ("delivered", Some(id)),
+        None => ("delivery_unknown", None),
+    }
+}
+
+fn main() {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let mut bytes = Vec::new();
+    let request = io::stdin()
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .ok()
+        .filter(|&count| count <= 4096)
+        .and_then(|_| serde_json::from_slice::<Request>(&bytes).ok());
+    let result = match (args.as_slice(), request) {
+        ([cli, cwd], Some(request)) => dispatch(PathBuf::from(cli), PathBuf::from(cwd), request),
+        _ => ("blocked_setup", None),
+    };
+    println!(
+        "{}",
+        json!({"status":result.0, "sessionId":result.1.as_ref().map(LocalSessionId::as_str)})
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: &str) -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n",
+            json!({"type":"thread.started","thread_id":id}),
+            json!({"type":"turn.started"}),
+            json!({"type":"item.completed","item":{"type":"reasoning","text":"..."} }),
+            json!({"type":"item.completed","item":{"type":"agent_message","text":"OK"}}),
+            json!({"type":"turn.completed"})
+        )
+    }
+
+    #[test]
+    fn permits_custom_plain_text_but_not_local_slash_commands() {
+        assert_eq!(
+            ping_message(Some(" Say hello. ")).as_deref(),
+            Some("Say hello.\n")
+        );
+        assert!(ping_message(Some("Say hello.\n  /usage")).is_none());
+        assert!(ping_message(Some(&"x".repeat(1601))).is_none());
+    }
+
+    #[test]
+    fn confirms_only_the_expected_local_conversation_and_a_completed_reply() {
+        let a = LocalSessionId::parse("8e3177ba-d45d-4ced-8ffe-37183fb4e574").unwrap();
+        let b = LocalSessionId::parse("8e3177ba-d45d-4ced-8ffe-37183fb4e575").unwrap();
+        assert_eq!(
+            completion(sample(a.as_str()).as_bytes(), Some(&a)),
+            Some(a.clone())
+        );
+        assert!(completion(sample(a.as_str()).as_bytes(), Some(&b)).is_none());
+        assert!(completion(b"{\"type\":\"turn.completed\"}", None).is_none());
+        let extra = format!(
+            "{}{}",
+            sample(a.as_str()),
+            json!({"type":"item.started","item":{"type":"command_execution"}})
+        );
+        assert!(completion(extra.as_bytes(), Some(&a)).is_none());
+    }
+}
