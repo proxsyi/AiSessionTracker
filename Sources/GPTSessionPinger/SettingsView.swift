@@ -789,6 +789,10 @@ struct SettingsView: View {
             codexSessionPinger.showNextPossibleCountdown = codexDraft.showNextPossibleCountdown
             codexSessionPinger.showScheduledCountdown = codexDraft.showScheduledCountdown
             codexSessionPinger.countdownFocus = codexDraft.countdownFocus
+            codexSessionPinger.notifyOnFailure = codexDraft.notifyOnFailure
+            codexSessionPinger.notifyOnSuccess = codexDraft.notifyOnSuccess
+            codexSessionPinger.notifySessionStarted = codexDraft.notifySessionStarted
+            codexSessionPinger.notifySessionAvailable = codexDraft.notifySessionAvailable
         } else if combinedMode && settingsScope == .codex {
             guard CodexSessionPinger.validationMessage(for: codexDraft.slots) == nil else {
                 selectedTab.wrappedValue = .general

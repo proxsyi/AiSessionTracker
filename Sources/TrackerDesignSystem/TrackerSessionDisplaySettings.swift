@@ -36,9 +36,12 @@ public struct TrackerSessionDisplaySettings: View {
                     .help("The other enabled countdown appears underneath in gray.")
                 }
             }
-            TrackerSettingsToggleRow("Start sessions when available", isOn: $autoStart, accent: accent, clearGlass: clearGlass,
-                helpText: supportsAutoStart ? "Starts an available session unless a scheduled ping is due within five hours." : "CLI pings only run at explicitly enabled schedule times.")
-                .disabled(!supportsAutoStart)
+            if supportsAutoStart {
+                TrackerSettingsToggleRow("Start sessions when available", isOn: $autoStart, accent: accent, clearGlass: clearGlass,
+                    helpText: "Starts an available session unless a scheduled ping is due within five hours.")
+            } else {
+                TrackerSettingsCaption("Auto-start is available in General after enabling a verified CLI schedule.")
+            }
         }
     }
 }

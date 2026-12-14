@@ -81,6 +81,7 @@ final class AppState: ObservableObject {
     private let notificationHandler: PingNotificationHandler?
     private let usageRefreshOverride: UsageRefreshOverride?
     private let terminalMetadataOnly: Bool
+    private let terminalMetadataDiagnostic: Bool
     private let terminalObservabilityDefaults: UserDefaults
     private var terminalAlertsEnabled: Bool {
         terminalMetadataOnly && !terminalMetadataDiagnostic
@@ -119,6 +120,7 @@ final class AppState: ObservableObject {
         self.notificationHandler = notificationHandler
         self.usageRefreshOverride = usageRefreshOverride
         self.terminalMetadataOnly = terminalMetadataOnly
+        self.terminalMetadataDiagnostic = terminalMetadataDiagnostic
         self.terminalObservabilityDefaults = terminalObservabilityDefaults
         self.claudeCatalogProvider = claudeCatalogProvider
         if Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) {

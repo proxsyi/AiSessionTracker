@@ -9,7 +9,11 @@
 - Package a Finder-launchable local candidate that keeps the published app's settings and update identity separate.
 - Share the bounded subprocess runner for both provider pings and keep captured helper output out of application logs.
 
-Live scheduled sends, CLI wake support, and a notarized public release remain unverified.
+- Add default-off CLI alerts, local weekly history, custom messages, and a separate auto-start opt-in.
+- Offer optional isolated CLI wake alarms after administrator installation and a separate enable step.
+- Limit the CLI build to Claude and Codex; preserve the legacy ChatGPT-web product.
+
+Live scheduled sends, physical wake, and a notarized public release remain unverified.
 
 ## v0.1.7
 
