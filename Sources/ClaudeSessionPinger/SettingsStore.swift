@@ -25,8 +25,15 @@ final class SettingsStore: ObservableObject {
         return UserDefaults(suiteName: suiteName) ?? .standard
     }()
 
+    nonisolated private static let appServerCandidateBundleIdentifier =
+        "com.proxsyi.sessiontracker.appserver-candidate"
+
     nonisolated static func defaultsSuiteName(for bundleIdentifier: String?) -> String? {
-        bundleIdentifier == serviceDomain ? nil : serviceDomain
+        if bundleIdentifier == serviceDomain { return nil }
+        if bundleIdentifier == appServerCandidateBundleIdentifier {
+            return "\(appServerCandidateBundleIdentifier).claude"
+        }
+        return serviceDomain
     }
 
     /// Usage-alert percentages the user can pick from in Settings.

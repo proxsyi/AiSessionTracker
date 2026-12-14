@@ -12,6 +12,65 @@ final class FixtureOnlyFeatureTests: XCTestCase {
         XCTAssertThrowsError(try GPTFeatureState.makeFixtureDefaults(suiteFactory: { _ in nil }))
     }
 
+    func testOfflineSideBySideModeBlocksProvidersAndNotificationPermission() async {
+        let suiteName = "offline-side-by-side-\(UUID().uuidString)"
+        let defaults = try! XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        let historyURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".hermes/cache/scratch/offline-side-by-side-\(UUID().uuidString).json")
+        let history = UsageHistoryStore(fileURL: historyURL)
+        var usageCalls = 0
+        var catalogCalls = 0
+        var permissionRequests = 0
+        var notificationTestCalls = 0
+        let appState = AppState(
+            settings: settings,
+            history: history,
+            updatesEnabled: false,
+            codexAppServerUsageProvider: {
+                usageCalls += 1
+                return nil
+            },
+            codexCatalogProvider: {
+                catalogCalls += 1
+                return nil
+            },
+            scheduleRefreshes: false,
+            networkActionsEnabled: false,
+            notificationPermissionEnabled: false,
+            notificationPermissionRequester: { permissionRequests += 1 },
+            notificationTestSender: {
+                notificationTestCalls += 1
+                return "notification sent"
+            }
+        )
+
+        appState.sendTestNotification()
+        await appState.refreshUsage()
+        await appState.refreshCodexModelCatalog()
+        let ping = await appState.sendChatGPTPing()
+
+        XCTAssertEqual(usageCalls, 0)
+        XCTAssertEqual(catalogCalls, 0)
+        XCTAssertEqual(permissionRequests, 0)
+        XCTAssertEqual(notificationTestCalls, 0)
+        XCTAssertEqual(appState.notificationTestStatus, "Offline side-by-side test: notifications are disabled.")
+        XCTAssertNil(ping)
+        XCTAssertEqual(appState.pingStatus, "Offline side-by-side test: network actions are disabled.")
+
+        let offlineFeature = GPTFeatureState(
+            fixtureOnly: false,
+            codexAppServerSource: nil,
+            historyFileURL: historyURL,
+            sideBySideOfflineMode: true,
+            defaultsOverride: defaults
+        )
+        XCTAssertFalse(offlineFeature.codexDeviceLoginAllowed)
+
+        try? FileManager.default.removeItem(at: historyURL)
+    }
+
     func testFixtureOnlyStateKeepsFixtureDataAndRefusesNetworkOperations() async {
         let feature = GPTFeatureState(fixtureOnly: true)
         let initialUsage = feature.appState.usage

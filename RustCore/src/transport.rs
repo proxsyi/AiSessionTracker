@@ -455,6 +455,9 @@ pub enum SessionError {
     IdExhausted,
     /// `model/list` pagination exceeded [`MAX_MODEL_LIST_PAGES`].
     PaginationLimit,
+    /// The device-code login completed unsuccessfully. Provider error
+    /// text is intentionally discarded because it may contain private data.
+    DeviceCodeLoginFailed,
 }
 
 impl std::fmt::Display for SessionError {
@@ -484,6 +487,7 @@ impl std::fmt::Display for SessionError {
             }
             Self::IdExhausted => write!(f, "request id space exhausted"),
             Self::PaginationLimit => write!(f, "model/list pagination limit exceeded"),
+            Self::DeviceCodeLoginFailed => write!(f, "device-code login was not completed"),
         }
     }
 }
@@ -515,6 +519,8 @@ pub struct Session<T: LineTransport> {
     transport: T,
     next_id: i64,
     failure: Option<SessionError>,
+    device_code_login_id: Option<String>,
+    device_code_login_completed: bool,
 }
 
 impl<T: LineTransport> Session<T> {
@@ -523,6 +529,8 @@ impl<T: LineTransport> Session<T> {
             transport,
             next_id: first_id,
             failure: None,
+            device_code_login_id: None,
+            device_code_login_completed: false,
         }
     }
 
@@ -616,13 +624,117 @@ impl<T: LineTransport> Session<T> {
 
     /// Begin ChatGPT device-code authorization. The returned URL is
     /// restricted to OpenAI's HTTPS auth host before it can reach UI code.
+    /// A session owns at most one login flow so optional completion IDs
+    /// remain unambiguous on this dedicated app-server connection.
     pub fn begin_device_code_login(&mut self) -> Result<DeviceCodeLoginStart, SessionError> {
+        if self.device_code_login_id.is_some() {
+            let error = SessionError::Malformed("device-code login already started".to_string());
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
         let result = self.call(device_code_login_start_request)?;
         match DeviceCodeLoginStart::from_result(&result) {
-            Ok(login) => Ok(login),
+            Ok(login) => {
+                self.device_code_login_id = Some(login.login_id.clone());
+                Ok(login)
+            }
             Err(error) => {
                 self.failure = Some(error.clone());
                 Err(error)
+            }
+        }
+    }
+
+    /// Wait for the completion notification belonging to the single
+    /// device-code login started on this session. Only a completion that
+    /// echoes the explicit start-response ID is accepted; uncorrelated
+    /// completions are ignored under the notification bound. Server error
+    /// text is redacted.
+    pub fn wait_for_device_code_login_completion(
+        &mut self,
+        expected_login_id: &str,
+    ) -> Result<(), SessionError> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        let result = self.wait_for_device_code_login_completion_inner(expected_login_id);
+        if let Err(error) = &result {
+            self.failure = Some(error.clone());
+        }
+        result
+    }
+
+    fn wait_for_device_code_login_completion_inner(
+        &mut self,
+        expected_login_id: &str,
+    ) -> Result<(), SessionError> {
+        if valid_login_text(Some(expected_login_id), 256).is_none() {
+            return Err(SessionError::Malformed(
+                "invalid device-code login id".to_string(),
+            ));
+        }
+        if self.device_code_login_id.as_deref() != Some(expected_login_id)
+            || self.device_code_login_completed
+        {
+            return Err(SessionError::Malformed(
+                "device-code login completion did not match active login".to_string(),
+            ));
+        }
+
+        let mut notices = 0usize;
+        loop {
+            let line = self.transport.recv_line().ok_or(SessionError::Closed)?;
+            match parse_line(&line)? {
+                ParsedLine::Notification { method, params } => {
+                    if method != "account/login/completed" {
+                        notices += 1;
+                        if notices > MAX_NOTICES_PER_RESPONSE {
+                            return Err(SessionError::TooManyNotices {
+                                limit: MAX_NOTICES_PER_RESPONSE,
+                            });
+                        }
+                        continue;
+                    }
+
+                    let correlated = params
+                        .as_ref()
+                        .and_then(|params| params.get("loginId"))
+                        .and_then(Value::as_str)
+                        == Some(expected_login_id);
+                    if !correlated {
+                        notices += 1;
+                        if notices > MAX_NOTICES_PER_RESPONSE {
+                            return Err(SessionError::TooManyNotices {
+                                limit: MAX_NOTICES_PER_RESPONSE,
+                            });
+                        }
+                        continue;
+                    }
+
+                    let Some(params) = params else {
+                        return Err(SessionError::Malformed(
+                            "invalid device-code login completion".to_string(),
+                        ));
+                    };
+                    let Some(success) = params.get("success").and_then(Value::as_bool) else {
+                        return Err(SessionError::Malformed(
+                            "invalid device-code login completion".to_string(),
+                        ));
+                    };
+                    if success {
+                        self.device_code_login_completed = true;
+                        return Ok(());
+                    }
+                    return Err(SessionError::DeviceCodeLoginFailed);
+                }
+                ParsedLine::ServerRequest { id, .. } => {
+                    return Err(SessionError::UnsupportedCallback { id });
+                }
+                ParsedLine::Result { .. } | ParsedLine::Error { .. } => {
+                    return Err(SessionError::Malformed(
+                        "unexpected response while awaiting device-code login".to_string(),
+                    ));
+                }
             }
         }
     }
@@ -723,6 +835,115 @@ mod tests {
             session.transport().sent,
             vec!["{\"id\":7,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}".to_string()]
         );
+    }
+
+    #[test]
+    fn device_code_login_waits_for_matching_completion_after_unrelated_notice() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+            "{\"method\":\"account/updated\",\"params\":{}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap();
+
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_rejects_a_second_start_on_the_same_session() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        session.begin_device_code_login().unwrap();
+
+        let error = session.begin_device_code_login().unwrap_err();
+
+        assert_eq!(
+            error,
+            SessionError::Malformed("device-code login already started".to_string())
+        );
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_ignores_uncorrelated_completion_variants_until_matching() {
+        const START: &str = "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}";
+        let uncorrelated = [
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":null}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":7}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":\"another-login\"}}",
+        ];
+        const MATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}";
+        let mut lines = vec![START];
+        lines.extend(uncorrelated);
+        lines.push(MATCHED);
+
+        let fake = FakeTransport::raw(&lines);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap();
+
+        assert!(session.transport().raw.is_empty());
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_failure_does_not_expose_server_error_text() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":\"login-7\",\"error\":\"private-provider-error-marker\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        let error = session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap_err();
+
+        assert_eq!(error, SessionError::DeviceCodeLoginFailed);
+        assert!(!error.to_string().contains("private-provider-error-marker"));
+    }
+
+    #[test]
+    fn device_code_login_bounds_uncorrelated_completion_notifications() {
+        const START: &str = "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}";
+        const UNMATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"another-login\"}}";
+        const MATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}";
+
+        for (count, should_exceed_limit) in [
+            (MAX_NOTICES_PER_RESPONSE, false),
+            (MAX_NOTICES_PER_RESPONSE + 1, true),
+        ] {
+            let mut lines = vec![START];
+            lines.extend(vec![UNMATCHED; count]);
+            lines.push(MATCHED);
+            let fake = FakeTransport::raw(&lines);
+            let mut session = Session::new(fake, 7);
+            let login = session.begin_device_code_login().unwrap();
+            let result = session.wait_for_device_code_login_completion(&login.login_id);
+
+            if should_exceed_limit {
+                let expected = SessionError::TooManyNotices {
+                    limit: MAX_NOTICES_PER_RESPONSE,
+                };
+                assert_eq!(result, Err(expected.clone()));
+                assert_eq!(session.rate_limits_json(), Err(expected));
+                assert_eq!(session.transport().sent.len(), 1);
+            } else {
+                result.unwrap();
+                assert!(session.transport().raw.is_empty());
+            }
+        }
     }
 
     #[test]

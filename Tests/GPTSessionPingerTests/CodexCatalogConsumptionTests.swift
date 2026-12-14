@@ -122,7 +122,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
         }
         let (appState, settings) = try makeAppState(mode: "good", pinnedModel: "my-stored-pin")
-        await appState.refreshCodexModelCatalogForTesting()
+        await appState.refreshCodexModelCatalog()
 
         let work = settings.availablePingModels.filter { $0.isWorkMode }
         XCTAssertEqual(work.map(\.slug), ["gpt-fixture-a", "gpt-fixture-b"])
@@ -142,7 +142,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
         }
         for mode in ["apikeyacct", "usagebasedacct"] {
             let (appState, settings) = try makeAppState(mode: mode, pinnedModel: "my-stored-pin")
-            await appState.refreshCodexModelCatalogForTesting()
+            await appState.refreshCodexModelCatalog()
             XCTAssertTrue(settings.availablePingModels.isEmpty, mode)
             XCTAssertEqual(settings.pingModel, "my-stored-pin", mode)
             try FileManager.default.removeItem(at: tempDir.appendingPathComponent("fake-app-server"))
@@ -156,7 +156,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
         }
         let (appState, settings) = try makeAppState(mode: "good", pinnedModel: "my-stored-pin")
-        await appState.refreshCodexModelCatalogForTesting()
+        await appState.refreshCodexModelCatalog()
         let before = settings.availablePingModels
         XCTAssertFalse(before.isEmpty)
 
@@ -172,7 +172,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             },
             scheduleRefreshes: false
         )
-        await second.refreshCodexModelCatalogForTesting()
+        await second.refreshCodexModelCatalog()
         XCTAssertEqual(settings.availablePingModels, before)
         XCTAssertEqual(settings.pingModel, "my-stored-pin")
     }
@@ -190,7 +190,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             ChatGPTModelOption(slug: "web-chat-model", title: "Web Chat", reasoningType: "none", thinkingEfforts: [], isWorkMode: false)
         ])
         settings.pingModel = "my-stored-pin"
-        await appState.refreshCodexModelCatalogForTesting()
+        await appState.refreshCodexModelCatalog()
         XCTAssertEqual(settings.availablePingModels.filter { $0.isWorkMode }.map(\.slug), ["gpt-fixture-a", "gpt-fixture-b"])
         XCTAssertTrue(settings.availablePingModels.contains { $0.slug == "web-chat-model" })
 
@@ -206,7 +206,7 @@ final class CodexCatalogConsumptionTests: XCTestCase {
             },
             scheduleRefreshes: false
         )
-        await second.refreshCodexModelCatalogForTesting()
+        await second.refreshCodexModelCatalog()
         XCTAssertEqual(settings.availablePingModels.map(\.slug), ["web-chat-model"])
         XCTAssertEqual(settings.pingModel, "my-stored-pin")
     }
@@ -235,5 +235,57 @@ final class CodexCatalogConsumptionTests: XCTestCase {
 
         let empty: [String: Any] = ["schemaVersion": 1, "status": "complete", "models": [] as [[String: Any]]]
         XCTAssertEqual(ChatGPTModelCatalog.decodeCodexCatalogResult(empty), [])
+    }
+
+    func testCodexPickerUsesOnlyRustDiscoveredWorkModelsInCatalogOrder() {
+        let models = [
+            ChatGPTModelOption(slug: "web-chat", title: "Web Chat", reasoningType: "none", thinkingEfforts: [], isWorkMode: false),
+            ChatGPTModelOption(slug: "legacy-work", title: "Legacy Work", reasoningType: "reasoning", thinkingEfforts: [], isWorkMode: true),
+            ChatGPTModelOption(slug: "codex-b", title: "Codex B", reasoningType: "reasoning", thinkingEfforts: [], isWorkMode: true, discoveredViaRust: true),
+            ChatGPTModelOption(slug: "codex-a", title: "Codex A", reasoningType: "reasoning", thinkingEfforts: [], isWorkMode: true, discoveredViaRust: true)
+        ]
+
+        let entries = CodexModelPickerOption.make(from: models, selectedSlug: "codex-a")
+
+        XCTAssertEqual(entries.map(\.slug), ["codex-b", "codex-a"])
+        XCTAssertTrue(entries.allSatisfy { $0.availability == .discovered })
+    }
+
+    func testCodexPickerPreservesButDisablesSavedModelAbsentFromDiscovery() {
+        let discovered = ChatGPTModelOption(
+            slug: "codex-current", title: "Current Codex", reasoningType: "reasoning",
+            thinkingEfforts: [], isWorkMode: true, discoveredViaRust: true
+        )
+
+        let entries = CodexModelPickerOption.make(from: [discovered], selectedSlug: "saved-pin")
+
+        XCTAssertEqual(entries.map(\.slug), ["saved-pin", "codex-current"])
+        XCTAssertEqual(entries.first?.availability, .savedButNotDiscovered)
+        XCTAssertFalse(entries.first?.isSelectable ?? true)
+        XCTAssertEqual(entries.last?.availability, .discovered)
+        XCTAssertTrue(entries.last?.isSelectable ?? false)
+    }
+
+    func testExplicitCodexCatalogRefreshBypassesHourlyCache() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let settings = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        var providerCalls = 0
+        let appState = AppState(
+            settings: settings,
+            history: UsageHistoryStore(fileURL: tempDir.appendingPathComponent("refresh-history.json")),
+            updatesEnabled: false,
+            codexCatalogProvider: {
+                providerCalls += 1
+                return []
+            },
+            scheduleRefreshes: false,
+            fixtureOnly: true
+        )
+
+        await appState.refreshCodexModelCatalog()
+        await appState.refreshCodexModelCatalog()
+
+        XCTAssertEqual(providerCalls, 2)
+        XCTAssertFalse(appState.isRefreshingModelCatalog)
     }
 }

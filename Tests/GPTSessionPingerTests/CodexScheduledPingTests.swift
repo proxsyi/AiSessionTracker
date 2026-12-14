@@ -169,11 +169,81 @@ final class CodexScheduledPingTests: XCTestCase {
                     conversationID: conversationID, parentMessageID: "fixture-parent"
                 )
             },
-            notificationHandler: { identifier, _, _ in spy.notifications.append(identifier) }
+            notificationHandler: { identifier, _, _ in spy.notifications.append(identifier) },
+            scheduledTransportAvailable: true
         )
         pinger.model = "fixture-pinned-model"
         pinger.reasoningEffort = "high"
         return pinger
+    }
+
+    func testScheduledAttemptDoesNothingUntilApprovedTransportIsAvailable() async throws {
+        let suiteName = "ais-sched-transport-gate-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defaults.set(2, forKey: "codexSessionPingerWorkComposerMigrationVersion")
+        var refreshCalls = 0
+        var plannerCalls = 0
+        var fixtureSenderCalls = 0
+        var legacySenderCalls = 0
+        var planSenderCalls = 0
+        var notificationCalls = 0
+        let usage = fixtureUsage(sessionUsed: 20, weeklyUsed: 30)
+        let pinger = CodexSessionPinger(
+            settings: SettingsStore(defaultsOverride: defaults, usesKeychain: false),
+            hostAllowsPinging: true,
+            defaultsOverride: defaults,
+            refreshUsage: {
+                refreshCalls += 1
+                return usage
+            },
+            scheduledDecisionProvider: { _, _ in
+                plannerCalls += 1
+                return .send(model: "fixture-model", effort: nil)
+            },
+            fixturePingSender: { model, effort, message, conversationID, parentMessageID in
+                fixtureSenderCalls += 1
+                return CodexSessionPinger.FixtureSendOutcome(
+                    confirmedModel: model,
+                    confirmedEffort: effort,
+                    conversationID: conversationID,
+                    parentMessageID: parentMessageID
+                )
+            },
+            legacyPingSender: { model, effort, _, conversationID, _ in
+                legacySenderCalls += 1
+                return ChatGPTPingOutcome(
+                    conversationID: conversationID,
+                    parentMessageID: "unexpected-legacy",
+                    replyText: "must not send",
+                    confirmedModel: model,
+                    confirmedReasoningEffort: effort
+                )
+            },
+            planPingSender: { _ in
+                planSenderCalls += 1
+                return .completed(model: "unexpected-plan")
+            },
+            notificationHandler: { _, _, _ in notificationCalls += 1 },
+            scheduledTransportAvailable: false,
+            systemActionsAllowed: false
+        )
+
+        XCTAssertNil(pinger.nextFireDate, "unavailable transport must not keep a scheduled timer")
+        pinger.reschedule()
+        XCTAssertNil(pinger.nextFireDate)
+
+        let sent = await pinger.sendScheduledPingForTesting()
+
+        XCTAssertFalse(sent)
+        XCTAssertEqual(refreshCalls, 0)
+        XCTAssertEqual(plannerCalls, 0)
+        XCTAssertEqual(fixtureSenderCalls, 0)
+        XCTAssertEqual(legacySenderCalls, 0)
+        XCTAssertEqual(planSenderCalls, 0)
+        XCTAssertEqual(notificationCalls, 0)
+        XCTAssertTrue(pinger.records.isEmpty)
+        XCTAssertEqual(pinger.status, "Scheduled Codex pings are paused until the approved app-server transport is available.")
     }
 
     func testPartialFixtureConfigurationNeverFallsThrough() async throws {
@@ -191,7 +261,8 @@ final class CodexScheduledPingTests: XCTestCase {
                 spy.plans.append("unexpected")
                 return .send(model: "not-a-provider-model", effort: nil)
             },
-            notificationHandler: { identifier, _, _ in spy.notifications.append(identifier) }
+            notificationHandler: { identifier, _, _ in spy.notifications.append(identifier) },
+            scheduledTransportAvailable: true
         )
 
         let sent = await pinger.sendScheduledPingForTesting()

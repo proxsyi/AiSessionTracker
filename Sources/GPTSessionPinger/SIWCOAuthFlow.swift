@@ -437,8 +437,24 @@ private final class SIWCLoopbackServer: SIWCLoopbackServing {
     }
 }
 
+enum SIWCKeychainService {
+    static func serviceName(bundleIdentifier: String?) -> String {
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty else {
+            return "com.proxsyi.sessiontracker.siwc"
+        }
+        if bundleIdentifier == "com.proxsyi.sessiontracker" {
+            return "com.proxsyi.sessiontracker.siwc"
+        }
+        return "\(bundleIdentifier).siwc"
+    }
+}
+
 private final class SIWCKeychainStore: SIWCCredentialStoring {
-    private let service = "com.proxsyi.sessiontracker.siwc"
+    private let service: String
+
+    init(bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
+        service = SIWCKeychainService.serviceName(bundleIdentifier: bundleIdentifier)
+    }
     func load() throws -> SIWCCredential? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "credential", kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?; let status = SecItemCopyMatching(query as CFDictionary, &item)

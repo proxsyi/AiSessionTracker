@@ -12,13 +12,25 @@ enum KeychainError: LocalizedError {
     }
 }
 
+enum GPTKeychainService {
+    static func serviceName(bundleIdentifier: String?) -> String {
+        guard let bundleIdentifier,
+              bundleIdentifier.hasPrefix("com.proxsyi.sessiontracker.") else {
+            return "com.proxsyi.gptsessionpinger"
+        }
+        let candidateSuffix = bundleIdentifier.dropFirst("com.proxsyi.sessiontracker.".count)
+        guard !candidateSuffix.isEmpty else { return "com.proxsyi.gptsessionpinger" }
+        return "com.proxsyi.gptsessionpinger.\(candidateSuffix)"
+    }
+}
+
 enum KeychainStore {
     struct WebSession: Codable, Equatable {
         var sessionKey: String
         var cookieHeader: String
     }
 
-    private static let service = "com.proxsyi.gptsessionpinger"
+    private static let service = GPTKeychainService.serviceName(bundleIdentifier: Bundle.main.bundleIdentifier)
     private static let account = "webSession"
     private static let legacyAccounts = ["sessionKey", "cookieHeader"]
 

@@ -23,6 +23,7 @@ struct CodexWakeTestResult {
 enum CodexWakeSupportError: LocalizedError {
     case bundledHelperMissing
     case helperNotInstalled
+    case sharedHelperUnavailableForCandidate
     case installationFailed(String)
     case helperFailed(String)
 
@@ -30,6 +31,7 @@ enum CodexWakeSupportError: LocalizedError {
         switch self {
         case .bundledHelperMissing: return "The wake helper is missing from this app build."
         case .helperNotInstalled: return "Wake support needs its one-time administrator installation."
+        case .sharedHelperUnavailableForCandidate: return "System wake scheduling is disabled in this side-by-side build to protect the installed app."
         case .installationFailed(let message): return "Wake support installation failed: \(message)"
         case .helperFailed(let message): return "Wake scheduling failed: \(message)"
         }
@@ -59,6 +61,7 @@ enum CodexWakeSupport {
     }
 
     static var isInstalled: Bool {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else { return false }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: installedHelperURL.path),
               let owner = attributes[.ownerAccountID] as? NSNumber,
               let permissions = attributes[.posixPermissions] as? NSNumber,
@@ -89,6 +92,9 @@ enum CodexWakeSupport {
     }
 
     static func installBundledHelper() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw CodexWakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard let source = bundledHelperURL else { throw CodexWakeSupportError.bundledHelperMissing }
         let script = """
         on run argv
@@ -122,6 +128,10 @@ enum CodexWakeSupport {
     }
 
     static func syncSchedule(enabled: Bool, slots: [CodexSessionPinger.ScheduleSlot], now: Date = Date()) throws -> CodexWakeScheduleSummary {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            if enabled { throw CodexWakeSupportError.sharedHelperUnavailableForCandidate }
+            return CodexWakeScheduleSummary(eventCount: 0, nextWake: nil)
+        }
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: scheduledWakeEpochsKey)
         defaults.removeObject(forKey: scheduledPingEpochsKey)
@@ -129,7 +139,7 @@ enum CodexWakeSupport {
             if enabled { throw CodexWakeSupportError.helperNotInstalled }
             return CodexWakeScheduleSummary(eventCount: 0, nextWake: nil)
         }
-        let pairs = try TrackerWakeSchedule.synchronize(provider: "codex", enabled: enabled,
+        let pairs = try TrackerWakeSchedule.synchronize(provider: "codex", bundleIdentifier: Bundle.main.bundleIdentifier, enabled: enabled,
             slots: slots.map { .init(hour: $0.hour, minute: $0.minute) },
             testEpoch: defaults.double(forKey: testWakeEpochKey), now: now,
             run: { _ = try runHelper($0) })
@@ -139,6 +149,9 @@ enum CodexWakeSupport {
     }
 
     static func scheduleTestWake(after delay: TimeInterval = 120) throws -> Date {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw CodexWakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw CodexWakeSupportError.helperNotInstalled }
         let defaults = UserDefaults.standard
         let previous = defaults.double(forKey: testWakeEpochKey)
@@ -200,6 +213,9 @@ enum CodexWakeSupport {
     }
 
     static func beginWakeHold() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw CodexWakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw CodexWakeSupportError.helperNotInstalled }
         let process = Process()
         process.executableURL = installedHelperURL
@@ -211,6 +227,9 @@ enum CodexWakeSupport {
     }
 
     static func requestSystemSleep() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw CodexWakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw CodexWakeSupportError.helperNotInstalled }
         _ = try runHelper(["sleep"])
     }

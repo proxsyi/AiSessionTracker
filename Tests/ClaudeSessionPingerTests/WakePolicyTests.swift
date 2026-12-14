@@ -4,11 +4,52 @@ import TrackerDesignSystem
 final class WakePolicyTests: XCTestCase {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testSharedWakeHelperAccessIsRestrictedToInstalledIdentity() {
+        XCTAssertTrue(TrackerWakeHelperIsolation.canUseSharedHelper(
+            bundleIdentifier: "com.proxsyi.sessiontracker"
+        ))
+        XCTAssertFalse(TrackerWakeHelperIsolation.canUseSharedHelper(
+            bundleIdentifier: "com.proxsyi.sessiontracker.appserver-candidate"
+        ))
+        XCTAssertFalse(TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: nil))
+    }
+
+    func testSideBySideWakeDiagnosticsStayOutOfTheInstalledAppsDirectory() {
+        let installed = TrackerWakeHelperIsolation.diagnosticsDirectoryName(
+            bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier
+        )
+        let candidate = TrackerWakeHelperIsolation.diagnosticsDirectoryName(
+            bundleIdentifier: "com.proxsyi.sessiontracker.appserver-candidate"
+        )
+        let malformed = TrackerWakeHelperIsolation.diagnosticsDirectoryName(
+            bundleIdentifier: "com.proxsyi/unsafe"
+        )
+
+        XCTAssertEqual(installed, "SessionTracker")
+        XCTAssertEqual(candidate, "SessionTracker-com.proxsyi.sessiontracker.appserver-candidate")
+        XCTAssertEqual(malformed, "SessionTracker-com.proxsyi_unsafe")
+    }
+
+    func testSideBySideCandidateCannotPurgeOrScheduleInstalledWakeEvents() throws {
+        var commands: [[String]] = []
+        let result = try TrackerWakeSchedule.synchronize(
+            provider: "codex",
+            bundleIdentifier: "com.proxsyi.sessiontracker.appserver-candidate",
+            enabled: true,
+            slots: [.init(hour: 5, minute: 30)],
+            testEpoch: now.timeIntervalSince1970 + 120,
+            now: now
+        ) { commands.append($0) }
+
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertTrue(commands.isEmpty)
+    }
+
     func testProvidersProduceIdenticalDatesButIsolatedCommands() throws {
         var claude: [[String]] = [], codex: [[String]] = []
         let slots = [TrackerScheduleTime(hour: 5, minute: 30), .init(hour: 10, minute: 30)]
-        let c = try TrackerWakeSchedule.synchronize(provider: "claude", enabled: true, slots: slots, testEpoch: 0, now: now) { claude.append($0) }
-        let g = try TrackerWakeSchedule.synchronize(provider: "codex", enabled: true, slots: slots, testEpoch: 0, now: now) { codex.append($0) }
+        let c = try TrackerWakeSchedule.synchronize(provider: "claude", bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier, enabled: true, slots: slots, testEpoch: 0, now: now) { claude.append($0) }
+        let g = try TrackerWakeSchedule.synchronize(provider: "codex", bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier, enabled: true, slots: slots, testEpoch: 0, now: now) { codex.append($0) }
         XCTAssertEqual(c.map(\.wake), g.map(\.wake))
         XCTAssertEqual(c.map(\.ping), g.map(\.ping))
         XCTAssertTrue(c.allSatisfy { $0.ping.timeIntervalSince($0.wake) == 5 })
@@ -21,7 +62,7 @@ final class WakePolicyTests: XCTestCase {
         for provider in ["claude", "codex"] {
             var commands: [[String]] = []
             let test = now.timeIntervalSince1970 + 120
-            let pairs = try TrackerWakeSchedule.synchronize(provider: provider, enabled: false, slots: [], testEpoch: test, now: now) { commands.append($0) }
+            let pairs = try TrackerWakeSchedule.synchronize(provider: provider, bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier, enabled: false, slots: [], testEpoch: test, now: now) { commands.append($0) }
             XCTAssertTrue(pairs.isEmpty)
             XCTAssertEqual(commands, [["purge", provider], ["purge", "legacy"], ["schedule", provider, String(format: "%.0f", test)]])
         }
@@ -33,7 +74,7 @@ final class WakePolicyTests: XCTestCase {
             var commands: [[String]] = []
             let test = now.timeIntervalSince1970 + 120
             var schedules = 0
-            XCTAssertThrowsError(try TrackerWakeSchedule.synchronize(provider: provider, enabled: true,
+            XCTAssertThrowsError(try TrackerWakeSchedule.synchronize(provider: provider, bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier, enabled: true,
                 slots: [.init(hour: 5, minute: 0)], testEpoch: test, now: now) { command in
                 commands.append(command)
                 if command[0] == "schedule" { schedules += 1; if schedules == 3 { throw Failure.expected } }
@@ -47,7 +88,7 @@ final class WakePolicyTests: XCTestCase {
 
     func testExpiredTestIsNotRescheduled() throws {
         var commands: [[String]] = []
-        _ = try TrackerWakeSchedule.synchronize(provider: "codex", enabled: false, slots: [], testEpoch: now.timeIntervalSince1970 - 1, now: now) { commands.append($0) }
+        _ = try TrackerWakeSchedule.synchronize(provider: "codex", bundleIdentifier: TrackerWakeHelperIsolation.installedAppBundleIdentifier, enabled: false, slots: [], testEpoch: now.timeIntervalSince1970 - 1, now: now) { commands.append($0) }
         XCTAssertEqual(commands.count, 2)
     }
 
