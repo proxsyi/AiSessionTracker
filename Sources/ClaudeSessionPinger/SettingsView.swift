@@ -18,6 +18,8 @@ struct SettingsView: View {
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
     let terminalGeneral: AnyView?
     private var terminalMode: Bool { terminalGeneral != nil }
+    @AppStorage(TrackerTerminalPreferences.claudeAlerts) private var terminalAlerts = false
+    @AppStorage(TrackerTerminalPreferences.claudeHistory) private var terminalHistory = false
 
     @State private var sessionKeyInput = ""
     @State private var organizationID = ""
@@ -174,15 +176,21 @@ struct SettingsView: View {
                 settingsCard { sessionDisplaySection }
                 settingsCard {
                     TrackerSettingsSection("Usage display") {
+                        if terminalMode {
+                            toggleRow("Record weekly usage locally", isOn: $terminalHistory)
+                            TrackerSettingsCaption("Samples are saved on this Mac only, from the signed-in CLI. Clear the trend if you switch accounts.")
+                        }
                         toggleRow("Show weekly trend", isOn: $showHistoryChart)
-                            .disabled(terminalMode)
-                        if terminalMode { TrackerSettingsCaption("Weekly history is not recorded by the CLI connection yet.") }
+                            .disabled(terminalMode && !terminalHistory)
                     }
                 }
             case .alerts:
                 if terminalMode {
                     settingsCard {
-                        TrackerSettingsCaption("Usage and service notifications are not available on the CLI connection yet.")
+                        TrackerSettingsSection("Claude notifications") {
+                            toggleRow("Enable CLI alerts", isOn: $terminalAlerts)
+                            TrackerSettingsCaption("Off by default. macOS controls notification permission, banners, and sound.")
+                        }
                     }
                 }
                 Group {
@@ -190,7 +198,7 @@ struct SettingsView: View {
                     settingsCard { pingAlertsSection }
                     settingsCard { serviceAlertsSection }
                 }
-                .disabled(terminalMode)
+                .disabled(terminalMode && !terminalAlerts)
             case .app:
                 settingsCard { appSection }
                 settingsCard { claudeCodeStatusLineSection }

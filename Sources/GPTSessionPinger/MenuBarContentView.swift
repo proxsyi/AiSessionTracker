@@ -19,6 +19,7 @@ struct MenuBarContentView: View {
     @State private var selectedUsageTab: UsageDisplayTab = .codex
     let embeddedTab: UsageDisplayTab?
     let terminalSchedule: (() -> Date?)?
+    @AppStorage(TrackerTerminalPreferences.codexHistory) private var terminalHistory = false
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -116,7 +117,7 @@ struct MenuBarContentView: View {
         } else {
             menuCard { usageCard(title: "Codex usage", tracks: tracks) }
         }
-        if terminalSchedule == nil { menuCard { serviceStatus(for: tab) } }
+        if terminalSchedule == nil || appState.serviceStatus != nil { menuCard { serviceStatus(for: tab) } }
         if embeddedTab != nil, tab == .codex,
            codexSessionPinger.showNextPossibleCountdown || codexSessionPinger.showScheduledCountdown {
             menuCard { codexSessionPingerCard }
@@ -124,7 +125,7 @@ struct MenuBarContentView: View {
         if tab == .chatGPT, let reset = primaryResetDate(for: tracks) {
             menuCard { resetCountdown(reset) }
         }
-        if tab == .codex, settings.showHistoryChart, let weekly = visibleWeeklyTrack {
+        if tab == .codex, settings.showHistoryChart, terminalSchedule == nil || terminalHistory, let weekly = visibleWeeklyTrack {
             menuCard { historyChart(for: weekly) }
         }
     }

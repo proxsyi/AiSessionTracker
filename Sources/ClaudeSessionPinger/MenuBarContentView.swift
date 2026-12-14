@@ -9,6 +9,7 @@ struct MenuBarContentView: View {
     @State private var now = Date()
     let embedded: Bool
     let terminalSchedule: (() -> Date?)?
+    @AppStorage(TrackerTerminalPreferences.claudeHistory) private var terminalHistory = false
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -25,7 +26,7 @@ struct MenuBarContentView: View {
                     menuCard { updateBanner(update) }
                 }
                 menuCard { usageSection }
-                if terminalSchedule == nil { menuCard { serviceStatusSection } }
+                if terminalSchedule == nil || appState.serviceStatus != nil { menuCard { serviceStatusSection } }
                 if settings.showNextPossibleCountdown || settings.showScheduledCountdown {
                     menuCard { countdownSection }
                 }
