@@ -151,7 +151,7 @@ final class CombinedTerminalPingController: ObservableObject {
     private func synchronizeWake(_ provider: Provider) {
         guard wakeHelperInstalled, wakeEnabled || wakeWasManaged else { return }
         do {
-            try TerminalWakeSupport.sync(provider: provider,
+            try TerminalWakeSupport.sync(provider: provider.rawValue,
                 nextPing: wakeEnabled ? timers[provider]?.nextFireDate : nil)
             if wakeEnabled { wakeWasManaged = true }
         } catch {
