@@ -1,13 +1,21 @@
 # Changelog
 
+## Unreleased: combined CLI build
+
+- Read Claude Code and Codex usage windows and model catalogs through their installed CLIs without sending prompts.
+- Add separate opt-in daily schedules, account-bound credit confirmation, and an isolated Codex sign-in for the dedicated ping conversation.
+- Reserve each scheduled slot before dispatch. Skip exhausted limits quietly and never retry an uncertain delivery automatically.
+- Package a Finder-launchable local candidate that keeps the published app's settings and update identity separate.
+- Share the bounded subprocess runner for both provider pings and keep captured helper output out of application logs.
+
+Live scheduled sends, CLI wake support, and a notarized public release remain unverified.
+
 ## v0.1.7
 
 - Skip Claude, Codex, and ChatGPT pings when that provider's reported allowance is exhausted; refresh usage limits before sending.
 - Reduce background usage refreshes to every 20 minutes and model-catalog refreshes to hourly.
 - Release idle ChatGPT WebKit renderers promptly and clean up the login webview when its sheet closes.
 - Validate ChatGPT login inside its embedded browser and avoid copying auth-domain cookies onto chatgpt.com.
-
-## Unreleased
 
 ## v0.1.6
 

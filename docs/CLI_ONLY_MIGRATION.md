@@ -2,7 +2,7 @@
 
 Keep the combined macOS app and its existing UI. Replace the web transport for
 usage and scheduled pings with local adapters around the official provider
-CLIs. This document defines the target, not shipped behavior.
+CLIs. This page distinguishes the local candidate from public-release acceptance.
 
 ## One session per provider
 
@@ -26,11 +26,11 @@ CLIs. This document defines the target, not shipped behavior.
 | Provider | Usage | Ping |
 | --- | --- | --- |
 | Codex | The local app server reads the signed-in account's reported limits without issuing a turn. | Resume the dedicated Codex session by ID using a supported CLI or app-server entry point. Keep scheduling off until the exact runtime proves tools cannot dispatch. |
-| Claude Code | The local status-line exporter reads provider-reported windows when emitted. An unsupported or stale sample is not zero and is not a reason to fire an extra prompt. | Resume the dedicated Claude Code session by ID in noninteractive mode, after verifying the intended subscription and effective no-tool isolation. |
+| Claude Code | The official CLI's built-in usage command reports the account windows without inference. Missing or stale data never triggers a model prompt. | Resume the dedicated Claude Code session by ID in noninteractive mode, after verifying the intended subscription and effective no-tool isolation. |
 
-Usage and ping share the provider account, but usage is not a chat message.
-Expose an explicit connection state if an account or usage sample cannot be
-verified. Do not treat a CLI model list or an alias as proof of entitlement,
+Use the same subscription for the usage view and dedicated ping profile if you
+want their limits to match. The scheduler verifies its own bound account instead
+of inferring it from the dashboard. Usage refresh is not a chat message. Do not treat a CLI model list or an alias as proof of entitlement,
 cost, or the cheapest model. Keep the user-selectable picker and use the least
 usage only when the ranking is supported by current provider evidence.
 
@@ -45,14 +45,13 @@ usage only when the ranking is supported by current provider evidence.
    does not invoke tools. An exhausted limit quietly skips, without a failure
    notification. Do not blindly resend if delivery was ambiguous.
 4. Verify UI and feature parity and the signed, notarized combined installer.
-   Do not cut the installed app over or announce a release while a provider
-   still depends on the old route.
+   Keep the individually installed development candidate separate from the
+   published updater. Do not announce a release until the live checks pass.
 
 ### December 14 implementation and verification
 
 - The isolated signed combined candidate reads two live plan windows and discovers
-  models through each installed CLI, with no inference, paid fallback, use of legacy
-  web routes, or change to the installed app.
+  models through each installed CLI, without inference or use of legacy web routes.
 - A terminal ping has a provider-specific account binding and a durable schedule
   reservation before dispatch. Restarting after an uncertain receipt cannot replay the
   same slot or silently create a new first conversation. The launcher uses exact
@@ -69,11 +68,23 @@ usage only when the ranking is supported by current provider evidence.
   Live sign-in and scheduled delivery on the isolated profile remain unverified.
 - Anthropic's built-in usage reader reports session and all-model weekly limits.
   It does not attest that separately billed usage credits are disabled. A
-  positive preflight for that setting is still required to enable automatic
-  sends; a low usage percentage alone is not permission to incur charges.
-  Codex's credits snapshot likewise does not prove automatic credit purchases
-  are disabled. The tested CLI exposes no per-turn no-credits option. Scheduled
-  sends remain disconnected until provider billing safeguards are established.
+  low usage percentage alone does not say whether credits are enabled.
+  The local candidate requires per-account owner confirmation that credits are
+  off, and rejects evidence of available paid credits. Codex's snapshot does
+  not prove automatic purchases are disabled; keep auto-reload off at the
+  provider. The tested CLIs expose no per-turn no-credits guarantee.
 - A live exhausted allowance is a quiet skip. Auto model ranking cannot rely on
-  names or model catalog ordering as usage evidence. The final scheduler, live
-  delivery in both exact chats, UI parity, and installable candidate are not signed off.
+  names or model catalog ordering as usage evidence. Live delivery in both
+  exact chats and full release UI parity are not signed off.
+
+### Local candidate status
+
+- Both provider adapters are wired to independent Settings schedules. The macOS timer
+  only dispatches a configured, fresh slot, and the Rust ledger persists a claim
+  before sending. Terminal mode does not use the legacy web transport or wake helper.
+- First send, exact-chat resume, same-slot deduplication, wrong-account refusal, and
+  exhausted-allowance skips were verified using simulated providers. The signed
+  macOS build separately passed real, read-only usage and catalog checks.
+- Build the local Finder-launchable candidate with **Scripts/build_local_terminal.sh**.
+  Do not use it as a public installer. Live account dispatch, the CLI wake path,
+  and distribution signing/notarization remain release gates.
