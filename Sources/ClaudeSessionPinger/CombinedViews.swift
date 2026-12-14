@@ -293,7 +293,7 @@ struct CombinedSettingsView: View {
                 terminalModelPicker("Ping model", choices: gptFeature.terminalModelChoices,
                                     selected: $terminalCodexModel)
             }
-            TrackerSettingsCaption("Choose a model to enable a schedule. The CLI scheduler uses a fixed test message; no web cookie or API key is used.")
+            TrackerSettingsCaption("Choose a model and message to enable a schedule. No web cookie or API key is used.")
             if terminalPings.available {
                 if provider == .codex {
                     CodexTerminalProfileConnectView { terminalPings.disable(.codex) }

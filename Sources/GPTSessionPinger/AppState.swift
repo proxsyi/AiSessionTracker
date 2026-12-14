@@ -33,6 +33,8 @@ final class AppState: ObservableObject {
     private let updateTimer = TrackerInvalidatingTimer()
     private let usageTimer = TrackerInvalidatingTimer()
     private var usageAlerts: [String: TrackerUsageAlertState] = [:]
+    private var terminalSessionAvailability = TrackerSessionAvailabilityState()
+    var shouldNotifyTerminalSessionAvailable: (() -> Bool)?
     private var serviceAlerts = TrackerServiceAlertState()
     private var autoUpdateAttemptedVersions: Set<String> = []
     private var lastModelCatalogRefreshAt: Date?
@@ -337,8 +339,15 @@ final class AppState: ObservableObject {
         }
         if terminalAlertsEnabled {
             notifyUsageThresholdsIfNeeded(for: snapshot)
+            if terminalSessionAvailability.observe(percent: snapshot.rollingFiveHourPercent,
+                                                  reset: snapshot.rollingFiveHourResetsAt),
+               shouldNotifyTerminalSessionAvailable?() == true {
+                sendNotification(identifier: "session-available", title: "A new Codex session is available",
+                                 body: "Your previous 5-hour window reset.", provider: .codex)
+            }
         } else {
             usageAlerts.removeAll()
+            terminalSessionAvailability = TrackerSessionAvailabilityState()
         }
     }
 

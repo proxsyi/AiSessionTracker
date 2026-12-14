@@ -390,6 +390,21 @@ public final class GPTFeatureState: ObservableObject {
         appState.requestTogglePopover = togglePopover
     }
 
+    public func configureTerminalSessionAvailability() {
+        guard terminalMetadataOnly && !terminalMetadataDiagnostic else { return }
+        appState.shouldNotifyTerminalSessionAvailable = { [weak self] in
+            self?.codexSessionPinger.notifySessionAvailable == true
+        }
+    }
+
+    public func terminalPingNotificationEnabled(result: TrackerTerminalPingSchedule.Result, automatic: Bool) -> Bool {
+        switch result {
+        case .sent: automatic ? codexSessionPinger.notifySessionStarted : codexSessionPinger.notifyOnSuccess
+        case .blocked, .deliveryUnknown: codexSessionPinger.notifyOnFailure
+        case .quietSkip: false
+        }
+    }
+
     public func saveAndCloseSettings() {
         appState.requestSaveAndCloseSettings?()
     }

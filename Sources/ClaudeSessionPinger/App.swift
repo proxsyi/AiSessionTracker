@@ -265,6 +265,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selection: selection,
             terminalPings: terminalPings
         )
+        gptFeature.configureTerminalSessionAvailability()
+        terminalPings.onPingResult = { [weak self] provider, result, automatic in
+            guard let self else { return }
+            let channel: TrackerNotificationProvider = provider == .claude ? .claude : .codex
+            guard TrackerTerminalPreferences.alertsEnabled(for: channel) else { return }
+            let enabled: Bool
+            if provider == .claude {
+                switch result {
+                case .sent: enabled = automatic ? settings.notifySessionStarted : settings.notifyOnSuccess
+                case .blocked, .deliveryUnknown: enabled = settings.notifyOnFailure
+                case .quietSkip: enabled = false
+                }
+            } else {
+                enabled = gptFeature.terminalPingNotificationEnabled(result: result, automatic: automatic)
+            }
+            guard enabled else { return }
+            let title: String
+            let body: String
+            switch result {
+            case .sent:
+                title = "Session ping sent"
+                body = automatic ? "The opted-in auto-start sent a ping." : "Your scheduled ping was sent."
+            case .blocked:
+                title = "Session ping blocked"
+                body = "A safety check blocked this ping. View Settings for status."
+            case .deliveryUnknown:
+                title = "Session ping delivery unverified"
+                body = "Delivery could not be confirmed. This attempt will not be retried."
+            case .quietSkip: return
+            }
+            TrackerNotifications.shared.send(provider: channel, event: "terminal-ping-result", title: title, body: body)
+        }
         terminalPings.observeAutoStart { [weak self] provider in
             guard let self else { return (nil, nil, nil) }
             if provider == .codex { return self.gptFeature.terminalUsageSample }

@@ -145,11 +145,11 @@ final class CombinedTerminalPingController: ObservableObject {
         guard available, !enabled || TerminalWakeSupport.isInstalled else { return }
         defaults.set(enabled, forKey: Self.wakeKey)
         refreshTerminalWakeStatus()
-        for provider in Provider.allCases { synchronizeWake(provider) }
+        for provider in Provider.allCases { synchronizeWake(provider, force: true) }
     }
 
-    private func synchronizeWake(_ provider: Provider) {
-        guard wakeHelperInstalled, wakeEnabled || wakeWasManaged else { return }
+    private func synchronizeWake(_ provider: Provider, force: Bool = false) {
+        guard wakeHelperInstalled, force || wakeEnabled || wakeWasManaged else { return }
         do {
             try TerminalWakeSupport.sync(provider: provider.rawValue,
                 nextPing: wakeEnabled ? timers[provider]?.nextFireDate : nil)
