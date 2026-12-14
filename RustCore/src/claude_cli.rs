@@ -26,6 +26,39 @@ pub enum ParseError {
 
 pub const MAX_BYTES: usize = 2048;
 
+#[derive(Serialize)]
+pub struct PingReadiness {
+    account_scope: String,
+    usage: CliUsage,
+}
+
+/// Private sanitized output of the no-inference ping readiness probe. The
+/// result proves auth/tool isolation and quotas, but does not authorize a send.
+pub fn parse_ping_readiness(input: &[u8]) -> Result<PingReadiness, ParseError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Output {
+        schema: u8,
+        account_scope: String,
+        windows: Vec<String>,
+        tool_free: bool,
+    }
+    if input.len() > MAX_BYTES {
+        return Err(ParseError::Envelope);
+    }
+    let out: Output = serde_json::from_slice(input).map_err(|_| ParseError::Envelope)?;
+    if out.schema != 1 || !out.tool_free {
+        return Err(ParseError::Envelope);
+    }
+    let account =
+        crate::cli_ping::LocalSessionId::parse(&out.account_scope).ok_or(ParseError::Envelope)?;
+    let usage = parse_windows(out.windows)?;
+    Ok(PingReadiness {
+        account_scope: account.as_str().to_string(),
+        usage,
+    })
+}
+
 pub fn parse(input: &[u8]) -> Result<CliUsage, ParseError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -37,14 +70,21 @@ pub fn parse(input: &[u8]) -> Result<CliUsage, ParseError> {
         return Err(ParseError::Envelope);
     }
     let out: Output = serde_json::from_slice(input).map_err(|_| ParseError::Envelope)?;
-    if out.schema != 1 || !(1..=2).contains(&out.windows.len()) {
+    if out.schema != 1 {
+        return Err(ParseError::Envelope);
+    }
+    parse_windows(out.windows)
+}
+
+fn parse_windows(windows: Vec<String>) -> Result<CliUsage, ParseError> {
+    if !(1..=2).contains(&windows.len()) {
         return Err(ParseError::Envelope);
     }
     let mut result = CliUsage {
         session: None,
         weekly: None,
     };
-    for line in out.windows {
+    for line in windows {
         let (target, rest) = if let Some(rest) = line.strip_prefix("Current session: ") {
             (&mut result.session, rest)
         } else if let Some(rest) = line.strip_prefix("Current week (all models): ") {
@@ -188,5 +228,31 @@ mod tests {
         let a = "Current session: 1% used";
         assert_eq!(parse(&raw(&[a, a])), Err(ParseError::Duplicate));
         assert_eq!(parse(&raw(&[])), Err(ParseError::Envelope));
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ping_readiness_keeps_scope_and_requires_tool_proof() {
+        let mut fixture = json!({
+            "schema": 1,
+            "accountScope": "8e3177ba-d45d-4ced-8ffe-37183fb4e574",
+            "toolFree": true,
+            "windows": ["Current session: 0% used","Current week (all models): 100% used"]
+        });
+        let decode = |input: &serde_json::Value| parse_ping_readiness(input.to_string().as_bytes());
+        assert_eq!(
+            decode(&fixture).unwrap().usage.weekly.unwrap().used_percent,
+            100
+        );
+        fixture["toolFree"] = json!(false);
+        assert!(decode(&fixture).is_err());
+        fixture["toolFree"] = json!(true);
+        fixture["accountScope"] = json!("personal@example.com");
+        assert!(decode(&fixture).is_err());
     }
 }

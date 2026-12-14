@@ -41,7 +41,28 @@ enum ClaudeTerminalMetadataSource {
         let checked = try await CodexRustBridge.readLocalJSON(
             executable: parser, arguments: [], stdin: JSONSerialization.data(withJSONObject: raw)
         )
-        let now = Date()
+        return try decodeUsage(checked, now: Date())
+    }
+
+    struct PingReadiness {
+        let accountScope: UUID
+        let usage: ClaudeUsage
+    }
+
+    static func pingReadiness() async throws -> PingReadiness {
+        guard let parser = Bundle.main.path(forResource: "ais-claude-usage", ofType: nil),
+              FileManager.default.isExecutableFile(atPath: parser) else { throw Failure.missingSupport }
+        let proof = try await metadata("ping-check")
+        let checked = try await CodexRustBridge.readLocalJSON(
+            executable: parser, arguments: ["--ping-readiness"], stdin: JSONSerialization.data(withJSONObject: proof)
+        )
+        guard let rawScope = checked["account_scope"] as? String,
+              let scope = UUID(uuidString: rawScope),
+              let usage = checked["usage"] as? [String: Any] else { throw Failure.unavailable }
+        return PingReadiness(accountScope: scope, usage: try decodeUsage(usage, now: Date()))
+    }
+
+    private static func decodeUsage(_ checked: [String: Any], now: Date) throws -> ClaudeUsage {
         let session = checked["session"] as? [String: Any]
         let weekly = checked["weekly"] as? [String: Any]
         guard session != nil || weekly != nil else { throw Failure.unavailable }

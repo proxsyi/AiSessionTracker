@@ -144,7 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task {
                 await appState.refreshUsage()
                 await gptFeature.refresh()
+                let claudePingReadiness = try? await ClaudeTerminalMetadataSource.pingReadiness()
                 let report: [String: Any] = [
+                    "claudeToolIsolationVerified": claudePingReadiness != nil,
+                    "claudeWeeklyExhausted": claudePingReadiness?.usage.weeklyPercent == 100,
                     "claudeUsageAvailable": appState.usage != nil,
                     "claudeError": appState.usageError as Any? ?? NSNull(),
                     "codexError": gptFeature.terminalMetadataError as Any? ?? NSNull(),
