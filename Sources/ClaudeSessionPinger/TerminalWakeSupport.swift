@@ -26,11 +26,13 @@ enum TerminalWakeSupport {
               attrs[.type] as? FileAttributeType == .typeRegular,
               (attrs[.ownerAccountID] as? NSNumber)?.intValue == 0,
               (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o4755,
-              (try? run(["version"])) == "cli-wake-1" else { return false }
+              (try? run(["version"])) == "cli-wake-2",
+              (try? run(["status"])) == "ready" else { return false }
         return true
     }
 
     static func install() throws {
+        if isInstalled { return }
         guard let source = bundledURL else { throw WakeSupportError.bundledHelperMissing }
         let script = #"""
         on run argv
@@ -45,14 +47,24 @@ enum TerminalWakeSupport {
         """#
         let digest = try runProcess("/usr/bin/shasum", ["-a", "256", source.path]).split(separator: " ").first
         guard let digest, digest.count == 64 else { throw WakeSupportError.bundledHelperMissing }
-        _ = try runProcess("/usr/bin/osascript", ["-e", script, source.path, installPath, supportPath, String(getuid()), String(digest)])
+        do {
+            _ = try runProcess("/usr/bin/osascript", ["-e", script, source.path, installPath, supportPath, String(getuid()), String(digest)])
+        } catch let error as CommandFailure {
+            throw WakeSupportError.installationFailed(error.installMessage)
+        } catch {
+            throw WakeSupportError.installationFailed("Could not start the macOS installer. Try again from Applications.")
+        }
         guard isInstalled else { throw WakeSupportError.installationFailed("CLI wake helper verification failed.") }
     }
 
     static func sync(provider: String, nextPing: Date?) throws {
         guard isInstalled else { throw WakeSupportError.helperNotInstalled }
         precondition(provider == "claude" || provider == "codex")
-        try sync(provider: provider, nextPing: nextPing, now: Date(), run: { _ = try run($0) })
+        do {
+            try sync(provider: provider, nextPing: nextPing, now: Date(), run: { _ = try run($0) })
+        } catch let error as CommandFailure {
+            throw WakeSupportError.helperFailed(error.scheduleMessage)
+        }
     }
 
     static func sync(provider: String, nextPing: Date?, now: Date, run: ([String]) throws -> Void) throws {
@@ -64,17 +76,44 @@ enum TerminalWakeSupport {
 
     private static func run(_ arguments: [String]) throws -> String { try runProcess(installPath, arguments) }
 
+    struct CommandFailure: Error {
+        let status: Int32
+        let output: String
+
+        var installMessage: String {
+            if output.contains("(-128)") || output.localizedCaseInsensitiveContains("user canceled") {
+                return "Administrator approval was cancelled. The helper was not installed."
+            }
+            if output.contains("(-60005)") || output.localizedCaseInsensitiveContains("not authorized") {
+                return "macOS did not grant administrator approval."
+            }
+            return "The macOS installer exited with code \(status). No working helper was verified."
+        }
+
+        var scheduleMessage: String {
+            if status == 77 { return "The helper rejected its privilege or user registration. Reopen Settings and reinstall it." }
+            if let code = output.range(of: #"IOReturn 0x[0-9A-Fa-f]{8}"#, options: .regularExpression) {
+                return "macOS rejected the wake alarm (\(output[code]))."
+            }
+            return "The wake helper exited with code \(status)."
+        }
+    }
+
     private static func runProcess(_ path: String, _ arguments: [String]) throws -> String {
         let process = Process()
         let out = Pipe()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
+        process.standardError = out
         try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw WakeSupportError.helperFailed("CLI wake command failed or was cancelled.") }
-        return (String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        let output = (String(data: data, encoding: .utf8) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else {
+            throw CommandFailure(status: process.terminationStatus, output: output)
+        }
+        return output
     }
 }
