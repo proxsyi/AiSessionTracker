@@ -156,6 +156,12 @@ struct MenuBarContentView: View {
                 )
             }
 
+            ForEach(appState.usage?.additionalWeekly ?? []) { limit in
+                if settings.showAdditionalLimit(limit.family) {
+                    usageRow(title: limit.family.title, percent: limit.percent, resetText: nil)
+                }
+            }
+
             if let error = appState.usageError {
                 Text(error)
                     .font(.system(size: 11))

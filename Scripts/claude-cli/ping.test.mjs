@@ -34,9 +34,11 @@ export function query({ prompt, options }) {
         tools: scenario === "tool-leak" ? ["Unexpected"] : [], mcp_servers: [] };
       const week = scenario === "exhausted" ? 100 : 25;
       const credits = scenario === "credits-on" ? "\\nUsage credits: enabled" : "";
+      const extras = "\\nCurrent week (Sonnet only): 17% used · fixture secret /private/path"
+        + "\\nCurrent week (Opus): 102% used\\nCurrent week (unrecognized): 20% used";
       yield { type: "result", subtype: "success", num_turns: 0, total_cost_usd: 0,
         usage: { input_tokens: 0, output_tokens: 0 },
-        result: "Current session: 0% used\\nCurrent week (all models): " + week + "% used" + credits };
+        result: "Current session: 0% used\\nCurrent week (all models): " + week + "% used" + credits + extras };
       const ping = await input.next();
       if (ping.done || ping.value.message.content !== (options.resume ? "Reply with READY." : "Reply only OK.")) throw Error("invalid ping");
       appendFileSync(join(options.cwd, "attempts"), (options.resume ? "resume" : "first") + "\\n");
@@ -63,6 +65,14 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     const hex = createHash("sha256").update("session-pinger.claude.account.v1\0fixture@example.com").digest("hex");
     const accountScope = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
       hex.slice(16, 20), hex.slice(20, 32)].join("-");
+    const usage = spawnSync(process.execPath, [bridge, "usage", cli], { encoding: "utf8", timeout: 4000 });
+    assert.equal(usage.status, 0, usage.stdout);
+    assert.deepEqual(JSON.parse(usage.stdout).additional_weekly, [{ family: "sonnet", used_percent: 17 }]);
+    assert.ok(!usage.stdout.includes("/private/path"));
+    const proof = spawnSync(process.execPath, [bridge, "ping-check", cli], { encoding: "utf8", timeout: 4000 });
+    assert.equal(proof.status, 0, proof.stdout);
+    assert.ok(!Object.hasOwn(JSON.parse(proof.stdout), "additional_weekly"));
+    assert.equal(JSON.parse(proof.stdout).windows.length, 2);
     const run = (scenario, sessionId = null, fields = {}) => {
       const result = spawnSync(process.execPath, [bridge, "ping-send", cli], {
         input: JSON.stringify({ accountScope, model, effort: "low", workspace, sessionId,

@@ -39,11 +39,30 @@ enum ClaudeTerminalMetadataSource {
     static func usage() async throws -> ClaudeUsage {
         guard let parser = Bundle.main.path(forResource: "ais-claude-usage", ofType: nil),
               FileManager.default.isExecutableFile(atPath: parser) else { throw Failure.missingSupport }
-        let raw = try await metadata("usage")
+        var raw = try await metadata("usage")
+        let additional = decodeAdditionalWeekly(raw.removeValue(forKey: "additional_weekly"))
         let checked = try await CodexRustBridge.readLocalJSON(
             executable: parser, arguments: [], stdin: JSONSerialization.data(withJSONObject: raw)
         )
-        return try decodeUsage(checked, now: Date())
+        var snapshot = try decodeUsage(checked, now: Date())
+        snapshot.additionalWeekly = additional
+        return snapshot
+    }
+
+    static func decodeAdditionalWeekly(_ raw: Any?) -> [ClaudeAdditionalLimit] {
+        struct Row: Decodable {
+            let family: ClaudeAdditionalLimit.Family
+            let used_percent: Int
+        }
+        guard let values = raw as? [[String: Any]], values.count <= 3 else { return [] }
+        var seen: Set<ClaudeAdditionalLimit.Family> = []
+        return values.compactMap { value in
+            guard let bytes = try? JSONSerialization.data(withJSONObject: value),
+                  let row = try? JSONDecoder().decode(Row.self, from: bytes),
+                  (0...100).contains(row.used_percent),
+                  seen.insert(row.family).inserted else { return nil }
+            return ClaudeAdditionalLimit(family: row.family, percent: row.used_percent)
+        }
     }
 
     struct PingReadiness {

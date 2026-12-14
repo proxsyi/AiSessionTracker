@@ -772,6 +772,7 @@ final class AppState: ObservableObject {
         if terminalMetadataOnly {
             do {
                 let fetched = try await ClaudeTerminalMetadataSource.usage()
+                settings.registerAdditionalLimits(fetched.additionalWeekly)
                 usage = fetched
                 usageError = nil
                 processTerminalObservation(fetched)
