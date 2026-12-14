@@ -23,9 +23,11 @@ final class CombinedTerminalPingController: ObservableObject {
         let model: String
         let slots: [DailySlot]
         let message: String?
+        var effort: String? = nil
 
         var valid: Bool {
-            (message == nil || CombinedTerminalPingController.normalizedMessage(message) == message) && !model.isEmpty && (1...8).contains(slots.count) &&
+            (message == nil || CombinedTerminalPingController.normalizedMessage(message) == message) &&
+                CombinedTerminalPingController.validEffort(effort) && !model.isEmpty && (1...8).contains(slots.count) &&
                 Set(slots).count == slots.count && slots.allSatisfy { $0.valid }
         }
 
@@ -59,6 +61,7 @@ final class CombinedTerminalPingController: ObservableObject {
 
     @Published private(set) var saved: [Provider: Saved] = [:]
     @Published private(set) var checking: Set<Provider> = []
+    @Published private(set) var sendingNow: Set<Provider> = []
     @Published private(set) var notice: [Provider: String] = [:]
 
     convenience init(available: Bool) {
@@ -75,11 +78,11 @@ final class CombinedTerminalPingController: ObservableObject {
             case .claude:
                 guard let edge = ClaudeTerminalPingTransport.candidate(workspace: space.work, ledger: space.ledger)
                 else { return .blocked }
-                return await edge.send(.init(model: saved.model, effort: nil, account: saved.account,
+                return await edge.send(.init(model: saved.model, effort: saved.effort, account: saved.account,
                     attestedAccount: saved.account, slot: slot, consent: true, message: saved.message))
             case .codex:
                 return await CodexTerminalScheduleEdge.send(workspace: space.work, ledger: space.ledger,
-                    model: saved.model, account: saved.account, slot: slot, consent: true, message: saved.message)
+                    model: saved.model, account: saved.account, slot: slot, consent: true, message: saved.message, effort: saved.effort)
             }
         })
     }
@@ -167,9 +170,13 @@ final class CombinedTerminalPingController: ObservableObject {
         return trimmed
     }
 
+    nonisolated static func validEffort(_ effort: String?) -> Bool {
+        effort.map { ["minimal", "low", "medium", "high", "xhigh", "max"].contains($0) } ?? true
+    }
+
     func enable(_ provider: Provider, model: String, slots: [DailySlot], attestsCreditsOff: Bool,
-                message: String? = nil) async {
-        guard let normalized = Self.normalizedMessage(message) else { return }
+                message: String? = nil, effort: String? = nil) async {
+        guard let normalized = Self.normalizedMessage(message), Self.validEffort(effort) else { return }
         guard available, attestsCreditsOff, !checking.contains(provider),
               !model.isEmpty, (1...8).contains(slots.count), Set(slots).count == slots.count,
               slots.allSatisfy({ $0.valid }), let space = directory(provider) else { return }
@@ -184,7 +191,7 @@ final class CombinedTerminalPingController: ObservableObject {
         }
         guard generations[provider, default: 0] == generation else { return }
         let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
-        let choice = Saved(account: account, model: model, slots: sorted, message: normalized)
+        let choice = Saved(account: account, model: model, slots: sorted, message: normalized, effort: effort)
         guard let data = try? JSONEncoder().encode(choice) else { return }
         defaults.set(data, forKey: key(provider))
         setAutoStart(provider, enabled: false)
@@ -197,16 +204,55 @@ final class CombinedTerminalPingController: ObservableObject {
     /// Its previously verified account, model, message and opt-ins remain unchanged.
     @discardableResult
     func updateTimes(_ provider: Provider, slots: [DailySlot], expected: Saved) -> Bool {
-        guard available, !checking.contains(provider), saved[provider] == expected else { return false }
+        updateConfiguration(provider, model: expected.model, slots: slots,
+                            message: expected.message, effort: expected.effort, expected: expected)
+    }
+
+    @discardableResult
+    func updateConfiguration(_ provider: Provider, model: String, slots: [DailySlot],
+                             message: String?, effort: String?, expected: Saved) -> Bool {
+        guard available, !checking.contains(provider), saved[provider] == expected,
+              message == nil || Self.normalizedMessage(message) == message else { return false }
         let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
-        let revised = Saved(account: expected.account, model: expected.model, slots: sorted, message: expected.message)
-        guard revised.valid, revised.slots != expected.slots,
+        let revised = Saved(account: expected.account, model: model, slots: sorted, message: message, effort: effort)
+        guard revised.valid, revised != expected,
               let data = try? JSONEncoder().encode(revised) else { return false }
         defaults.set(data, forKey: key(provider))
         saved[provider] = revised
         timers[provider]?.apply(revised.timerConfiguration)
-        notice[provider] = "Daily ping times updated."
+        notice[provider] = "Daily ping settings updated."
         return true
+    }
+
+    /// Only an explicit Ping now action calls this. A one-off ping never arms
+    /// a repeating timer or changes the active schedule or its opt-ins.
+    @discardableResult
+    func pingNow(_ provider: Provider, model: String, message: String, effort: String?,
+                 confirmsIncludedOnly: Bool, expectedAccount: UUID? = nil) async -> TrackerTerminalPingSchedule.Result {
+        guard available, confirmsIncludedOnly, !model.isEmpty, Self.validEffort(effort),
+              let text = Self.normalizedMessage(message), !checking.contains(provider),
+              let space = directory(provider), inFlight.insert(provider).inserted else { return .blocked }
+        let generation = generations[provider, default: 0]
+        sendingNow.insert(provider)
+        defer { inFlight.remove(provider); sendingNow.remove(provider) }
+        let expected = expectedAccount ?? saved[provider]?.account
+        guard let account = await readAccount(provider, space),
+              generations[provider, default: 0] == generation,
+              expected == nil || expected == account else {
+            notice[provider] = "Ping not sent. Verify the dedicated account first."
+            return .blocked
+        }
+        let now = Date()
+        let choice = Saved(account: account, model: model, slots: [], message: text, effort: effort)
+        defaults.set(now, forKey: attemptKey(provider, choice: choice))
+        let result = await send(provider, space, choice, now)
+        switch result {
+        case .sent: notice[provider] = "Ping sent using " + model + "."
+        case .quietSkip: notice[provider] = "Ping skipped. The included allowance is unavailable or this attempt was already recorded."
+        case .blocked: notice[provider] = "Ping not sent. A CLI or account safety check blocked it."
+        case .deliveryUnknown: notice[provider] = "Ping delivery couldn’t be verified. It will not be retried."
+        }
+        return result
     }
 
     func nextFireDate(for provider: Provider) -> Date? { timers[provider]?.nextFireDate }

@@ -5,135 +5,109 @@ struct TerminalPingScheduleCard: View {
     @EnvironmentObject private var schedules: CombinedTerminalPingController
     let provider: CombinedTerminalPingController.Provider
     let selectedModel: String?
-    private struct DraftTime: Identifiable {
-        let id = UUID()
-        var time: Date
-    }
+    let modelPicker: AnyView
+    let effortOptions: [(id: String, title: String)]
+    let onRestoreModel: (String) -> Void
 
-    // Use a stable reference day for time-only rows so today's DST gap
-    // cannot silently normalize an existing 2:30 a.m. schedule.
-    private static func draftTime(_ slot: CombinedTerminalPingController.DailySlot) -> DraftTime {
-        let components = DateComponents(year: 2000, month: 1, day: 15, hour: slot.hour, minute: slot.minute)
-        return DraftTime(time: Calendar.current.date(from: components) ?? Date())
-    }
-
-    @State private var times = [Self.draftTime(.init(hour: 9, minute: 0))]
-    @State private var creditsOff = false
+    @State private var times: [TrackerScheduleTime] = [5, 10, 15, 20].map { .init(hour: $0, minute: 0) }
     @State private var message = "Reply only OK."
-    @State private var editing: CombinedTerminalPingController.Saved?
-    @State private var editError: String?
+    @State private var effort = ""
+    @State private var confirmManual = false
 
-    private var draftSlots: [CombinedTerminalPingController.DailySlot] {
-        times.compactMap {
-            let pieces = Calendar.current.dateComponents([.hour, .minute], from: $0.time)
-            guard let hour = pieces.hour, let minute = pieces.minute else { return nil }
-            return .init(hour: hour, minute: minute)
-        }
-    }
-
-    private var validTimes: Bool {
-        (1...8).contains(times.count) && draftSlots.count == times.count &&
-            Set(draftSlots).count == times.count
-    }
-
-    private var timeEditor: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach($times) { $entry in
-                HStack {
-                    DatePicker("Local time", selection: $entry.time, displayedComponents: .hourAndMinute)
-                    if times.count > 1 {
-                        Button("Remove") { times.removeAll { $0.id == entry.id } }
-                    }
-                }
-            }
-            Button("Add time") {
-                let pieces = Calendar.current.dateComponents([.hour, .minute], from: times.last?.time ?? Date())
-                let start = (pieces.hour ?? 9) * 60 + (pieces.minute ?? 0)
-                let used = Set(draftSlots)
-                for offset in 1...1440 {
-                    let minute = (start + 300 + offset - 1) % 1440
-                    let slot = CombinedTerminalPingController.DailySlot(hour: minute / 60, minute: minute % 60)
-                    if !used.contains(slot) { times.append(Self.draftTime(slot)); break }
-                }
-            }
-            .disabled(times.count >= 8)
-            if !validTimes { TrackerSettingsCaption("Use a different time for each daily ping.") }
-        }
-    }
-
-    private func stopEditing(use slots: [CombinedTerminalPingController.DailySlot]) {
-        editing = nil
-        editError = nil
-        times = slots.map(Self.draftTime)
+    private var draftSlots: [CombinedTerminalPingController.DailySlot] { times.map { .init(hour: $0.hour, minute: $0.minute) } }
+    private var validTimes: Bool { (1...8).contains(times.count) && Set(draftSlots).count == times.count }
+    private var draftMessage: String? { CombinedTerminalPingController.normalizedMessage(message) }
+    private var effortChoice: String? { effortOptions.first { $0.id == effort }?.id }
+    private var busy: Bool { schedules.checking.contains(provider) || schedules.sendingNow.contains(provider) }
+    private var saved: CombinedTerminalPingController.Saved? { schedules.saved[provider] }
+    private var validPing: Bool { selectedModel != nil && draftMessage != nil && (effort.isEmpty || effortChoice != nil) }
+    private var activeDraftIsChanged: Bool {
+        guard let saved else { return false }
+        return selectedModel != saved.model || Set(draftSlots) != Set(saved.slots)
+            || draftMessage != (saved.message ?? "Reply only OK.") || effortChoice != saved.effort
     }
 
     var body: some View {
-        GroupBox("\(provider.label) daily ping") {
-            VStack(alignment: .leading, spacing: 7) {
-                if let saved = schedules.saved[provider] {
-                    let stamp = saved.slots.map { $0.label }.joined(separator: ", ")
-                    Text("On · " + stamp + " · " + saved.model)
-                    Text("Message: " + (saved.message ?? "Reply only OK.")).foregroundStyle(.secondary)
-                    if selectedModel != saved.model {
-                        Text("To use the newly selected model, turn this schedule off and enable it again.")
-                            .foregroundStyle(.secondary)
-                    }
-                    Toggle("Start sessions when available", isOn: Binding(
-                        get: { schedules.autoStartEnabled.contains(provider) },
-                        set: { schedules.setAutoStart(provider, enabled: $0) }
-                    ))
-                    .help("Opt in to extra pings on this verified account, only while the app is open. A scheduled ping within five hours always takes priority.")
-                    if let expected = editing {
-                        timeEditor
-                        HStack {
-                            Button("Cancel") { stopEditing(use: saved.slots) }
-                            Button("Save times") {
-                                if schedules.updateTimes(provider, slots: draftSlots, expected: expected) {
-                                    stopEditing(use: draftSlots)
-                                } else {
-                                    editError = "The schedule changed. Cancel and reopen the editor."
-                                }
-                            }
-                            .disabled(!validTimes || Set(draftSlots) == Set(expected.slots) || editError != nil)
+        TrackerSettingsSection("Ping") {
+            Toggle("Schedule pings", isOn: Binding(
+                get: { saved != nil },
+                set: { enable in
+                    if enable {
+                        guard validPing, validTimes, let model = selectedModel, let text = draftMessage else { return }
+                        Task {
+                            // The affirmative enable action and inline notice bind
+                            // confirmation to the account just checked by the CLI.
+                            await schedules.enable(provider, model: model, slots: draftSlots,
+                                attestsCreditsOff: true, message: text, effort: effortChoice)
                         }
-                        if let editError { TrackerSettingsCaption(editError) }
                     } else {
-                        HStack {
-                            Button("Edit times") {
-                                times = saved.slots.map(Self.draftTime)
-                                editing = saved
-                            }
-                            Button("Turn off") {
-                                stopEditing(use: saved.slots)
-                                schedules.disable(provider)
-                                creditsOff = false
-                            }
-                        }
+                        schedules.disable(provider)
                     }
-                } else {
-                    timeEditor
-                    TextField("Ping message", text: $message)
-                        .textFieldStyle(.roundedBorder)
-                    TrackerSettingsCaption("One line, up to 512 bytes. Slash commands aren’t allowed.")
-                    Toggle("I turned off usage credits for this account", isOn: $creditsOff)
-                    Button(schedules.checking.contains(provider) ? "Checking…" : "Enable daily ping") {
-                        guard let model = selectedModel, !draftSlots.isEmpty else { return }
-                        Task { await schedules.enable(provider, model: model, slots: draftSlots,
-                                                      attestsCreditsOff: creditsOff, message: message) }
-                    }
-                    .disabled(!creditsOff || selectedModel == nil || !validTimes ||
-                              CombinedTerminalPingController.normalizedMessage(message) == nil ||
-                              schedules.checking.contains(provider))
                 }
-                if let notice = schedules.notice[provider] {
-                    Text(notice).foregroundStyle(.secondary)
+            ))
+            .disabled(busy || (saved == nil && (!validPing || !validTimes)))
+            .help("Enable pings at the times below; turning it off leaves the draft available.")
+            modelPicker
+            if !effortOptions.isEmpty || !effort.isEmpty {
+                Picker("Effort", selection: $effort) {
+                    Text("Model default").tag("")
+                    if !effort.isEmpty && effortChoice == nil { Text("Saved effort unavailable").tag(effort) }
+                    ForEach(effortOptions, id: .id) { pick in Text(pick.title).tag(pick.id) }
                 }
             }
-        }
-        .onChange(of: schedules.saved[provider]) { updated in
-            if updated == nil || editing == nil {
-                stopEditing(use: updated?.slots ?? draftSlots)
+            TextField("Ping message", text: $message)
+                .textFieldStyle(.roundedBorder)
+            TrackerScheduleEditor(slots: $times, accent: .accentColor, allowsDistinctTimes: true)
+            if provider == .claude {
+                TrackerSettingsCaption("Enabling or sending a Claude ping confirms that paid extra usage is off for the signed-in account.")
+            } else {
+                TrackerSettingsCaption("Uses included Codex allowance only. Pings stop when credits or quota can’t be verified.")
             }
+            if let saved {
+                HStack {
+                    Button("Save ping settings") {
+                        guard validTimes, let model = selectedModel, let text = draftMessage else { return }
+                        _ = schedules.updateConfiguration(provider, model: model, slots: draftSlots,
+                            message: text, effort: effortChoice, expected: saved)
+                    }
+                    .disabled(busy || !validPing || !validTimes || !activeDraftIsChanged)
+                    if activeDraftIsChanged {
+                        Button("Discard changes") { onRestoreModel(saved.model); load(saved) }.disabled(busy)
+                    }
+                }
+                if activeDraftIsChanged { TrackerSettingsCaption("Scheduled pings keep the saved settings until you click Save ping settings.") }
+                Toggle("Start sessions when available", isOn: Binding(
+                    get: { schedules.autoStartEnabled.contains(provider) },
+                    set: { schedules.setAutoStart(provider, enabled: $0) }
+                ))
+                .help("Scheduled pings within five hours take priority.")
+            }
+            Button(schedules.sendingNow.contains(provider) ? "Pinging…" : "Ping now") { confirmManual = true }
+                .disabled(!validPing || busy)
+            if let notice = schedules.notice[provider] { TrackerSettingsCaption(notice) }
         }
+        .confirmationDialog("Send one (provider.label) ping?", isPresented: $confirmManual, titleVisibility: .visible) {
+            Button("Send one ping") {
+                guard let model = selectedModel, let text = draftMessage else { return }
+                Task {
+                    await schedules.pingNow(provider, model: model, message: text, effort: effortChoice,
+                                            confirmsIncludedOnly: true)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This uses the model and message above. It does not change or start a schedule.")
+        }
+        .onAppear { if let saved { load(saved) } }
+        .onChange(of: saved) { if let updated = $0 { load(updated) } }
+        .onChange(of: selectedModel) { _ in
+            if effortChoice == nil && saved?.model != selectedModel { effort = "" }
+        }
+    }
+
+    private func load(_ saved: CombinedTerminalPingController.Saved) {
+        times = saved.slots.map(\.trackerTime)
+        message = saved.message ?? "Reply only OK."
+        effort = saved.effort ?? ""
     }
 }
