@@ -36,7 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         named: "claude-ping-history.json",
         bundleIdentifier: Bundle.main.bundleIdentifier
     ))
-    let selection = CombinedSelectionStore()
+    private static var terminalMetadataOnly: Bool {
+        CombinedAppRuntime.usesTerminalMetadata(bundleIdentifier: Bundle.main.bundleIdentifier,
+                                                arguments: ProcessInfo.processInfo.arguments)
+    }
+    private static var terminalMetadataDiagnostic: Bool {
+        terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-terminal-metadata")
+    }
+    let selection = CombinedSelectionStore(terminalMetadataOnly: AppDelegate.terminalMetadataOnly)
     let gptFeature = GPTFeatureState(
         fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier),
         historyFileURL: CombinedAppRuntime.selectedHistoryURL(
@@ -49,7 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
         codexAppServerEnabled: CombinedAppRuntime.usesCodexAppServer(
             bundleIdentifier: Bundle.main.bundleIdentifier
-        )
+        ) && !AppDelegate.terminalMetadataOnly,
+        terminalMetadataOnly: AppDelegate.terminalMetadataOnly,
+        terminalMetadataDiagnostic: AppDelegate.terminalMetadataDiagnostic
     )
     lazy var appState = makeAppState()
     private var statusBarController: StatusBarController?
@@ -96,12 +105,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let state = AppState(
             settings: settings,
             stats: stats,
-            updatesEnabled: !isOfflineSideBySideTest,
+            updatesEnabled: !isOfflineSideBySideTest && !Self.terminalMetadataOnly,
             weeklyHistory: candidateWeeklyHistory,
             notificationHandler: isOfflineSideBySideTest ? { _, _, _ in } : nil,
             usageRefreshOverride: isOfflineSideBySideTest
                 ? { CombinedAppRuntime.sideBySideClaudeUsage() }
-                : nil
+                : nil,
+            terminalMetadataOnly: Self.terminalMetadataOnly,
+            terminalMetadataDiagnostic: Self.terminalMetadataDiagnostic
         )
         if isOfflineSideBySideTest {
             state.usage = CombinedAppRuntime.sideBySideClaudeUsage()
@@ -129,21 +140,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) {
             TrackerNotifications.shared.configure()
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-lowest-model-pings") {
+        if Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-terminal-metadata") {
+            Task {
+                await appState.refreshUsage()
+                await gptFeature.refresh()
+                let report: [String: Any] = [
+                    "claudeUsageAvailable": appState.usage != nil,
+                    "claudeError": appState.usageError as Any? ?? NSNull(),
+                    "codexError": gptFeature.terminalMetadataError as Any? ?? NSNull(),
+                    "bothLiveReadsPassed": appState.usage != nil && gptFeature.terminalMetadataConnected,
+                    "claudeModelCount": appState.observedModels.count,
+                    "codexModelCount": gptFeature.terminalModelCount,
+                    "codex": gptFeature.sessionTimingSnapshot(now: Date()),
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
+                   let text = String(data: data, encoding: .utf8) { print(text) }
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-lowest-model-pings") {
             Task {
                 print(await gptFeature.verifyLowestModelPings())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-model-catalog") {
+        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-model-catalog") {
             Task {
                 print(await gptFeature.modelCatalogReport())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-session-timing") {
+        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-session-timing") {
             Task {
                 await appState.refreshUsage()
                 await gptFeature.refresh()
@@ -183,14 +213,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-codex-chat-reuse") {
+        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-codex-chat-reuse") {
             Task {
                 print(await gptFeature.verifyCodexChatReuse())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-provider-pings") {
+        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-provider-pings") {
             Task {
                 let claude = await appState.testConnection(configuration: .init(
                     sessionKey: settings.sessionKey, organizationID: settings.organizationID,

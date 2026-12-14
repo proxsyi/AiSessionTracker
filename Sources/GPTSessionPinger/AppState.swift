@@ -47,6 +47,7 @@ final class AppState: ObservableObject {
     /// authoritative for Codex; missing app-server data never borrows web
     /// Codex rows whose account binding was not established.
     private let codexAppServerUsageProvider: (() async -> GPTUsage?)?
+    private let terminalMetadataOnly: Bool
     private let codexCatalogProvider: (() async -> [ChatGPTModelOption]?)?
 
     init(
@@ -56,6 +57,7 @@ final class AppState: ObservableObject {
         codexAppServerUsageProvider: (() async -> GPTUsage?)? = nil,
         codexCatalogProvider: (() async -> [ChatGPTModelOption]?)? = nil,
         scheduleRefreshes: Bool = true,
+        terminalMetadataOnly: Bool = false,
         fixtureOnly: Bool = false,
         networkActionsEnabled: Bool = true,
         notificationPermissionEnabled: Bool = true,
@@ -72,6 +74,7 @@ final class AppState: ObservableObject {
         self.notificationTestSender = notificationTestSender
         self.codexAppServerUsageProvider = codexAppServerUsageProvider
         self.codexCatalogProvider = codexCatalogProvider
+        self.terminalMetadataOnly = terminalMetadataOnly
         if updatesEnabled { scheduleUpdateChecks() }
         if scheduleRefreshes { scheduleUsageRefreshes() }
         // Fixture-injected instances stay fully offline: no timers,
@@ -111,6 +114,20 @@ final class AppState: ObservableObject {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         defer { isRefreshingUsage = false }
+        if terminalMetadataOnly {
+            if let snapshot = await codexAppServerUsageProvider?(), !snapshot.tracks.isEmpty {
+                usage = snapshot
+                usageError = Self.partialUsageMessage(for: snapshot.sourceWarnings)
+                if let plan = snapshot.planType { settings.accountPlanType = plan }
+                settings.registerUsageTracks(snapshot.tracks)
+            } else {
+                // Clear the meter rather than showing old numbers as current.
+                usage = nil
+                usageError = "Codex usage unavailable. Install Codex or sign in through the Codex CLI."
+            }
+            await refreshModelCatalog()
+            return
+        }
         let credential = settings.sessionKey
         let organization = settings.organizationID
         async let statusCheck = UsageChecker.fetchServiceStatus()
@@ -177,7 +194,7 @@ final class AppState: ObservableObject {
             lastModelCatalogRefreshAt = now
             return
         }
-        guard settings.isConfigured,
+        guard !terminalMetadataOnly, settings.isConfigured,
               let auth = try? await ChatGPTWebSession.resolve(
                 savedCredential: settings.sessionKey,
                 accountID: settings.organizationID,

@@ -56,13 +56,14 @@ extension CodexRustBridgeError: LocalizedError {
 /// live production disabled) and the injectable entry point
 /// `UsageChecker.refreshCodexTracksFromRustBridge` exercise this
 /// bridge against offline fakes.
-struct CodexRustBridge {
+public struct CodexRustBridge {
     var helperPath: String
     var timeout: TimeInterval = 15
     var maxOutputBytes = 1_048_576
     /// Set only from an app-owned, per-bundle profile store. Ambient
     /// `CODEX_HOME` is deliberately never read or forwarded.
     var codexHomePath: String?
+    var usesHostHomeForMetadata = false
 
     /// Allowlist (not denylist): the helper sees ONLY these inherited
     /// keys. Everything else — API keys, tokens, endpoints — is
@@ -119,6 +120,14 @@ struct CodexRustBridge {
             stdin: stdinPayload)
     }
 
+    /// Shared bounded subprocess reader for the two CLI metadata adapters.
+    /// Callers supply fixed executable paths and arguments, not shell text.
+    public static func readLocalJSON(executable: String, arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
+        try await Self(helperPath: executable, timeout: 20, maxOutputBytes: 65_536,
+                       usesHostHomeForMetadata: true)
+            .runHelper(arguments: arguments, stdin: stdin)
+    }
+
     private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
         if let codexHomePath {
             let profileURL = URL(fileURLWithPath: codexHomePath, isDirectory: true)
@@ -143,6 +152,11 @@ struct CodexRustBridge {
             }
             if let codexHomePath {
                 environment["CODEX_HOME"] = codexHomePath
+            }
+            if usesHostHomeForMetadata {
+                // Source these from the OS user, not ambient auth configuration.
+                environment["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
+                environment["USER"] = NSUserName()
             }
             process.environment = environment
 

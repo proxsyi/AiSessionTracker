@@ -64,7 +64,10 @@ final class CombinedSelectionStore: ObservableObject {
         didSet { UserDefaults.standard.set(gptMeterSourceID, forKey: Self.gptMeterSourceKey) }
     }
 
-    init() {
+    let terminalMetadataOnly: Bool
+
+    init(terminalMetadataOnly: Bool = false) {
+        self.terminalMetadataOnly = terminalMetadataOnly
         let defaults = UserDefaults.standard
         selectedTab = CombinedServiceTab(
             rawValue: defaults.string(forKey: Self.selectedTabKey) ?? ""
@@ -91,7 +94,7 @@ final class CombinedSelectionStore: ObservableObject {
         switch tab {
         case .claude: return claudeVisible
         case .codex: return codexVisible
-        case .chatGPT: return chatGPTVisible
+        case .chatGPT: return !terminalMetadataOnly && chatGPTVisible
         }
     }
 
@@ -252,7 +255,59 @@ struct CombinedSettingsView: View {
     @State private var initializedSelection = false
     @State private var launchAtLogin = false
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if selection.terminalMetadataOnly {
+            terminalSettings
+        } else {
+            ordinarySettings
+        }
+    }
+
+    private var terminalSettings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Terminal connections").font(.title2.bold())
+            Text("Sign in with the provider’s own CLI. Session Tracker never asks for a web cookie or API key.")
+                .foregroundStyle(.secondary)
+            terminalCard(
+                name: "Claude Code", signIn: "claude auth login",
+                install: URL(string: "https://code.claude.com/docs/en/setup")!,
+                connected: appState.usage != nil, models: appState.observedModels.count,
+                refreshing: appState.isRefreshingUsage, error: appState.usageError,
+                refresh: { await appState.refreshUsage() }
+            )
+            terminalCard(
+                name: "Codex", signIn: "codex login",
+                install: URL(string: "https://developers.openai.com/codex/cli")!,
+                connected: gptFeature.terminalMetadataConnected, models: gptFeature.terminalModelCount,
+                refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
+                refresh: { await gptFeature.refresh() }
+            )
+            Text("This development build reads limits and models only. Scheduled pings are disabled.")
+                .foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .frame(width: 500)
+    }
+
+    private func terminalCard(name: String, signIn: String, install: URL, connected: Bool,
+                              models: Int, refreshing: Bool, error: String?,
+                              refresh: @escaping () async -> Void) -> some View {
+        GroupBox(name) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(connected ? "Connected · \(models) detected models" : (error ?? "Not connected"))
+                HStack(spacing: 14) {
+                    Link("Install CLI", destination: install)
+                    Text(signIn).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    Spacer()
+                    Button(refreshing ? "Refreshing…" : "Refresh") { Task { await refresh() } }
+                        .disabled(refreshing)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private var ordinarySettings: some View {
         ZStack(alignment: .topLeading) {
             ZStack {
                 systemSettings
