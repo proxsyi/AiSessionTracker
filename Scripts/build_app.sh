@@ -7,6 +7,11 @@ cd "$SCRIPT_DIR"
 
 BUILD_DIR=".build/release"
 DIST_DIR="${DIST_DIR:-dist}"
+BUNDLE_IDENTIFIER_OVERRIDE="${BUNDLE_IDENTIFIER_OVERRIDE:-}"
+if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" && ! "${BUNDLE_IDENTIFIER_OVERRIDE}" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+    echo "ERROR: BUNDLE_IDENTIFIER_OVERRIDE must be a reverse-DNS identifier." >&2
+    exit 1
+fi
 DIST_APP_DIR="${DIST_DIR}/${APP_NAME}.app"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/session-pinger-build.XXXXXX")"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
@@ -39,6 +44,9 @@ chmod 755 "${APP_DIR}/Contents/Resources/ais-codex-transport"
 cp "RustCore/target/release/ais-claude-statusline" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
 chmod 755 "${APP_DIR}/Contents/Resources/ais-claude-statusline"
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
+if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${BUNDLE_IDENTIFIER_OVERRIDE}" "${APP_DIR}/Contents/Info.plist"
+fi
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
 # Strip Finder metadata / extended attributes before signing. codesign
