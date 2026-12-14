@@ -1,0 +1,49 @@
+# CLI-only Session Pinger migration
+
+Keep the combined macOS app and its existing UI. Replace the web transport for
+usage and scheduled pings with local adapters around the official provider
+CLIs. This document defines the target, not shipped behavior.
+
+## One session per provider
+
+- Keep a separate local, app-owned connection for Codex and Claude Code.
+  Sign-in is self-serve. Scope each connection and stored session ID to the
+  selected provider account. Keep auth and session IDs off the command line
+  wherever the provider interface permits and out of logs and diagnostics.
+- Create one dedicated persistent local conversation per connected account.
+  Resume it by its exact ID for every ping. Never choose the most recent
+  conversation, import a web chat, or silently start a replacement if the
+  saved conversation cannot be resumed. An account change invalidates the
+  saved binding.
+- The app does not open a terminal window. Start official binaries with a
+  structured argument list, a private working directory, and a minimal
+  environment. No shell interpolation or web-cookie, API-key, paid fallback,
+  or ambient account fallback. Local session storage does not imply offline
+  inference: ping prompts go to the selected provider.
+
+## Provider adapters
+
+| Provider | Usage | Ping |
+| --- | --- | --- |
+| Codex | The local app server reads the signed-in account's reported limits without issuing a turn. | Resume the dedicated Codex session by ID using a supported CLI or app-server entry point. Keep scheduling off until the exact runtime proves tools cannot dispatch. |
+| Claude Code | The local status-line exporter reads provider-reported windows when emitted. An unsupported or stale sample is not zero and is not a reason to fire an extra prompt. | Resume the dedicated Claude Code session by ID in noninteractive mode, after verifying the intended subscription and effective no-tool isolation. |
+
+Usage and ping share the provider account, but usage is not a chat message.
+Expose an explicit connection state if an account or usage sample cannot be
+verified. Do not treat a CLI model list or an alias as proof of entitlement,
+cost, or the cheapest model. Keep the user-selectable picker and use the least
+usage only when the ranking is supported by current provider evidence.
+
+## Production acceptance
+
+1. Confirm the production build can connect and disconnect each official CLI
+   without touching the user's ordinary sessions or global configuration.
+2. Read real account usage without generating inference or falling back to a
+   website. Verify the five-hour and weekly data, freshness, and missing states.
+3. With approval for live inference, verify an actual scheduled ping resumes
+   the same dedicated conversation, uses the selected subscription model, and
+   does not invoke tools. An exhausted limit quietly skips, without a failure
+   notification. Do not blindly resend if delivery was ambiguous.
+4. Verify UI and feature parity and the signed, notarized combined installer.
+   Do not cut the installed app over or announce a release while a provider
+   still depends on the old route.
