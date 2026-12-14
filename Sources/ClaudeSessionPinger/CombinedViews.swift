@@ -458,7 +458,7 @@ struct CombinedSettingsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         SectionHeader(text: "Wake support")
                         if selection.terminalMetadataOnly {
-                            TrackerSettingsCaption("CLI schedules run only while the Mac is awake and Session Tracker is open. The old wake helper is not used.")
+                            TerminalWakeSettingsCard()
                         } else {
                             Label(
                                 appState.wakeHelperInstalled ? "Ready for Claude and Codex" : "Setup required",

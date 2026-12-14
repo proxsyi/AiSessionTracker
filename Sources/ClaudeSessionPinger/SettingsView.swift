@@ -428,7 +428,7 @@ struct SettingsView: View {
             if onOpenSystemSettings == nil { toggleRow("Launch at login", isOn: $launchAtLogin).disabled(settings.fixtureOnly) }
             toggleRow("Command-U opens menu", isOn: $enableCommandUShortcut)
             if terminalMode {
-                TrackerSettingsCaption("Wake support is unavailable for CLI schedules.")
+                TrackerSettingsCaption("Manage wake support under System. It applies to enabled CLI schedules.")
             } else {
                 TrackerWakeSettings(enabled: $enableScheduledWake, installed: appState.wakeHelperInstalled,
                     status: appState.wakeSupportStatus, result: appState.wakeTestResult?.message, outcome: appState.wakeTestResult?.outcome.rawValue,

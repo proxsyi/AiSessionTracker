@@ -3,6 +3,7 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <IOKit/pwr_mgt/IOPMKeys.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,14 +11,25 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef TRACKER_CLI_WAKE
+#define HELPER_VERSION "cli-wake-1"
+#define CLAUDE_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.claude"
+#define CODEX_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.codex"
+#define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerCLI/allowed_uid"
+#else
 #define HELPER_VERSION "4"
 #define LEGACY_OWNER_IDENTIFIER "com.proxsyi.sessiontracker"
 #define CLAUDE_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.claude"
 #define CODEX_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.codex"
 #define ALLOWED_UID_PATH "/Library/Application Support/SessionTracker/allowed_uid"
+#endif
 
 static void print_usage(void) {
+#ifdef TRACKER_CLI_WAKE
+    fprintf(stderr, "usage: cli-wake-helper version | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex>\n");
+#else
     fprintf(stderr, "usage: wake-helper version | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex|legacy> | hold <seconds> | sleep\n");
+#endif
 }
 
 static CFStringRef owner_for_channel(const char *channel) {
@@ -27,7 +39,9 @@ static CFStringRef owner_for_channel(const char *channel) {
 }
 
 static CFStringRef owner_for_purge_target(const char *target) {
+#ifndef TRACKER_CLI_WAKE
     if (strcmp(target, "legacy") == 0) return CFSTR(LEGACY_OWNER_IDENTIFIER);
+#endif
     return owner_for_channel(target);
 }
 
@@ -49,7 +63,7 @@ static int parse_timestamp(const char *value, double *timestamp) {
     char *end = NULL;
     errno = 0;
     double parsed = strtod(value, &end);
-    if (errno != 0 || end == value || *end != '\0') return 0;
+    if (errno != 0 || end == value || *end != '\0' || !isfinite(parsed)) return 0;
     double now = (double)time(NULL);
     if (parsed < now - 600.0 || parsed > now + (9.0 * 24.0 * 60.0 * 60.0)) return 0;
     *timestamp = parsed;
@@ -111,6 +125,7 @@ int main(int argc, const char *argv[]) {
         return 77;
     }
 
+#ifndef TRACKER_CLI_WAKE
     if (argc == 2 && strcmp(argv[1], "sleep") == 0) {
         io_connect_t power_connection = IOPMFindPowerManagement(MACH_PORT_NULL);
         if (power_connection == IO_OBJECT_NULL) {
@@ -144,6 +159,7 @@ int main(int argc, const char *argv[]) {
         return 0;
     }
 
+#endif
     if (argc == 3 && strcmp(argv[1], "purge") == 0) {
         CFStringRef owner = owner_for_purge_target(argv[2]);
         if (owner == NULL) {

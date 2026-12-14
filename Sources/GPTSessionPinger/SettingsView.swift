@@ -523,7 +523,7 @@ struct SettingsView: View {
             if !combinedMode { toggleRow("Launch at login", isOn: $launchAtLogin) }
             toggleRow("Command-I opens menu", isOn: $enableCommandIShortcut)
             if terminalMode {
-                TrackerSettingsCaption("Wake support is unavailable for CLI schedules.")
+                TrackerSettingsCaption("Manage wake support under System. It applies to enabled CLI schedules.")
             } else if combinedMode && settingsScope == .codex {
                 TrackerWakeSettings(enabled: $codexDraft.enableScheduledWake, installed: codexSessionPinger.wakeHelperInstalled,
                     status: codexSessionPinger.wakeSupportStatus, result: codexSessionPinger.wakeTestResult?.message,
