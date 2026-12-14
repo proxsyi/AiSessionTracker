@@ -46,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sideBySideOfflineMode: CombinedAppRuntime.isOfflineSideBySideTest(
             bundleIdentifier: Bundle.main.bundleIdentifier,
             arguments: ProcessInfo.processInfo.arguments
+        ),
+        codexAppServerEnabled: CombinedAppRuntime.usesCodexAppServer(
+            bundleIdentifier: Bundle.main.bundleIdentifier
         )
     )
     lazy var appState = makeAppState()
