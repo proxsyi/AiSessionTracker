@@ -211,7 +211,7 @@ struct MenuBarContentView: View {
             title: track.title,
             value: trackValue(track),
             percent: track.usedPercent,
-            detail: usageDetail(track),
+            detail: Self.usageDetail(track, now: now),
             valueColor: track.isBlocked ? .red : usageColor(track.usedPercent),
             clearGlass: settings.preferClearGlass,
             showsBar: track.usedPercent != nil
@@ -225,12 +225,16 @@ struct MenuBarContentView: View {
             ?? "—"
     }
 
-    private func usageDetail(_ track: GPTUsageTrack) -> String? {
+    nonisolated static func usageDetail(_ track: GPTUsageTrack, now: Date) -> String? {
         var parts: [String] = []
         if track.usedPercent != nil, let valueText = track.valueText { parts.append(valueText) }
         if let remaining = track.remainingText { parts.append(remaining) }
         if let reset = TrackerUsageResetText.detail(for: track.resetsAt, now: now) { parts.append(reset) }
-        if track.isBlocked { parts.append("Currently unavailable") }
+        // The red percentage already denotes a blocked Codex quota.
+        // Keep the status for non-percentage rows that lack that signal.
+        if track.isBlocked && (!track.isCodexTrack || track.usedPercent == nil) {
+            parts.append("Currently unavailable")
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

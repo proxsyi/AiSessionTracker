@@ -2,6 +2,8 @@
 
 ## Unreleased: combined CLI build
 
+- Remove the redundant unavailable suffix from blocked Codex percentage rows, keeping their reset and red percentage.
+
 - Show the Claude five-hour reset alongside usage when the CLI reports it. Remove manual Ping now controls without changing scheduled pings.
 
 - Match Claude and Codex usage labels and refresh actions. Retire Claude Code status-line setup from Settings without changing existing terminal configuration.
