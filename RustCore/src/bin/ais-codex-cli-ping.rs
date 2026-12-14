@@ -1,4 +1,4 @@
-//! One explicit Codex terminal ping. This is not bundled or scheduled yet.
+//! One guarded Codex terminal ping. The host owns scheduling.
 //! Input is bounded JSON on stdin; the CLI prompt is never passed on argv.
 
 use ai_session_tracker_core::cli_ping::{
@@ -198,8 +198,7 @@ fn inspect_result(cli: &Path) -> Value {
                 return json!({"status":"blocked_account"});
             };
             let status = match codex_usage_gate(&usage, reported, read_at, read_at) {
-                UsageGate::Ready if global_instructions_absent() => "ready",
-                UsageGate::Ready => "blocked_instructions",
+                UsageGate::Ready => local_ping_preflight(cli, None).err().unwrap_or("ready"),
                 UsageGate::SkipLimitReached => "skipped_limit",
                 UsageGate::BlockIdentity => "blocked_account",
                 UsageGate::BlockCreditsAvailable => "blocked_billing",
@@ -230,6 +229,38 @@ fn global_instructions_absent() -> bool {
         .as_deref()
         .map(Path::new)
         .is_some_and(instructions_are_absent)
+}
+
+/// A ready preview must pass the same local safeguards as dispatch. Keep
+/// quota evaluation first so an exhausted account still skips quietly.
+fn local_ping_preflight(cli: &Path, cwd: Option<&Path>) -> Result<(), &'static str> {
+    let Some((true, version)) = run(
+        cli,
+        &["--version".to_owned()],
+        None,
+        cwd,
+        Duration::from_secs(3),
+    ) else {
+        return Err("blocked_version");
+    };
+    if std::str::from_utf8(&version).ok().map(str::trim) != Some(VERIFIED_CODEX_VERSION) {
+        return Err("blocked_version");
+    }
+    // Managed settings can alter effective tool options. Never override them.
+    for file in [
+        "/etc/codex/managed_config.toml",
+        "/etc/codex/requirements.toml",
+        "/etc/codex/config.toml",
+    ] {
+        if !matches!(Path::new(file).symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            return Err("blocked_managed_config");
+        }
+    }
+    if !global_instructions_absent() {
+        return Err("blocked_instructions");
+    }
+    Ok(())
 }
 
 fn dispatch(
@@ -270,29 +301,6 @@ fn dispatch(
     let Ok(ledger) = PingLedger::open(&ledger_path) else {
         return ("blocked_storage", None);
     };
-    let Some((true, version)) = run(
-        &cli,
-        &["--version".to_owned()],
-        None,
-        Some(&cwd),
-        Duration::from_secs(3),
-    ) else {
-        return ("blocked_version", None);
-    };
-    if std::str::from_utf8(&version).ok().map(str::trim) != Some(VERIFIED_CODEX_VERSION) {
-        return ("blocked_version", None);
-    }
-    // Do not override managed settings. They can alter the effective tool
-    // configuration, so managed installations are not yet covered by this route.
-    for file in [
-        "/etc/codex/managed_config.toml",
-        "/etc/codex/requirements.toml",
-        "/etc/codex/config.toml",
-    ] {
-        if !matches!(Path::new(file).try_exists(), Ok(false)) {
-            return ("blocked_managed_config", None);
-        }
-    }
     let (usage, reported_scope) = match inspect(&cli) {
         Ok(pair) => pair,
         Err(reason) => return (reason, None),
@@ -313,8 +321,8 @@ fn dispatch(
         UsageGate::BlockCreditsAvailable => return ("blocked_billing", None),
         UsageGate::BlockUnverified => return ("blocked_preflight", None),
     }
-    if !global_instructions_absent() {
-        return ("blocked_instructions", None);
+    if let Err(reason) = local_ping_preflight(&cli, Some(&cwd)) {
+        return (reason, None);
     }
     let chosen = match ledger.reserve(PingProvider::Codex, &scope, request.scheduled_at) {
         Ok(PingReservation::Begin) => None,

@@ -12,6 +12,14 @@ final class TerminalOnlyProviderTests: XCTestCase {
         XCTAssertFalse(CodexTerminalPingTransport.Outcome.paidCreditsAvailable.quietSkip)
     }
 
+    func testReadinessReportsLocalSafetyBlocksWithoutMarkingThemQuiet() {
+        for outcome in [CodexTerminalPingTransport.Outcome.unsupportedVersion, .managedConfiguration,
+                        .globalInstructionsPresent] {
+            XCTAssertEqual(CodexTerminalPingTransport.decodeInspection(["status": outcome.rawValue]).outcome, outcome)
+            XCTAssertFalse(outcome.quietSkip)
+        }
+    }
+
     func testDisabledScheduleDoesNotStartAChild() async {
         let fixture = URL(fileURLWithPath: "/nonexistent-action-fixture")
         let transport = CodexTerminalPingTransport(
