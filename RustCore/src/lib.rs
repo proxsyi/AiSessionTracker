@@ -5,6 +5,7 @@ pub mod chatgpt;
 pub mod claude;
 pub mod claude_cli;
 pub mod claude_models;
+pub mod cli_ping;
 pub mod codex;
 pub mod discovery;
 pub mod history;
