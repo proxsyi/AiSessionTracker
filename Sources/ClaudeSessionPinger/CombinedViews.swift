@@ -170,8 +170,7 @@ struct CombinedMenuBarContentView: View {
             if selection.terminalMetadataOnly, let terminalPings,
                selection.selectedTab != .chatGPT {
                 TerminalMenuPingButton(schedules: terminalPings,
-                    provider: selection.selectedTab == .claude ? .claude : .codex,
-                    openSettings: { appState.requestShowSettings?() })
+                    provider: selection.selectedTab == .claude ? .claude : .codex)
             }
             actionsSection
         }
@@ -281,6 +280,7 @@ struct CombinedSettingsView: View {
                 terminalCard(
                     name: "Claude Code", signIn: "claude auth login",
                     install: URL(string: "https://code.claude.com/docs/en/setup")!,
+                    cliInstalled: ClaudeTerminalMetadataSource.locatedCLI() != nil,
                     connected: appState.usage != nil, models: appState.observedModels.count,
                     refreshing: appState.isRefreshingUsage, error: appState.usageError,
                     refresh: { await appState.refreshUsage() }
@@ -289,6 +289,7 @@ struct CombinedSettingsView: View {
                 terminalCard(
                     name: "Codex", signIn: "codex login",
                     install: URL(string: "https://developers.openai.com/codex/cli")!,
+                    cliInstalled: gptFeature.terminalCLIInstalled,
                     connected: gptFeature.terminalMetadataConnected, models: gptFeature.terminalModelCount,
                     refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
                     refresh: { await gptFeature.refresh() }
@@ -335,21 +336,13 @@ struct CombinedSettingsView: View {
         }
         return VStack(alignment: .leading, spacing: 6) {
             terminalModelPicker("Ping model", provider: family, choices: choices, selected: selection)
-            HStack {
-                Button("Use lightest class") {
-                    if let first = TerminalModelClassOrder.grouped(choices, provider: family).first,
-                       first.title != "Unranked", let choice = first.choices.first {
-                        selection.wrappedValue = choice.id
-                    }
-                }
-                .disabled(TerminalModelClassOrder.grouped(choices, provider: family).first.map { $0.title == "Unranked" } ?? true)
-                Button("Refresh models") {
-                    Task {
-                        if provider == .claude { await appState.refreshUsage() }
-                        else { await gptFeature.refresh() }
-                    }
+            Button("Refresh models") {
+                Task {
+                    if provider == .claude { await appState.refreshUsage() }
+                    else { await gptFeature.refresh() }
                 }
             }
+            .disabled(provider == .claude ? appState.isRefreshingUsage : gptFeature.terminalMetadataRefreshing)
         }
     }
 
@@ -369,10 +362,10 @@ struct CombinedSettingsView: View {
     private func terminalModelPicker(_ label: String, provider: TerminalModelClassOrder.Provider,
                                      choices: [TerminalModelClassOrder.Choice],
                                      selected: Binding<String>) -> some View {
-        let groups = TerminalModelClassOrder.grouped(choices, provider: provider)
+        let groups = TerminalModelClassOrder.pickerGroups(choices, provider: provider)
         return Picker(label, selection: selected) {
             Text("Select a model").tag("")
-            if !selected.wrappedValue.isEmpty && !choices.contains(where: { $0.id == selected.wrappedValue }) {
+            if !selected.wrappedValue.isEmpty && !groups.contains(where: { $0.choices.contains(where: { $0.id == selected.wrappedValue }) }) {
                 Text("Saved model unavailable").tag(selected.wrappedValue)
             }
             ForEach(groups) { group in
@@ -383,10 +376,10 @@ struct CombinedSettingsView: View {
                 }
             }
         }
-        .disabled(choices.isEmpty)
+        .disabled(groups.isEmpty)
     }
 
-    private func terminalCard(name: String, signIn: String, install: URL, connected: Bool,
+    private func terminalCard(name: String, signIn: String, install: URL, cliInstalled: Bool, connected: Bool,
                               models: Int, refreshing: Bool, error: String?,
                               refresh: @escaping () async -> Void) -> some View {
         GroupBox(name) {
@@ -396,8 +389,9 @@ struct CombinedSettingsView: View {
                     TrackerSettingsCaption("This is your regular CLI sign-in for usage. Connect Codex below signs in the separate profile used for pings.")
                 }
                 HStack(spacing: 14) {
-                    Link("Install CLI", destination: install)
-                    if !connected {
+                    if !cliInstalled {
+                        Link("Install CLI", destination: install)
+                    } else if !connected {
                         Text(signIn).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
                     Spacer()

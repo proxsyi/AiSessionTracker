@@ -6,7 +6,6 @@ import TrackerDesignSystem
 struct TerminalMenuPingButton: View {
     @ObservedObject var schedules: CombinedTerminalPingController
     let provider: CombinedTerminalPingController.Provider
-    let openSettings: () -> Void
 
     var body: some View {
         if let saved = schedules.saved[provider] {
@@ -24,9 +23,6 @@ struct TerminalMenuPingButton: View {
                     TrackerSettingsCaption(result)
                 }
             }
-        } else {
-            Button("Configure or send a ping", action: openSettings)
-                .claudeGhostButton()
         }
     }
 }
