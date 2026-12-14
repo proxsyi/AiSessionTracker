@@ -12,6 +12,7 @@ pub mod ping;
 pub mod process;
 pub mod schedule;
 pub mod transport;
+pub mod usage_refresh;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
