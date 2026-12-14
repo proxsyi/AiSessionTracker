@@ -208,6 +208,7 @@ pub fn codex_arguments(
     .collect::<Vec<_>>();
     for setting in [
         "model_provider=\"openai\"",
+        "cli_auth_credentials_store=\"file\"",
         "approval_policy=\"never\"",
         "web_search=\"disabled\"",
         "project_doc_max_bytes=0",

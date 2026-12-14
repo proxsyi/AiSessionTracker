@@ -54,17 +54,22 @@ struct CodexTerminalPingTransport {
     let cli: String
     let workspace: URL
     let ledger: URL
+    var profile: URL? = nil
 
+    @MainActor
     static func candidate(workspace: URL, ledger: URL) -> Self? {
         guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.appserver-candidate",
               let helper = Bundle.main.path(forResource: "ais-codex-cli-ping", ofType: nil),
               let cli = CodexExecutableLocator.locate(),
-              FileManager.default.isExecutableFile(atPath: helper) else { return nil }
-        return Self(helper: helper, cli: cli, workspace: workspace, ledger: ledger)
+              FileManager.default.isExecutableFile(atPath: helper),
+              let store = CodexAppServerProductionSource.production()?.profileStore,
+              (try? store.hasStoredCredentials()) == true else { return nil }
+        return Self(helper: helper, cli: cli, workspace: workspace, ledger: ledger, profile: store.codexHomeURL)
     }
 
     private func bridge(timeout: TimeInterval) -> CodexRustBridge {
-        CodexRustBridge(helperPath: helper, timeout: timeout, maxOutputBytes: 2048, usesHostHomeForMetadata: true)
+        CodexRustBridge(helperPath: helper, timeout: timeout, maxOutputBytes: 2048,
+                        codexHomePath: profile?.path, usesHostHomeForMetadata: true)
     }
 
     func inspect() async -> Edge {
