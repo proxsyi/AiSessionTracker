@@ -52,7 +52,7 @@ struct TerminalPingScheduleCard: View {
                 Picker("Effort", selection: $effort) {
                     Text("Model default").tag("")
                     if !effort.isEmpty && effortChoice == nil { Text("Saved effort unavailable").tag(effort) }
-                    ForEach(effortOptions, id: .id) { pick in Text(pick.title).tag(pick.id) }
+                    ForEach(effortOptions, id: \.id) { pick in Text(pick.title).tag(pick.id) }
                 }
             }
             TextField("Ping message", text: $message)
@@ -86,7 +86,7 @@ struct TerminalPingScheduleCard: View {
                 .disabled(!validPing || busy)
             if let notice = schedules.notice[provider] { TrackerSettingsCaption(notice) }
         }
-        .confirmationDialog("Send one (provider.label) ping?", isPresented: $confirmManual, titleVisibility: .visible) {
+        .confirmationDialog("Send one \(provider.label) ping?", isPresented: $confirmManual, titleVisibility: .visible) {
             Button("Send one ping") {
                 guard let model = selectedModel, let text = draftMessage else { return }
                 Task {
