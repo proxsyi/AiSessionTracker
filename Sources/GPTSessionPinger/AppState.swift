@@ -13,6 +13,7 @@ final class AppState: ObservableObject {
     @Published var usage: GPTUsage?
     @Published var usageError: String?
     @Published var isRefreshingUsage = false
+    @Published var isRefreshingModelCatalog = false
     @Published var serviceStatus: GPTServiceStatus?
     @Published var notificationTestStatus: String?
     @Published var pingStatus: String?
@@ -38,30 +39,50 @@ final class AppState: ObservableObject {
     private static let modelCatalogRefreshInterval: TimeInterval = 60 * 60
     private let updatesEnabled: Bool
     private let fixtureOnly: Bool
-    /// Internal Codex catalog route (Rust `--models` bridge).
-    /// Nil in production: the web catalog path below is unchanged.
-    /// When injected, a successful non-empty result replaces only
-    /// work-mode rows; nil/empty keeps the existing list untouched.
+    private let networkActionsEnabled: Bool
+    private let notificationPermissionEnabled: Bool
+    private let notificationPermissionRequester: (() -> Void)?
+    private let notificationTestSender: (() async -> String)?
+    /// Nil keeps the existing legacy web route. A configured provider is
+    /// authoritative for Codex; missing app-server data never borrows web
+    /// Codex rows whose account binding was not established.
+    private let codexAppServerUsageProvider: (() async -> GPTUsage?)?
     private let codexCatalogProvider: (() async -> [ChatGPTModelOption]?)?
 
     init(
         settings: SettingsStore,
         history: UsageHistoryStore,
         updatesEnabled: Bool = true,
+        codexAppServerUsageProvider: (() async -> GPTUsage?)? = nil,
         codexCatalogProvider: (() async -> [ChatGPTModelOption]?)? = nil,
         scheduleRefreshes: Bool = true,
-        fixtureOnly: Bool = false
+        fixtureOnly: Bool = false,
+        networkActionsEnabled: Bool = true,
+        notificationPermissionEnabled: Bool = true,
+        notificationPermissionRequester: (() -> Void)? = nil,
+        notificationTestSender: (() async -> String)? = nil
     ) {
         self.settings = settings
         self.history = history
         self.updatesEnabled = updatesEnabled
         self.fixtureOnly = fixtureOnly
+        self.networkActionsEnabled = networkActionsEnabled
+        self.notificationPermissionEnabled = notificationPermissionEnabled
+        self.notificationPermissionRequester = notificationPermissionRequester
+        self.notificationTestSender = notificationTestSender
+        self.codexAppServerUsageProvider = codexAppServerUsageProvider
         self.codexCatalogProvider = codexCatalogProvider
         if updatesEnabled { scheduleUpdateChecks() }
         if scheduleRefreshes { scheduleUsageRefreshes() }
         // Fixture-injected instances stay fully offline: no timers,
         // no permission prompt, no provider traffic from init.
-        if !fixtureOnly && codexCatalogProvider == nil { requestNotificationPermission() }
+        if Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) && notificationPermissionEnabled {
+            if let notificationPermissionRequester {
+                notificationPermissionRequester()
+            } else {
+                requestNotificationPermission()
+            }
+        }
     }
 
     static func fixtureSideEffectsAllowed(fixtureOnly: Bool) -> Bool {
@@ -85,7 +106,8 @@ final class AppState: ObservableObject {
     }
 
     func refreshUsage() async {
-        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
+        guard networkActionsEnabled,
+              Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         defer { isRefreshingUsage = false }
@@ -93,24 +115,38 @@ final class AppState: ObservableObject {
         let organization = settings.organizationID
         async let statusCheck = UsageChecker.fetchServiceStatus()
 
+        var webUsage: GPTUsage?
+        var webError: Error?
         do {
-            let fetched = try await UsageChecker.fetchUsage(
+            webUsage = try await UsageChecker.fetchUsage(
                 sessionKey: settings.sessionKey,
                 organizationID: settings.organizationID,
                 cookieHeader: settings.effectiveCookieHeader
             )
-            guard credential == settings.sessionKey, organization == settings.organizationID else { return }
+        } catch {
+            webError = error
+        }
+        let codexAppServerUsage = await codexAppServerUsageProvider?()
+        guard credential == settings.sessionKey, organization == settings.organizationID else { return }
+
+        if let fetched = Self.mergeUsage(
+            webUsage: webUsage,
+            codexAppServerUsage: codexAppServerUsage,
+            codexAppServerConfigured: codexAppServerUsageProvider != nil
+        ) {
             usage = fetched
-            usageError = Self.partialUsageMessage(for: fetched.sourceWarnings)
+            let webWarning = webError.map { error in
+                (error as? UsageError)?.localizedDescription ?? error.localizedDescription
+            }
+            usageError = Self.partialUsageMessage(for: fetched.sourceWarnings) ?? webWarning
             if let plan = fetched.planType, !plan.isEmpty {
                 settings.accountPlanType = plan
             }
             settings.registerUsageTracks(fetched.tracks)
             history.record(fetched)
             notifyUsageThresholdsIfNeeded(for: fetched)
-        } catch {
-            guard credential == settings.sessionKey, organization == settings.organizationID else { return }
-            usageError = (error as? UsageError)?.localizedDescription ?? error.localizedDescription
+        } else if let webError {
+            usageError = (webError as? UsageError)?.localizedDescription ?? webError.localizedDescription
         }
 
         if let status = await statusCheck {
@@ -120,9 +156,12 @@ final class AppState: ObservableObject {
         await refreshModelCatalog()
     }
 
-    private func refreshModelCatalog() async {
+    private func refreshModelCatalog(force: Bool = false) async {
+        guard networkActionsEnabled, !isRefreshingModelCatalog else { return }
         let now = Date()
-        guard lastModelCatalogRefreshAt.map({ now.timeIntervalSince($0) >= Self.modelCatalogRefreshInterval }) ?? true else { return }
+        guard force || lastModelCatalogRefreshAt.map({ now.timeIntervalSince($0) >= Self.modelCatalogRefreshInterval }) ?? true else { return }
+        isRefreshingModelCatalog = true
+        defer { isRefreshingModelCatalog = false }
         if let codexCatalogProvider {
             // Internal Rust route: no web credentials, no configured
             // check. Nil (unavailable/malformed/wrong proof) keeps
@@ -153,12 +192,13 @@ final class AppState: ObservableObject {
         lastModelCatalogRefreshAt = now
     }
 
-    /// Test entry point for the internal Codex catalog route.
-    /// `force` bypasses the hourly interval only; all fail-closed
-    /// behavior (keep existing list/pins on nil) is preserved.
-    func refreshCodexModelCatalogForTesting(force: Bool = false) async {
-        if force { lastModelCatalogRefreshAt = nil }
-        await refreshModelCatalog()
+    /// Explicit Settings action: refresh the app-server catalog only,
+    /// bypassing the periodic cache without touching web usage/status.
+    func refreshCodexModelCatalog() async {
+        guard networkActionsEnabled,
+              codexCatalogProvider != nil,
+              !isRefreshingUsage else { return }
+        await refreshModelCatalog(force: true)
     }
 
     func clearAccountData() {
@@ -167,6 +207,32 @@ final class AppState: ObservableObject {
         lastModelCatalogRefreshAt = nil
         usageAlerts.removeAll()
         pingStatus = nil
+    }
+
+    nonisolated static func mergeUsage(
+        webUsage: GPTUsage?,
+        codexAppServerUsage: GPTUsage?,
+        codexAppServerConfigured: Bool
+    ) -> GPTUsage? {
+        guard codexAppServerConfigured else { return webUsage }
+        guard webUsage != nil || codexAppServerUsage != nil else { return nil }
+
+        let webTracks = (webUsage?.tracks ?? []).filter { !$0.isCodexTrack }
+        let codexTracks = (codexAppServerUsage?.tracks ?? []).filter(\.isCodexTrack)
+        var warnings = (webUsage?.sourceWarnings ?? []) + (codexAppServerUsage?.sourceWarnings ?? [])
+        if codexAppServerUsage == nil {
+            warnings.append("Codex app-server usage is unavailable; web Codex values were withheld.")
+        }
+        let fetchedAt = [webUsage?.fetchedAt, codexAppServerUsage?.fetchedAt]
+            .compactMap { $0 }
+            .max() ?? Date()
+        return GPTUsage(
+            tracks: codexTracks + webTracks,
+            blockedFeatures: webUsage?.blockedFeatures ?? [],
+            planType: codexAppServerUsage?.planType ?? webUsage?.planType,
+            fetchedAt: fetchedAt,
+            sourceWarnings: warnings
+        )
     }
 
     nonisolated static func partialUsageMessage(for warnings: [String]) -> String? {
@@ -183,6 +249,10 @@ final class AppState: ObservableObject {
     func sendChatGPTPing(model: String? = nil, effort: String? = nil, message: String? = nil) async -> ChatGPTPingOutcome? {
         if fixtureOnly {
             pingStatus = "Fixture-only preview: ChatGPT ping is disabled."
+            return nil
+        }
+        guard networkActionsEnabled else {
+            pingStatus = "Offline side-by-side test: network actions are disabled."
             return nil
         }
         guard !isPinging else { return nil }
@@ -321,7 +391,8 @@ final class AppState: ObservableObject {
     }
 
     func installUpdate() {
-        guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
+        guard networkActionsEnabled,
+              Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
         guard let update = availableUpdate, !isInstallingUpdate else { return }
         isInstallingUpdate = true
         installUpdateError = nil
@@ -336,13 +407,21 @@ final class AppState: ObservableObject {
     }
 
     func sendTestNotification(provider: TrackerNotificationProvider = .codex) {
+        guard networkActionsEnabled else {
+            notificationTestStatus = "Offline side-by-side test: notifications are disabled."
+            return
+        }
         guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else {
             notificationTestStatus = "Notifications are disabled in the fixture-only preview."
             return
         }
         notificationTestStatus = nil
         Task { [weak self] in
-            self?.notificationTestStatus = await TrackerNotifications.shared.sendTest(provider: provider)
+            if let sender = self?.notificationTestSender {
+                self?.notificationTestStatus = await sender()
+            } else {
+                self?.notificationTestStatus = await TrackerNotifications.shared.sendTest(provider: provider)
+            }
         }
     }
 

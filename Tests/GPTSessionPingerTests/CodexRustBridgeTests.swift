@@ -11,7 +11,17 @@ final class CodexRustBridgeTests: XCTestCase {
     private var tempDir: URL!
 
     override func setUpWithError() throws {
-        tempDir = FileManager.default.temporaryDirectory
+        let scratchPath = ProcessInfo.processInfo.environment["HERMES_TEST_SCRATCH"]
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent(".hermes/cache/scratch", isDirectory: true)
+                .path
+        let scratchRoot = URL(fileURLWithPath: scratchPath, isDirectory: true).standardizedFileURL
+        try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
+        let scratchValues = try scratchRoot.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard scratchValues.isSymbolicLink != true, scratchValues.isDirectory == true else {
+            throw XCTSkip("test scratch root must be a non-symlink directory")
+        }
+        tempDir = scratchRoot
             .appendingPathComponent("ais-bridge-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     }
@@ -43,7 +53,11 @@ final class CodexRustBridgeTests: XCTestCase {
         if len(sys.argv) > 2:
             with open(sys.argv[2], "w") as fh:
                 fh.write(str(os.getpid()) + "\\n")
-                fh.write("\\n".join(sorted(os.environ)))
+                fh.write(json.dumps({
+                    "codexHome": os.environ.get("CODEX_HOME"),
+                    "home": os.environ.get("HOME"),
+                    "openaiKeyPresent": "OPENAI_API_KEY" in os.environ,
+                }))
         if mode == "hang":
             time.sleep(60)
             sys.exit(0)
@@ -125,10 +139,37 @@ final class CodexRustBridgeTests: XCTestCase {
         XCTAssertEqual(secondary["usedPercent"] as? Int, 60)
         XCTAssertEqual(secondary["resetsAt"] as? Int, 9000)
 
-        let dumpContents = try String(contentsOfFile: dump, encoding: .utf8)
-        XCTAssertFalse(
-            dumpContents.contains("OPENAI_API_KEY"),
-            "app-server child inherited API-key environment: \(dumpContents)")
+        let environment = try environmentDump(for: dump)
+        XCTAssertEqual(environment["openaiKeyPresent"] as? Bool, false)
+    }
+
+    func testAllowanceUsesTheExplicitCodexHomeThroughTheRustHelper() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built")
+        }
+        let (executable, dump) = try writeFake(mode: "allowancebound")
+        let isolatedProfile = tempDir.appendingPathComponent("candidate-appserver-profile", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolatedProfile, withIntermediateDirectories: true)
+        setenv("CODEX_HOME", "host-profile-must-not-leak", 1)
+        defer { unsetenv("CODEX_HOME") }
+
+        let bridge = CodexRustBridge(
+            helperPath: helperPath,
+            timeout: 10,
+            codexHomePath: isolatedProfile.path
+        )
+        let result = try await bridge.fetchAllowance(
+            executable: executable,
+            expectedAccountScope: "acct-fixture",
+            timeoutSecs: 10,
+            arguments: ["allowancebound", dump]
+        )
+
+        XCTAssertEqual(result["accountScope"] as? String, "acct-fixture")
+        let environment = try environmentDump(for: dump)
+        XCTAssertEqual(environment["codexHome"] as? String, isolatedProfile.path)
+        XCTAssertTrue(environment["home"] is NSNull)
+        XCTAssertEqual(environment["openaiKeyPresent"] as? Bool, false)
     }
 
     func testBridgeDeadlineKillsHangingFakeAndHelperChain() async throws {
@@ -209,6 +250,14 @@ final class CodexRustBridgeTests: XCTestCase {
         XCTAssertEqual(usage.rollingFiveHourPercent, 25)
         XCTAssertEqual(usage.weeklyPercent, 60)
         XCTAssertFalse(usage.blocksCodexPing)
+    }
+
+    private func environmentDump(for dump: String) throws -> [String: Any] {
+        let contents = try String(contentsOfFile: dump, encoding: .utf8)
+        let lines = contents.components(separatedBy: CharacterSet.newlines)
+        let jsonLine = try XCTUnwrap(lines.dropFirst().first(where: { !$0.isEmpty }))
+        let value = try JSONSerialization.jsonObject(with: Data(jsonLine.utf8))
+        return try XCTUnwrap(value as? [String: Any])
     }
 
     private func methodsPath(for dump: String) -> String {
@@ -314,6 +363,42 @@ final class CodexRustBridgeTests: XCTestCase {
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o755], ofItemAtPath: executable.path)
         return executable.path
+    }
+
+    func testBridgeForwardsOnlyAnExplicitCodexHome() async throws {
+        let fake = try writeFakeHelper(name: "codex-home-helper", script: """
+        #!/usr/bin/python3
+        import json, os
+        print(json.dumps({"codexHome": os.environ.get("CODEX_HOME")}))
+        """)
+        let isolatedProfile = tempDir.appendingPathComponent("candidate-codex-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolatedProfile, withIntermediateDirectories: true)
+        setenv("CODEX_HOME", "host-profile-must-not-leak", 1)
+        defer { unsetenv("CODEX_HOME") }
+
+        let bridge = CodexRustBridge(
+            helperPath: fake,
+            timeout: 5,
+            codexHomePath: isolatedProfile.path
+        )
+        let result = try await bridge.fetchRateLimitsJSON(executable: "unused")
+
+        XCTAssertEqual(result["codexHome"] as? String, isolatedProfile.path)
+    }
+
+    func testBridgeDoesNotInheritAmbientCodexHomeWithoutAnExplicitProfile() async throws {
+        let fake = try writeFakeHelper(name: "ambient-codex-home-helper", script: """
+        #!/usr/bin/python3
+        import json, os
+        print(json.dumps({"codexHome": os.environ.get("CODEX_HOME")}))
+        """)
+        setenv("CODEX_HOME", "host-profile-must-not-leak", 1)
+        defer { unsetenv("CODEX_HOME") }
+
+        let bridge = CodexRustBridge(helperPath: fake, timeout: 5)
+        let result = try await bridge.fetchRateLimitsJSON(executable: "unused")
+
+        XCTAssertNil(result["codexHome"] as? String)
     }
 
     func testHelperStderrSecretNeverReachesErrorValue() async throws {

@@ -4,6 +4,25 @@ import CryptoKit
 
 @MainActor
 final class SIWCOAuthFlowTests: XCTestCase {
+    func testCredentialServiceKeepsProductionIdentityAndIsolatesSideBySideCandidate() {
+        XCTAssertEqual(
+            SIWCKeychainService.serviceName(bundleIdentifier: "com.proxsyi.sessiontracker"),
+            "com.proxsyi.sessiontracker.siwc"
+        )
+        XCTAssertEqual(
+            SIWCKeychainService.serviceName(bundleIdentifier: "com.proxsyi.sessiontracker.appserver-candidate"),
+            "com.proxsyi.sessiontracker.appserver-candidate.siwc"
+        )
+        XCTAssertEqual(
+            GPTKeychainService.serviceName(bundleIdentifier: "com.proxsyi.sessiontracker"),
+            "com.proxsyi.gptsessionpinger"
+        )
+        XCTAssertEqual(
+            GPTKeychainService.serviceName(bundleIdentifier: "com.proxsyi.sessiontracker.appserver-candidate"),
+            "com.proxsyi.gptsessionpinger.appserver-candidate"
+        )
+    }
+
     func testModelCatalogPresentationDescribesDiscoveryWithoutPromisingEntitlement() {
         let models = [SIWCModel(displayName: "Sol", slug: "gpt-5.6-sol")]
         let presentation = SIWCModelCatalogPresentation(models: models)

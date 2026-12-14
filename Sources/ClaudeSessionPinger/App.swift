@@ -17,18 +17,37 @@ private extension KeyboardShortcuts.Name {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let isFixturePreview = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
+    private let isOfflineSideBySideTest = CombinedAppRuntime.isOfflineSideBySideTest(
+        bundleIdentifier: Bundle.main.bundleIdentifier,
+        arguments: ProcessInfo.processInfo.arguments
+    )
     let settings: SettingsStore = {
         let fixtureOnly = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
         return SettingsStore(
             defaultsOverride: fixtureOnly ? CombinedAppRuntime.claudeDefaults() : nil,
-            usesKeychain: !fixtureOnly,
+            usesKeychain: CombinedAppRuntime.shouldReadStoredCredentials(
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                arguments: ProcessInfo.processInfo.arguments
+            ),
             fixtureOnly: fixtureOnly
         )
     }()
-    let stats = StatsStore(fileURL: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
-        ? CombinedAppRuntime.historyURL(named: "claude-ping-history.json") : nil)
+    let stats = StatsStore(fileURL: CombinedAppRuntime.selectedHistoryURL(
+        named: "claude-ping-history.json",
+        bundleIdentifier: Bundle.main.bundleIdentifier
+    ))
     let selection = CombinedSelectionStore()
-    let gptFeature = GPTFeatureState(fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier))
+    let gptFeature = GPTFeatureState(
+        fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier),
+        historyFileURL: CombinedAppRuntime.selectedHistoryURL(
+            named: "gpt-usage-history.json",
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        ),
+        sideBySideOfflineMode: CombinedAppRuntime.isOfflineSideBySideTest(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            arguments: ProcessInfo.processInfo.arguments
+        )
+    )
     lazy var appState = makeAppState()
     private var statusBarController: StatusBarController?
     private var settingsWindowController: SettingsWindowController?
@@ -42,27 +61,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuTestWindow: NSWindow?
 
     private func makeAppState() -> AppState {
-        guard isFixturePreview else {
-            return AppState(settings: settings, stats: stats, updatesEnabled: true)
+        guard !isFixturePreview else {
+            let fixtureUsage = Self.fixtureClaudeUsage()
+            let weeklyHistory = TrackerWeeklyHistoryStore(
+                storageFolder: CombinedAppRuntime.previewStorageFolderName,
+                fileURL: CombinedAppRuntime.historyURL(named: "claude-weekly-history.json")
+            )
+            let state = AppState(
+                settings: settings,
+                stats: stats,
+                updatesEnabled: false,
+                weeklyHistory: weeklyHistory,
+                scheduledDecisionProvider: { _, _, _ in .skipQuotaExhausted },
+                fixturePingSender: { _, _, _, conversationID in
+                    AppState.FixtureSendOutcome(conversationID: conversationID, matchedExpected: true)
+                },
+                notificationHandler: { _, _, _ in },
+                usageRefreshOverride: { fixtureUsage }
+            )
+            state.usage = fixtureUsage
+            return state
         }
-        let fixtureUsage = Self.fixtureClaudeUsage()
-        let weeklyHistory = TrackerWeeklyHistoryStore(
-            storageFolder: CombinedAppRuntime.previewStorageFolderName,
-            fileURL: CombinedAppRuntime.historyURL(named: "claude-weekly-history.json")
+
+        let candidateWeeklyHistoryURL = CombinedAppRuntime.selectedHistoryURL(
+            named: "claude-weekly-history.json",
+            bundleIdentifier: Bundle.main.bundleIdentifier
         )
+        let candidateWeeklyHistory = candidateWeeklyHistoryURL.map {
+            TrackerWeeklyHistoryStore(storageFolder: "SessionTrackerCandidates", fileURL: $0)
+        }
         let state = AppState(
             settings: settings,
             stats: stats,
-            updatesEnabled: false,
-            weeklyHistory: weeklyHistory,
-            scheduledDecisionProvider: { _, _, _ in .skipQuotaExhausted },
-            fixturePingSender: { _, _, _, conversationID in
-                AppState.FixtureSendOutcome(conversationID: conversationID, matchedExpected: true)
-            },
-            notificationHandler: { _, _, _ in },
-            usageRefreshOverride: { fixtureUsage }
+            updatesEnabled: !isOfflineSideBySideTest,
+            weeklyHistory: candidateWeeklyHistory,
+            notificationHandler: isOfflineSideBySideTest ? { _, _, _ in } : nil,
+            usageRefreshOverride: isOfflineSideBySideTest
+                ? { CombinedAppRuntime.sideBySideClaudeUsage() }
+                : nil
         )
-        state.usage = fixtureUsage
+        if isOfflineSideBySideTest {
+            state.usage = CombinedAppRuntime.sideBySideClaudeUsage()
+        }
         return state
     }
 
@@ -80,7 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        TrackerNotifications.shared.configure()
+        CombinedAppRuntime.configureNotificationsIfAllowed(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            arguments: ProcessInfo.processInfo.arguments
+        ) {
+            TrackerNotifications.shared.configure()
+        }
         if ProcessInfo.processInfo.arguments.contains("--verify-lowest-model-pings") {
             Task {
                 print(await gptFeature.verifyLowestModelPings())
@@ -122,8 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if ProcessInfo.processInfo.arguments.contains("--verify-notifications") {
             Task {
-                guard CombinedAppRuntime.allowsNotificationVerification(bundleIdentifier: Bundle.main.bundleIdentifier) else {
-                    print("Notification verification is disabled in the fixture-only preview.")
+                guard CombinedAppRuntime.allowsNotificationVerification(
+                    bundleIdentifier: Bundle.main.bundleIdentifier,
+                    arguments: ProcessInfo.processInfo.arguments
+                ) else {
+                    print("Notification verification is disabled in offline candidate and fixture modes.")
                     NSApp.terminate(nil)
                     return
                 }

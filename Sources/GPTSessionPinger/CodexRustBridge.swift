@@ -60,6 +60,9 @@ struct CodexRustBridge {
     var helperPath: String
     var timeout: TimeInterval = 15
     var maxOutputBytes = 1_048_576
+    /// Set only from an app-owned, per-bundle profile store. Ambient
+    /// `CODEX_HOME` is deliberately never read or forwarded.
+    var codexHomePath: String?
 
     /// Allowlist (not denylist): the helper sees ONLY these inherited
     /// keys. Everything else — API keys, tokens, endpoints — is
@@ -117,7 +120,17 @@ struct CodexRustBridge {
     }
 
     private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
+        if let codexHomePath {
+            let profileURL = URL(fileURLWithPath: codexHomePath, isDirectory: true)
+            guard codexHomePath.hasPrefix("/"),
+                  profileURL.standardizedFileURL.path == codexHomePath,
+                  let values = try? profileURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true else {
+                throw CodexRustBridgeError.invalidOutput
+            }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: helperPath)
             process.arguments = arguments
@@ -127,6 +140,9 @@ struct CodexRustBridge {
                 if let value = ProcessInfo.processInfo.environment[key] {
                     environment[key] = value
                 }
+            }
+            if let codexHomePath {
+                environment["CODEX_HOME"] = codexHomePath
             }
             process.environment = environment
 

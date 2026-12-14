@@ -41,11 +41,43 @@ public final class GPTFeatureState: ObservableObject {
     let settings: SettingsStore
     let history: UsageHistoryStore
     private let fixtureOnly: Bool
+    private let sideBySideOfflineMode: Bool
+    /// Keep production app-server I/O opt-in until behavior and UI parity gates pass.
+    private let codexAppServerEnabled: Bool
+    static func codexLoginAllowed(
+        fixtureOnly: Bool,
+        sideBySideOfflineMode: Bool,
+        codexAppServerEnabled: Bool
+    ) -> Bool {
+        codexAppServerEnabled && !fixtureOnly && !sideBySideOfflineMode
+    }
+
+    public var codexDeviceLoginAllowed: Bool {
+        Self.codexLoginAllowed(
+            fixtureOnly: fixtureOnly,
+            sideBySideOfflineMode: sideBySideOfflineMode,
+            codexAppServerEnabled: codexAppServerEnabled
+        )
+    }
     private let fixtureDefaults: UserDefaults?
-    lazy var appState = AppState(settings: settings, history: history, updatesEnabled: false,
-                                 scheduleRefreshes: !fixtureOnly, fixtureOnly: fixtureOnly)
+    private let codexAppServerSource: CodexAppServerProductionSource?
+    lazy var appState = AppState(
+        settings: settings,
+        history: history,
+        updatesEnabled: false,
+        codexAppServerUsageProvider: codexAppServerEnabled && !sideBySideOfflineMode ? { [codexAppServerSource] in
+            await codexAppServerSource?.fetchUsageSnapshot()
+        } : nil,
+        codexCatalogProvider: codexAppServerEnabled && !sideBySideOfflineMode ? codexAppServerSource.map { source in
+            { await source.fetchModelCatalog() }
+        } : nil,
+        scheduleRefreshes: !fixtureOnly && !sideBySideOfflineMode,
+        fixtureOnly: fixtureOnly,
+        networkActionsEnabled: !sideBySideOfflineMode,
+        notificationPermissionEnabled: !sideBySideOfflineMode
+    )
     private func makeSIWCPlanPingSender() -> CodexSessionPinger.PlanPingSender? {
-        guard !fixtureOnly else { return nil }
+        guard !fixtureOnly, !sideBySideOfflineMode else { return nil }
         let sender: CodexSessionPinger.PlanPingSender = { message in
             try await SIWCOAuthFlow.shared.sendScheduledPing(message: message)
         }
@@ -54,18 +86,44 @@ public final class GPTFeatureState: ObservableObject {
 
     lazy var codexSessionPinger = CodexSessionPinger(
         settings: settings,
-        hostAllowsPinging: !fixtureOnly,
+        hostAllowsPinging: !fixtureOnly && !sideBySideOfflineMode,
         defaultsOverride: fixtureDefaults,
         refreshUsage: { [weak self] in
             await self?.appState.refreshUsageIfStale()
             return self?.appState.usage
         },
-        planPingSender: makeSIWCPlanPingSender()
+        planPingSender: makeSIWCPlanPingSender(),
+        scheduledTransportAvailable: false
     )
     private var cancellables = Set<AnyCancellable>()
 
-    public init(fixtureOnly: Bool = false) {
+    public convenience init(
+        fixtureOnly: Bool = false,
+        historyFileURL: URL? = nil,
+        sideBySideOfflineMode: Bool = false,
+        codexAppServerEnabled: Bool = false
+    ) {
+        self.init(
+            fixtureOnly: fixtureOnly,
+            codexAppServerSource: codexAppServerEnabled && !fixtureOnly ? .production() : nil,
+            historyFileURL: historyFileURL,
+            sideBySideOfflineMode: sideBySideOfflineMode,
+            codexAppServerEnabled: codexAppServerEnabled
+        )
+    }
+
+    init(
+        fixtureOnly: Bool,
+        codexAppServerSource: CodexAppServerProductionSource?,
+        historyFileURL: URL? = nil,
+        sideBySideOfflineMode: Bool = false,
+        defaultsOverride: UserDefaults? = nil,
+        codexAppServerEnabled: Bool = false
+    ) {
         self.fixtureOnly = fixtureOnly
+        self.sideBySideOfflineMode = sideBySideOfflineMode
+        self.codexAppServerEnabled = codexAppServerEnabled
+        self.codexAppServerSource = codexAppServerSource
         let defaults: UserDefaults?
         if fixtureOnly {
             do {
@@ -74,15 +132,19 @@ public final class GPTFeatureState: ObservableObject {
                 preconditionFailure("Unable to create isolated GPT preview defaults: \\(error)")
             }
         } else {
-            defaults = nil
+            defaults = defaultsOverride
         }
         self.fixtureDefaults = defaults
-        self.settings = SettingsStore(defaultsOverride: defaults, usesKeychain: !fixtureOnly, fixtureOnly: fixtureOnly)
-        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : nil)
+        self.settings = SettingsStore(
+            defaultsOverride: defaults,
+            usesKeychain: !fixtureOnly && !sideBySideOfflineMode,
+            fixtureOnly: fixtureOnly
+        )
+        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : historyFileURL)
         _ = appState
-        if fixtureOnly { appState.usage = Self.fixtureUsage() }
+        if fixtureOnly || sideBySideOfflineMode { appState.usage = Self.fixtureUsage() }
         _ = codexSessionPinger
-        if fixtureOnly { codexSessionPinger.updateUsage(appState.usage) }
+        if fixtureOnly || sideBySideOfflineMode { codexSessionPinger.updateUsage(appState.usage) }
         appState.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -108,10 +170,9 @@ public final class GPTFeatureState: ObservableObject {
         return folder.appendingPathComponent("gpt-usage-history.json")
     }
 
-    private static func fixtureUsage() -> GPTUsage {
-        let fetchedAt = Date(timeIntervalSince1970: 1_797_000_000)
-        let sessionReset = fetchedAt.addingTimeInterval(7_200)
-        let weeklyReset = fetchedAt.addingTimeInterval(86_400 * 3)
+    private static func fixtureUsage(observedAt: Date = Date()) -> GPTUsage {
+        let sessionReset = observedAt.addingTimeInterval(7_200)
+        let weeklyReset = observedAt.addingTimeInterval(86_400 * 3)
         return GPTUsage(
             tracks: [
                 GPTUsageTrack(id: "codex-session", scope: .codex, title: "Session (5h)",
@@ -124,7 +185,7 @@ public final class GPTFeatureState: ObservableObject {
                               usedPercent: 22, remaining: nil, limit: nil, resetsAt: nil,
                               windowSeconds: nil, isBlocked: false, modelSlug: nil)
             ],
-            blockedFeatures: [], planType: "plus", fetchedAt: fetchedAt
+            blockedFeatures: [], planType: "plus", fetchedAt: observedAt
         )
     }
 
@@ -171,6 +232,7 @@ public final class GPTFeatureState: ObservableObject {
 
     public func modelCatalogReport() async -> String {
         if fixtureOnly { return "Fixture-only preview: live model catalog reads are disabled." }
+        if sideBySideOfflineMode { return "Offline side-by-side test: live model catalog reads are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -186,6 +248,7 @@ public final class GPTFeatureState: ObservableObject {
 
     public func verifyLowestModelPings() async -> String {
         if fixtureOnly { return "Fixture-only preview: live model lookups and pings are disabled." }
+        if sideBySideOfflineMode { return "Offline side-by-side test: live model lookups and pings are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -245,6 +308,7 @@ public final class GPTFeatureState: ObservableObject {
     /// reports only identifiers and results, never account credentials.
     public func verifyCodexChatReuse() async -> String {
         if fixtureOnly { return "{\"passed\":false,\"error\":\"Fixture-only preview disables live pings\"}" }
+        if sideBySideOfflineMode { return "{\"passed\":false,\"error\":\"Offline side-by-side test disables live pings\"}" }
         let originalID = codexSessionPinger.conversationID
         let originalChatGPTID = settings.pingConversationID
         guard !originalID.isEmpty, originalID != originalChatGPTID else {
@@ -348,6 +412,7 @@ public struct GPTCombinedSettingsContent: View {
             saveOnDisappear: true,
             showsUpdateControls: false,
             combinedMode: true,
+            codexDeviceLoginAllowed: feature.codexDeviceLoginAllowed,
             settingsScope: tab == .codex ? .codex : .chatGPT,
             serviceVisibility: serviceVisibility,
             isActive: isActive,

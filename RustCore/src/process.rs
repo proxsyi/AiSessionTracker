@@ -24,10 +24,14 @@
 //! this yet. It is exercised offline against fake app-server
 //! executables in tests (and by one Swift bridge test).
 
-use crate::transport::{LineTransport, MAX_LINE_BYTES, Session, SessionError};
+use crate::transport::{
+    DeviceCodeLoginStart, LineTransport, MAX_LINE_BYTES, Session, SessionError,
+};
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,6 +77,9 @@ pub enum ProcessError {
     ClockUnavailable,
     /// The account-pin observation failed; fixed/redacted only.
     Pin(crate::account_pin::PinError),
+    /// The explicitly selected Codex profile is not an absolute
+    /// existing directory; never fall back to the host `~/.codex`.
+    InvalidCodexHome,
 }
 
 impl std::fmt::Display for ProcessError {
@@ -92,6 +99,7 @@ impl std::fmt::Display for ProcessError {
             Self::InvalidPayload(what) => write!(f, "invalid catalog payload: {what}"),
             Self::ClockUnavailable => write!(f, "clock unavailable"),
             Self::Pin(error) => write!(f, "{error}"),
+            Self::InvalidCodexHome => write!(f, "invalid isolated Codex profile"),
             Self::Allowance(error) => match error {
                 crate::codex::CodexAllowanceFetchError::EmptyScope => {
                     write!(f, "empty selected account scope")
@@ -142,6 +150,7 @@ pub struct ChildTransport {
     deadline: Instant,
     broken: bool,
     outbound_bytes: usize,
+    cancellation: Option<Arc<AtomicBool>>,
     _child: ChildGuard,
 }
 
@@ -184,10 +193,27 @@ impl LineTransport for ChildTransport {
         if self.broken {
             return None;
         }
-        let remaining = self.deadline.checked_duration_since(Instant::now())?;
-        match self.lines.recv_timeout(remaining) {
-            Ok(frame) => Some(frame.into_line()),
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
+        loop {
+            if self
+                .cancellation
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
+            {
+                return None;
+            }
+            let remaining = self.deadline.checked_duration_since(Instant::now())?;
+            let wait = if self.cancellation.is_some() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            match self.lines.recv_timeout(wait) {
+                Ok(frame) => return Some(frame.into_line()),
+                Err(RecvTimeoutError::Timeout) if self.cancellation.is_some() => continue,
+                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
+                    return None;
+                }
+            }
         }
     }
 }
@@ -318,8 +344,31 @@ fn open_verified_session(
     ),
     ProcessError,
 > {
-    let (session, account_json) =
-        open_session_with_account_json(executable, args, timeout, client_name, client_version)?;
+    open_verified_session_at(executable, args, timeout, client_name, client_version, None)
+}
+
+fn open_verified_session_at(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: Option<&Path>,
+) -> Result<
+    (
+        Session<ChildTransport>,
+        crate::codex::VerifiedChatGptAccount,
+    ),
+    ProcessError,
+> {
+    let (session, account_json) = open_session_with_account_json_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+    )?;
     // Auth gate: prove ChatGPT subscription identity before any
     // usage or catalog read. Rejection poisons through
     // ProcessError and the transport drops (child killed/reaped).
@@ -337,7 +386,114 @@ fn open_session_with_account_json(
     client_name: &str,
     client_version: &str,
 ) -> Result<(Session<ChildTransport>, String), ProcessError> {
-    let mut child = Command::new(executable)
+    open_session_with_account_json_at(executable, args, timeout, client_name, client_version, None)
+}
+
+fn open_session_with_account_json_at(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: Option<&Path>,
+) -> Result<(Session<ChildTransport>, String), ProcessError> {
+    let mut session = open_initialized_session_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+    )?;
+    let account_json = session.account_json()?;
+    Ok((session, account_json))
+}
+
+/// Start a device-code login on a live app-server process. The returned
+/// session owns that same child and must be retained until the matching
+/// `account/login/completed` notification arrives or the caller cancels by
+/// dropping it. `CODEX_HOME` is explicit and never falls back to the host
+/// profile.
+pub fn begin_codex_device_code_login_with_codex_home(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: &Path,
+) -> Result<(Session<ChildTransport>, DeviceCodeLoginStart), ProcessError> {
+    begin_codex_device_code_login_with_codex_home_and_cancel(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+        None,
+    )
+}
+
+/// Start a persistent device-code login with an optional cooperative
+/// cancellation flag. When set, the transport returns promptly and the
+/// session's child guard kills and reaps the app-server before returning.
+pub fn begin_codex_device_code_login_with_codex_home_and_cancel(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: &Path,
+    cancellation: Option<Arc<AtomicBool>>,
+) -> Result<(Session<ChildTransport>, DeviceCodeLoginStart), ProcessError> {
+    if !codex_home.is_absolute() || !codex_home.is_dir() || codex_home.to_str().is_none() {
+        return Err(ProcessError::InvalidCodexHome);
+    }
+    let mut session = open_initialized_session_at_with_cancellation(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        Some(codex_home),
+        cancellation,
+    )?;
+    let login = session.begin_device_code_login()?;
+    Ok((session, login))
+}
+
+/// Spawn and initialize an app-server process, returning the live session
+/// without making an account or usage request. Shared by the interactive
+/// login flow and verified read-only account flows.
+fn open_initialized_session_at(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: Option<&Path>,
+) -> Result<Session<ChildTransport>, ProcessError> {
+    open_initialized_session_at_with_cancellation(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+        None,
+    )
+}
+
+fn open_initialized_session_at_with_cancellation(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: Option<&Path>,
+    cancellation: Option<Arc<AtomicBool>>,
+) -> Result<Session<ChildTransport>, ProcessError> {
+    let mut command = Command::new(executable);
+    command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -345,9 +501,11 @@ fn open_session_with_account_json(
         // No environment-based API billing fallback: nothing is
         // inherited except a minimal PATH for executable lookup.
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-        .spawn()
-        .map_err(ProcessError::Spawn)?;
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+    if let Some(codex_home) = codex_home {
+        command.env("CODEX_HOME", codex_home);
+    }
+    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     #[cfg(test)]
     LAST_SPAWNED_CHILD_PID.with(|pid| pid.set(Some(child.id())));
     let stdin = child.stdin.take().expect("stdin piped");
@@ -376,12 +534,12 @@ fn open_session_with_account_json(
         deadline: Instant::now() + timeout,
         broken: false,
         outbound_bytes: 0,
+        cancellation,
         _child: ChildGuard(child),
     };
     let mut session = Session::new(transport, 1);
     session.initialize(client_name, client_version)?;
-    let account_json = session.account_json()?;
-    Ok((session, account_json))
+    Ok(session)
 }
 
 /// Spawn an app-server executable and run one verified rate-limits
@@ -400,8 +558,49 @@ pub fn fetch_rate_limits_json(
     client_name: &str,
     client_version: &str,
 ) -> Result<RateLimitsFetch, ProcessError> {
-    let (mut session, account) =
-        open_verified_session(executable, args, timeout, client_name, client_version)?;
+    fetch_rate_limits_json_at(executable, args, timeout, client_name, client_version, None)
+}
+
+/// Read limits through a specifically selected isolated Codex profile.
+/// An invalid profile fails before launch and cannot fall back to the
+/// host user's default `~/.codex` directory.
+pub fn fetch_rate_limits_json_with_codex_home(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: &Path,
+) -> Result<RateLimitsFetch, ProcessError> {
+    if !codex_home.is_absolute() || !codex_home.is_dir() || codex_home.to_str().is_none() {
+        return Err(ProcessError::InvalidCodexHome);
+    }
+    fetch_rate_limits_json_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        Some(codex_home),
+    )
+}
+
+fn fetch_rate_limits_json_at(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    codex_home: Option<&Path>,
+) -> Result<RateLimitsFetch, ProcessError> {
+    let (mut session, account) = open_verified_session_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+    )?;
     let rate_limits_json = session.rate_limits_json()?;
     Ok(RateLimitsFetch {
         account,
@@ -442,14 +641,69 @@ pub fn fetch_codex_allowance(
     expected_account_scope: &str,
     clock: impl FnOnce() -> Option<i64>,
 ) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
+    fetch_codex_allowance_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        expected_account_scope,
+        clock,
+        None,
+    )
+}
+
+/// Read a bound allowance through the explicitly selected isolated
+/// Codex profile. Invalid profile paths fail before any child is spawned.
+pub fn fetch_codex_allowance_with_codex_home(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    expected_account_scope: &str,
+    clock: impl FnOnce() -> Option<i64>,
+    codex_home: &Path,
+) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
+    if !codex_home.is_absolute() || !codex_home.is_dir() || codex_home.to_str().is_none() {
+        return Err(ProcessError::InvalidCodexHome);
+    }
+    fetch_codex_allowance_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        expected_account_scope,
+        clock,
+        Some(codex_home),
+    )
+}
+
+fn fetch_codex_allowance_at(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    expected_account_scope: &str,
+    clock: impl FnOnce() -> Option<i64>,
+    codex_home: Option<&Path>,
+) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
     // Fail closed before spawning on a blank selected scope.
     if expected_account_scope.trim().is_empty() {
         return Err(ProcessError::Allowance(
             crate::codex::CodexAllowanceFetchError::EmptyScope,
         ));
     }
-    let (mut session, account) =
-        open_verified_session(executable, args, timeout, client_name, client_version)?;
+    let (mut session, account) = open_verified_session_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        codex_home,
+    )?;
     if !account.subscription_included() {
         return Err(ProcessError::UsageBasedBilling);
     }
@@ -562,7 +816,7 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "good"
 if len(sys.argv) > 2:
     with open(sys.argv[2], "w") as fh:
         fh.write(str(os.getpid()) + "\n")
-        fh.write("\n".join(sorted(os.environ)))
+        fh.write(json.dumps(dict(os.environ)))
 if mode == "hang":
     time.sleep(60)
     sys.exit(0)
@@ -689,6 +943,237 @@ for line in sys.stdin:
         )
     }
 
+    fn write_fake_device_login() -> std::path::PathBuf {
+        let dir = loop {
+            let n = FAKE_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                std::env::temp_dir().join(format!("ais-{}-device-login-{n}", std::process::id()));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create fake dir {}: {error}", candidate.display()),
+            }
+        };
+        let path = dir.join("fake-app-server");
+        std::fs::write(
+            &path,
+            r#"#!/usr/bin/python3
+import json, sys
+complete = len(sys.argv) < 2 or sys.argv[1] != "wait"
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialized":
+        continue
+    if method == "initialize":
+        response = {"id": request["id"], "result": {}}
+    elif method == "account/login/start":
+        response = {"id": request["id"], "result": {
+            "type": "chatgptDeviceCode",
+            "loginId": "login-process-1",
+            "userCode": "ABCD-EFGH",
+            "verificationUrl": "https://auth.openai.com/codex/device"}}
+    else:
+        response = {"id": request["id"], "error": {"code": -32601, "message": "unsupported"}}
+    sys.stdout.write(json.dumps(response) + "\n")
+    sys.stdout.flush()
+    if method == "account/login/start" and complete:
+        sys.stdout.write(json.dumps({"method": "account/login/completed", "params": {
+            "success": True, "loginId": "login-process-1"}}) + "\n")
+        sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn write_fake_device_login_env() -> std::path::PathBuf {
+        let dir = loop {
+            let n = FAKE_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = std::env::temp_dir()
+                .join(format!("ais-{}-device-login-env-{n}", std::process::id()));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create fake dir {}: {error}", candidate.display()),
+            }
+        };
+        let path = dir.join("fake-app-server");
+        std::fs::write(
+            &path,
+            r#"#!/usr/bin/python3
+import json, os, sys
+with open(sys.argv[1], "w") as fh:
+    json.dump(dict(os.environ), fh)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialized":
+        continue
+    if method == "initialize":
+        response = {"id": request["id"], "result": {}}
+    elif method == "account/login/start":
+        response = {"id": request["id"], "result": {
+            "type": "chatgptDeviceCode", "loginId": "login-env-1",
+            "userCode": "ABCD-EFGH",
+            "verificationUrl": "https://auth.openai.com/codex/device"}}
+    else:
+        response = {"id": request["id"], "error": {"code": -32601, "message": "unsupported"}}
+    sys.stdout.write(json.dumps(response) + "\n")
+    sys.stdout.flush()
+    if method == "account/login/start":
+        sys.stdout.write(json.dumps({"method": "account/login/completed", "params": {
+            "success": True, "loginId": "login-env-1"}}) + "\n")
+        sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn device_code_login_deadline_exhaustion_kills_and_reaps_pending_child() {
+        let fake = write_fake_device_login();
+        let profile_home = fake.parent().unwrap().join("deadline-codex-home");
+        std::fs::create_dir(&profile_home).unwrap();
+        reset_observed_child_pid();
+        let started = Instant::now();
+
+        let (mut session, login) = begin_codex_device_code_login_with_codex_home(
+            &fake,
+            &["wait".to_string()],
+            Duration::from_secs(1),
+            "ai-session-tracker",
+            "0.1.7",
+            &profile_home,
+        )
+        .unwrap();
+        assert_eq!(login.login_id, "login-process-1");
+        let error = session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap_err();
+        assert!(
+            matches!(error, SessionError::Closed),
+            "expected the shared deadline to close login wait, got: {error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "device-code login wait ignored the shared deadline"
+        );
+
+        let child_pid = observed_child_pid()
+            .expect("spawn must record the device-login child PID")
+            .to_string();
+        drop(session);
+        let probe = Command::new("/bin/kill")
+            .args(["-0", &child_pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            !probe.success(),
+            "deadline-expired device-login child {child_pid} is still alive"
+        );
+    }
+
+    #[test]
+    fn device_code_login_child_receives_only_the_explicit_codex_home() {
+        let fake = write_fake_device_login_env();
+        let environment_path = fake.with_extension("login-env.json");
+        let profile_home = fake.parent().unwrap().join("explicit-login-codex-home");
+        let host_home = fake.parent().unwrap().join("host-home");
+        std::fs::create_dir(&profile_home).unwrap();
+        std::fs::create_dir(&host_home).unwrap();
+        std::fs::create_dir(host_home.join(".codex")).unwrap();
+
+        let (session, _login) = begin_codex_device_code_login_with_codex_home(
+            &fake,
+            &[environment_path.display().to_string()],
+            Duration::from_secs(10),
+            "ai-session-tracker",
+            "0.1.7",
+            &profile_home,
+        )
+        .unwrap();
+        drop(session);
+
+        let environment: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&environment_path).unwrap()).unwrap();
+        assert_eq!(
+            environment
+                .get("CODEX_HOME")
+                .and_then(serde_json::Value::as_str),
+            profile_home.to_str()
+        );
+        assert!(environment.get("HOME").is_none());
+        assert!(
+            !environment
+                .to_string()
+                .contains(host_home.join(".codex").to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn device_code_login_keeps_the_app_server_session_open_until_completion() {
+        let fake = write_fake_device_login();
+        let profile_home = fake.parent().unwrap().join("isolated-codex-home");
+        std::fs::create_dir(&profile_home).unwrap();
+
+        let (mut session, login) = begin_codex_device_code_login_with_codex_home(
+            &fake,
+            &[],
+            Duration::from_secs(10),
+            "ai-session-tracker",
+            "0.1.7",
+            &profile_home,
+        )
+        .unwrap();
+
+        assert_eq!(login.login_id, "login-process-1");
+        assert_eq!(login.user_code, "ABCD-EFGH");
+        session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap();
+    }
+
+    #[test]
+    fn dropping_pending_device_login_terminates_and_reaps_the_child() {
+        let fake = write_fake_device_login();
+        let profile_home = fake.parent().unwrap().join("cancel-codex-home");
+        std::fs::create_dir(&profile_home).unwrap();
+        reset_observed_child_pid();
+
+        let (session, login) = begin_codex_device_code_login_with_codex_home(
+            &fake,
+            &["wait".to_string()],
+            Duration::from_secs(10),
+            "ai-session-tracker",
+            "0.1.7",
+            &profile_home,
+        )
+        .unwrap();
+        assert_eq!(login.login_id, "login-process-1");
+        let child_pid = observed_child_pid()
+            .expect("child must have started")
+            .to_string();
+
+        drop(session);
+
+        let probe = Command::new("/bin/kill")
+            .args(["-0", &child_pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            !probe.success(),
+            "cancelled login child {child_pid} is still alive"
+        );
+    }
+
     #[test]
     fn rate_limits_against_fake_executable_without_inherited_environment() {
         // SAFETY (test-only): the child is spawned with env_clear(),
@@ -714,6 +1199,73 @@ for line in sys.stdin:
             "child environment leaked parent env: {contents}"
         );
         unsafe { std::env::remove_var("AIS_TEST_SENTINEL_API_KEY") };
+    }
+
+    #[test]
+    fn side_by_side_candidate_passes_only_its_isolated_codex_home() {
+        let fake = write_fake("candidate-profile");
+        let dump = fake.with_extension("env.json");
+        let profile_home = fake.parent().unwrap().join("candidate-codex-home");
+        let host_home = fake.parent().unwrap().join("host-home");
+        std::fs::create_dir(&profile_home).unwrap();
+        std::fs::create_dir(&host_home).unwrap();
+        std::fs::create_dir(host_home.join(".codex")).unwrap();
+
+        fetch_rate_limits_json_with_codex_home(
+            &fake,
+            &["good".to_string(), dump.display().to_string()],
+            Duration::from_secs(10),
+            "ai-session-tracker-core",
+            "0.1.0",
+            &profile_home,
+        )
+        .unwrap();
+
+        let dump_text = std::fs::read_to_string(&dump).unwrap();
+        let environment_json = dump_text.lines().nth(1).unwrap();
+        let environment: serde_json::Value = serde_json::from_str(environment_json).unwrap();
+        assert_eq!(
+            environment
+                .get("CODEX_HOME")
+                .and_then(serde_json::Value::as_str),
+            profile_home.to_str()
+        );
+        assert!(environment.get("HOME").is_none());
+        assert!(!dump_text.contains(host_home.join(".codex").to_str().unwrap()));
+    }
+
+    #[test]
+    fn isolated_codex_home_applies_to_the_allowance_read() {
+        let fake = write_fake("allowancebound");
+        let dump = fake.with_extension("allowance-env.json");
+        let profile_home = fake
+            .parent()
+            .unwrap()
+            .join("candidate-allowance-codex-home");
+        std::fs::create_dir(&profile_home).unwrap();
+
+        fetch_codex_allowance_with_codex_home(
+            &fake,
+            &["allowancebound".to_string(), dump.display().to_string()],
+            Duration::from_secs(10),
+            "ai-session-tracker-core",
+            "0.1.0",
+            "acct-fixture",
+            || Some(1_000),
+            &profile_home,
+        )
+        .unwrap();
+
+        let dump_text = std::fs::read_to_string(&dump).unwrap();
+        let environment_json = dump_text.lines().nth(1).unwrap();
+        let environment: serde_json::Value = serde_json::from_str(environment_json).unwrap();
+        assert_eq!(
+            environment
+                .get("CODEX_HOME")
+                .and_then(serde_json::Value::as_str),
+            profile_home.to_str()
+        );
+        assert!(environment.get("HOME").is_none());
     }
 
     #[test]
