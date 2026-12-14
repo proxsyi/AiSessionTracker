@@ -95,6 +95,48 @@ pub fn codex_usage_gate(
     }
 }
 
+/// This is provider evidence, not a UI acknowledgment or a percentage.
+/// The Claude usage output itself does not provide it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeCredits {
+    DisabledByProvider,
+    Available,
+    Unknown,
+}
+
+/// Decide without touching the account or sending a prompt. A rate-limit
+/// skip is neutral even where credits are enabled: the app opted not to use
+/// them. Unknown credit settings or partial quota readings block other sends.
+pub fn claude_usage_gate(
+    usage: &crate::claude_cli::CliUsage,
+    account_matches: bool,
+    credits: ClaudeCredits,
+    read_at: i64,
+    now: i64,
+) -> UsageGate {
+    if !account_matches {
+        return UsageGate::BlockIdentity;
+    }
+    if now
+        .checked_sub(read_at)
+        .is_none_or(|age| !(0..=60).contains(&age))
+    {
+        return UsageGate::BlockUnverified;
+    }
+    let percent =
+        |window: &Option<crate::claude_cli::Window>| window.as_ref().map(|w| w.used_percent);
+    match (percent(&usage.session), percent(&usage.weekly)) {
+        (Some(100), _) | (_, Some(100)) => return UsageGate::SkipLimitReached,
+        (Some(0..=99), Some(0..=99)) => {}
+        _ => return UsageGate::BlockUnverified,
+    }
+    match credits {
+        ClaudeCredits::DisabledByProvider => UsageGate::Ready,
+        ClaudeCredits::Available => UsageGate::BlockCreditsAvailable,
+        ClaudeCredits::Unknown => UsageGate::BlockUnverified,
+    }
+}
+
 /// Exact installed-runtime candidate profile compared with a loopback-only
 /// catalog witness. A later version requires separate validation. The
 /// model prompt is passed on stdin only, never embedded in arguments.
@@ -201,6 +243,46 @@ mod tests {
         assert_eq!(
             codex_usage_gate(&payload(20, Some(false), true), "fixture-scope", 1000, 1061),
             UsageGate::BlockUnverified
+        );
+    }
+
+    #[test]
+    fn claude_limit_exhaustion_is_quiet_but_usage_is_not_billing_proof() {
+        let parse = |week: &str| {
+            crate::claude_cli::parse(
+            format!(r#"{{"schema":1,"windows":["Current session: 0% used","Current week (all models): {week}% used"]}}"#).as_bytes()
+        ).unwrap()
+        };
+        let included = parse("50");
+        assert_eq!(
+            claude_usage_gate(&included, true, ClaudeCredits::Unknown, 100, 101),
+            UsageGate::BlockUnverified
+        );
+        assert_eq!(
+            claude_usage_gate(&included, true, ClaudeCredits::Available, 100, 101),
+            UsageGate::BlockCreditsAvailable
+        );
+        assert_eq!(
+            claude_usage_gate(
+                &included,
+                false,
+                ClaudeCredits::DisabledByProvider,
+                100,
+                101
+            ),
+            UsageGate::BlockIdentity
+        );
+        assert_eq!(
+            claude_usage_gate(&parse("100"), true, ClaudeCredits::Available, 100, 101),
+            UsageGate::SkipLimitReached
+        );
+        assert_eq!(
+            claude_usage_gate(&included, true, ClaudeCredits::DisabledByProvider, 100, 161),
+            UsageGate::BlockUnverified
+        );
+        assert_eq!(
+            claude_usage_gate(&included, true, ClaudeCredits::DisabledByProvider, 100, 101),
+            UsageGate::Ready
         );
     }
 
