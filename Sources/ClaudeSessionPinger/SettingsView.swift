@@ -35,6 +35,8 @@ struct SettingsView: View {
     @State private var sessionThresholds: Set<Int> = []
     @State private var weeklyThresholds: Set<Int> = []
     @State private var showSessionBar = true
+    @State private var automaticallyShowNewLimits = true
+    @State private var additionalLimitEdits: [ClaudeAdditionalLimit.Family: Bool] = [:]
     @State private var showWeeklyBar = true
     @State private var showHistoryChart = false
     @State private var showNextPossibleCountdown = true
@@ -385,6 +387,15 @@ struct SettingsView: View {
         TrackerSettingsSection("Tracked usage") {
             toggleRow("Session (5 hour)", isOn: $showSessionBar, help: "Show Claude's rolling five-hour usage counter.")
             toggleRow("Weekly (7 day)", isOn: $showWeeklyBar, help: "Show Claude's weekly usage counter.")
+            if terminalMode {
+                toggleRow("Automatically show newly discovered limits", isOn: $automaticallyShowNewLimits,
+                          help: "Show future Claude Code limits automatically. Existing display choices stay the same.")
+                ForEach(appState.usage?.additionalWeekly ?? []) { limit in
+                    toggleRow(limit.family.title, isOn: Binding(
+                        get: { additionalLimitEdits[limit.family] ?? settings.showAdditionalLimit(limit.family) },
+                        set: { additionalLimitEdits[limit.family] = $0 }))
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -689,6 +700,8 @@ struct SettingsView: View {
         weeklyThresholds = Set(settings.weeklyUsageThresholds)
         showSessionBar = settings.showSessionBar
         showWeeklyBar = settings.showWeeklyBar
+        automaticallyShowNewLimits = settings.automaticallyShowNewLimits
+        additionalLimitEdits.removeAll()
         showHistoryChart = settings.showHistoryChart
         showNextPossibleCountdown = settings.showNextPossibleCountdown
         showScheduledCountdown = settings.showScheduledCountdown
@@ -751,6 +764,12 @@ struct SettingsView: View {
         settings.weeklyUsageThresholds = weeklyThresholds.sorted()
         settings.showSessionBar = showSessionBar
         settings.showWeeklyBar = showWeeklyBar
+        if terminalMode {
+            settings.automaticallyShowNewLimits = automaticallyShowNewLimits
+            for (family, visible) in additionalLimitEdits {
+                settings.setAdditionalLimit(family, visible: visible)
+            }
+        }
         settings.showHistoryChart = showHistoryChart
         settings.showNextPossibleCountdown = showNextPossibleCountdown
         settings.showScheduledCountdown = showScheduledCountdown

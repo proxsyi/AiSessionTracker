@@ -2,6 +2,35 @@ import XCTest
 @testable import CombinedSessionTracker
 
 final class TerminalMetadataTests: XCTestCase {
+    func testAdditionalClaudeLimitsAreBoundedAndAllowlisted() {
+        let rows: [[String: Any]] = [
+            ["family": "sonnet", "used_percent": 32],
+            ["family": "opus", "used_percent": 101],
+            ["family": "unexpected", "used_percent": 27]
+        ]
+        XCTAssertEqual(ClaudeTerminalMetadataSource.decodeAdditionalWeekly(rows),
+                       [ClaudeAdditionalLimit(family: .sonnet, percent: 32)])
+        XCTAssertTrue(ClaudeTerminalMetadataSource.decodeAdditionalWeekly(rows + rows).isEmpty)
+    }
+
+    @MainActor
+    func testClaudeAutomaticLimitsOptOutPreservesExistingVisibility() {
+        let domain = "ClaudeAdditionalLimits." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let settings = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        settings.registerAdditionalLimits([.init(family: .sonnet, percent: 17)])
+        XCTAssertTrue(settings.showAdditionalLimit(.sonnet))
+        settings.automaticallyShowNewLimits = false
+        settings.registerAdditionalLimits([.init(family: .sonnet, percent: 20), .init(family: .opus, percent: 8)])
+        XCTAssertTrue(settings.showAdditionalLimit(.sonnet))
+        XCTAssertFalse(settings.showAdditionalLimit(.opus))
+        settings.setAdditionalLimit(.opus, visible: true)
+        let reopened = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        XCTAssertFalse(reopened.automaticallyShowNewLimits)
+        XCTAssertTrue(reopened.showAdditionalLimit(.opus))
+    }
+
     func testOnlyExplicitLiveCandidateEnablesTerminalMetadataAndDisablesLegacyAccess() {
         let candidate = CombinedAppRuntime.sideBySideCandidateBundleIdentifier
         let live = ["--terminal-metadata", "--allow-live-provider-actions"]

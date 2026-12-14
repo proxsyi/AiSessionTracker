@@ -95,6 +95,21 @@ function terminalQuota(windows) {
   return null;
 }
 
+// These display-only rows must never change the shape of a ping proof or
+// appear as raw /usage output (the result can include local analytics).
+function additionalWeeklyLimits(result) {
+  const byFamily = new Map();
+  for (const line of result.split(/\r?\n/)) {
+    if (line.length > 220) continue;
+    const match = /^Current week \((Haiku|Sonnet|Opus)(?: only)?\): ([0-9]{1,3})% used(?: · [^\r\n]+)?$/i.exec(line);
+    if (!match) continue;
+    const family = match[1].toLowerCase();
+    const percent = Number(match[2]);
+    if (percent <= 100) byFamily.set(family, percent);
+  }
+  return [...byFamily].map(([family, used_percent]) => ({ family, used_percent }));
+}
+
 async function run() {
   if (!allowedModes.has(mode) || !executable || !isAbsolute(executable)
       || basename(executable) !== "claude" || extra.length) return fail("invalid_request");
@@ -232,7 +247,7 @@ async function run() {
       }
       process.stdout.write(JSON.stringify(pingCheck
         ? { schema: 1, accountScope: scope, windows, toolFree: true }
-        : { schema: 1, windows }) + "\n");
+        : { schema: 1, windows, additional_weekly: additionalWeeklyLimits(event.result) }) + "\n");
       return;
     }
     return fail(releasedPing ? "delivery_unknown" : "usage_result_missing");
