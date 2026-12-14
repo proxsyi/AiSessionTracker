@@ -10,11 +10,15 @@ final class TerminalReasoningEffortTests: XCTestCase {
             ChatGPTModelOption(slug: "selected", title: "Web", reasoningType: "reasoning",
                 thinkingEfforts: [.init(id: "minimal", title: "Web alias")], isWorkMode: true),
             ChatGPTModelOption(slug: "selected", title: "CLI", reasoningType: "reasoning",
-                thinkingEfforts: [.init(id: "low", title: "Low"), .init(id: "high", title: "High"),
+                thinkingEfforts: [.init(id: "high", title: "Deeper reasoning"),
+                                  .init(id: "low", title: "Fast responses with lighter reasoning"),
+                                  .init(id: "minimal", title: "Minimal"),
+                                  .init(id: "fast", title: "Fast"),
                                   .init(id: "future", title: "Unverified")], isWorkMode: true,
                 discoveredViaRust: true)
         ]
         XCTAssertEqual(GPTFeatureState.terminalEffortChoices(for: "selected", in: options).map(\.id), ["low", "high"])
+        XCTAssertEqual(GPTFeatureState.terminalEffortChoices(for: "selected", in: options).map { $0.title }, ["Low", "High"])
         XCTAssertTrue(GPTFeatureState.terminalEffortChoices(for: "missing", in: options).isEmpty)
         XCTAssertTrue(GPTFeatureState.terminalEffortChoices(for: "selected", in: [options[1]]).isEmpty)
     }

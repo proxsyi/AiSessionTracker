@@ -149,9 +149,10 @@ async function run() {
     // Do not inherit auth/API keys, gateways, hooks, plugins, or project tools.
     session = query({ prompt: input(), options: {
       pathToClaudeCodeExecutable: executable, cwd, settingSources: [],
-      env: { HOME: homedir(), USER: userInfo().username, PATH: "/usr/bin:/bin:/opt/homebrew/bin", TERM: "dumb" },
+      env: { HOME: homedir(), USER: userInfo().username, PATH: "/usr/bin:/bin:/opt/homebrew/bin", TERM: "dumb",
+        CLAUDE_CODE_DISABLE_FAST_MODE: "1" },
       persistSession: request !== null, tools: [], skills: [], strictMcpConfig: true, mcpServers: {},
-      settings: pingCheck ? { disableAllHooks: true, disableClaudeAiConnectors: true } : { disableAllHooks: true },
+      settings: pingCheck ? { disableAllHooks: true, disableClaudeAiConnectors: true, fastMode: false } : { disableAllHooks: true, fastMode: false },
       settingsDelivery: "initialize",
       ...(pingCheck ? {
         maxTurns: 1,

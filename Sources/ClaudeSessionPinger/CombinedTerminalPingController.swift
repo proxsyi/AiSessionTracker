@@ -196,7 +196,7 @@ final class CombinedTerminalPingController: ObservableObject {
         defaults.set(data, forKey: key(provider))
         setAutoStart(provider, enabled: false)
         saved[provider] = choice
-        notice[provider] = "Daily schedule enabled while Session Tracker is running."
+        notice[provider] = nil
         timers[provider]?.apply(choice.timerConfiguration)
     }
 

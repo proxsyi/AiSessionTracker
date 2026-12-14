@@ -338,9 +338,10 @@ public final class GPTFeatureState: ObservableObject {
     }
 
     nonisolated static func terminalEffortChoices(for model: String, in options: [ChatGPTModelOption]) -> [ChatGPTThinkingEffort] {
-        let transportEffortIDs = ["minimal", "low", "medium", "high", "xhigh"]
-        return options.first { $0.slug == model && $0.isWorkMode && $0.discoveredViaRust }?
-            .thinkingEfforts.filter { transportEffortIDs.contains($0.id) } ?? []
+        guard let exact = options.first(where: { $0.slug == model && $0.isWorkMode && $0.discoveredViaRust }) else { return [] }
+        let reported = Set(exact.thinkingEfforts.map { $0.id })
+        return TrackerCLIReasoningEffort.order.filter { $0 != "max" && reported.contains($0) }
+            .map { ChatGPTThinkingEffort(id: $0, title: TrackerCLIReasoningEffort.label($0)) }
     }
 
     public func sessionTimingSnapshot(now: Date) -> [String: Any] {

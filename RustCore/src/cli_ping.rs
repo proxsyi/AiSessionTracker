@@ -246,6 +246,8 @@ pub fn codex_arguments(
         "model_provider=\"openai\"",
         "cli_auth_credentials_store=\"file\"",
         "approval_policy=\"never\"",
+        "features.fast_mode=false",
+        "service_tier=\"default\"",
         "web_search=\"disabled\"",
         "project_doc_max_bytes=0",
         "skills.include_instructions=false",
@@ -419,6 +421,8 @@ mod tests {
             ["resume", "8e3177ba-d45d-4ced-8ffe-37183fb4e574", "-"]
         );
         assert!(args.contains(&"--ignore-user-config".to_owned()));
+        assert!(args.contains(&"features.fast_mode=false".to_owned()));
+        assert!(args.contains(&"service_tier=\"default\"".to_owned()));
         assert!(!args.contains(&"--last".to_owned()));
         assert!(codex_arguments("--model", None, None).is_none());
         assert!(codex_arguments("gpt-5.4", Some("fast"), None).is_none());
