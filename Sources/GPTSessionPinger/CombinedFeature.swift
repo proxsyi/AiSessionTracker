@@ -328,6 +328,19 @@ public final class GPTFeatureState: ObservableObject {
     }
     public var terminalModelCount: Int { terminalModelChoices.count }
 
+    /// Use only the exact model's reported CLI efforts. The web catalog's
+    /// synthesized defaults/rankings are not evidence of CLI support.
+    public func terminalModelEfforts(for model: String) -> [(id: String, title: String)] {
+        Self.terminalEffortChoices(for: model, in: settings.availablePingModels)
+            .map { ($0.id, $0.title) }
+    }
+
+    nonisolated static func terminalEffortChoices(for model: String, in options: [ChatGPTModelOption]) -> [ChatGPTThinkingEffort] {
+        let transportEffortIDs = ["minimal", "low", "medium", "high", "xhigh"]
+        return options.first { $0.slug == model && $0.isWorkMode && $0.discoveredViaRust }?
+            .thinkingEfforts.filter { transportEffortIDs.contains($0.id) } ?? []
+    }
+
     public func sessionTimingSnapshot(now: Date) -> [String: Any] {
         let pinger = codexSessionPinger
         return ["scheduleEnabled": pinger.enabled,
