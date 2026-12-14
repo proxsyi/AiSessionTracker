@@ -94,6 +94,76 @@ pub fn account_read_request(id: i64) -> String {
         .expect("serializing a constructed Value cannot fail")
 }
 
+/// `account/login/start` request for the supported ChatGPT device-code flow.
+pub fn device_code_login_start_request(id: i64) -> String {
+    serde_json::to_string(&json!({
+        "id": id,
+        "method": "account/login/start",
+        "params": {"type": "chatgptDeviceCode"},
+    }))
+    .expect("serializing a constructed Value cannot fail")
+}
+
+/// Validated, displayable details returned by the device-code login flow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceCodeLoginStart {
+    pub login_id: String,
+    pub user_code: String,
+    pub verification_url: String,
+}
+
+impl DeviceCodeLoginStart {
+    fn from_result(result: &Value) -> Result<Self, SessionError> {
+        let login_id = result.get("loginId").and_then(Value::as_str);
+        let user_code = result.get("userCode").and_then(Value::as_str);
+        let verification_url = result.get("verificationUrl").and_then(Value::as_str);
+        let valid_url = verification_url.filter(|url| supported_verification_url(url));
+
+        if result.get("type").and_then(Value::as_str) != Some("chatgptDeviceCode") {
+            return Err(SessionError::Malformed(
+                "invalid device-code login response".to_string(),
+            ));
+        }
+        let (Some(login_id), Some(user_code), Some(verification_url)) = (
+            valid_login_text(login_id, 256),
+            valid_login_text(user_code, 128),
+            valid_url,
+        ) else {
+            return Err(SessionError::Malformed(
+                "invalid device-code login response".to_string(),
+            ));
+        };
+
+        Ok(Self {
+            login_id: login_id.to_string(),
+            user_code: user_code.to_string(),
+            verification_url: verification_url.to_string(),
+        })
+    }
+}
+
+fn valid_login_text(value: Option<&str>, max_bytes: usize) -> Option<&str> {
+    value.filter(|text| {
+        !text.is_empty()
+            && text.len() <= max_bytes
+            && text.trim() == *text
+            && !text.chars().any(char::is_control)
+    })
+}
+
+fn supported_verification_url(url: &str) -> bool {
+    let Some(remainder) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+    let authority = &remainder[..authority_end];
+    authority.eq_ignore_ascii_case("auth.openai.com")
+        && remainder.as_bytes().get(authority_end) == Some(&b'/')
+        && !remainder[authority_end..]
+            .chars()
+            .any(|character| character.is_whitespace() || character == '\\')
+}
+
 /// `account/rateLimits/read` request. `params` omitted (schema-valid:
 /// the method requires only `id` and `method`).
 pub fn rate_limits_request(id: i64) -> String {
@@ -544,6 +614,19 @@ impl<T: LineTransport> Session<T> {
         Ok(self.call(account_read_request)?.to_string())
     }
 
+    /// Begin ChatGPT device-code authorization. The returned URL is
+    /// restricted to OpenAI's HTTPS auth host before it can reach UI code.
+    pub fn begin_device_code_login(&mut self) -> Result<DeviceCodeLoginStart, SessionError> {
+        let result = self.call(device_code_login_start_request)?;
+        match DeviceCodeLoginStart::from_result(&result) {
+            Ok(login) => Ok(login),
+            Err(error) => {
+                self.failure = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     /// `account/rateLimits/read`; returns the `result` payload as JSON
     /// for `codex::GetAccountRateLimitsResponse::from_json`.
     pub fn rate_limits_json(&mut self) -> Result<String, SessionError> {
@@ -619,6 +702,53 @@ mod tests {
     #[test]
     fn initialized_notification_shape() {
         assert_eq!(initialized_notification(), "{\"method\":\"initialized\"}");
+    }
+
+    #[test]
+    fn device_code_login_start_uses_subscription_flow_and_returns_validated_details() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        let login = session.begin_device_code_login().unwrap();
+
+        assert_eq!(login.login_id, "login-7");
+        assert_eq!(login.user_code, "ABCD-EFGH");
+        assert_eq!(
+            login.verification_url,
+            "https://auth.openai.com/codex/device"
+        );
+        assert_eq!(
+            session.transport().sent,
+            vec!["{\"id\":7,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}".to_string()]
+        );
+    }
+
+    #[test]
+    fn device_code_login_start_rejects_untrusted_verification_urls() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com.evil.example/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        assert!(matches!(
+            session.begin_device_code_login(),
+            Err(SessionError::Malformed(message)) if message == "invalid device-code login response"
+        ));
+    }
+
+    #[test]
+    fn device_code_login_start_rejects_mismatched_response_type() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgpt\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        assert!(matches!(
+            session.begin_device_code_login(),
+            Err(SessionError::Malformed(message)) if message == "invalid device-code login response"
+        ));
     }
 
     #[test]
