@@ -78,7 +78,9 @@ struct CodexTerminalPingTransport {
         guard Set(object.keys).isSubset(of: ["status", "accountScope"]),
               let status = object["status"] as? String,
               let outcome = Outcome(rawValue: status),
-              [.ready, .limitReached, .setupRequired, .rebindAccount, .paidCreditsAvailable, .preflightUnverified, .globalInstructionsPresent].contains(outcome) else {
+              [.ready, .limitReached, .setupRequired, .rebindAccount, .paidCreditsAvailable,
+               .preflightUnverified, .unsupportedVersion, .managedConfiguration,
+               .globalInstructionsPresent].contains(outcome) else {
             return Edge(outcome: .preflightUnverified, accountScope: nil)
         }
         let scope = (object["accountScope"] as? String).flatMap(UUID.init(uuidString:))
