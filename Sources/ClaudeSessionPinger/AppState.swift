@@ -81,6 +81,11 @@ final class AppState: ObservableObject {
     private let notificationHandler: PingNotificationHandler?
     private let usageRefreshOverride: UsageRefreshOverride?
     private let terminalMetadataOnly: Bool
+    private let terminalObservabilityDefaults: UserDefaults
+    private var terminalAlertsEnabled: Bool {
+        terminalMetadataOnly && !terminalMetadataDiagnostic
+            && TrackerTerminalPreferences.alertsEnabled(for: .claude, defaults: terminalObservabilityDefaults)
+    }
     /// Offline Claude observed-catalog playback (nil in production).
     /// A non-empty result replaces only `observedModels`; nil/empty
     /// keeps prior rows, the stored pin, and `availableModels`.
@@ -103,6 +108,7 @@ final class AppState: ObservableObject {
          usageRefreshOverride: UsageRefreshOverride? = nil,
          terminalMetadataOnly: Bool = false,
          terminalMetadataDiagnostic: Bool = false,
+         terminalObservabilityDefaults: UserDefaults = .standard,
          claudeCatalogProvider: (() async -> [ClaudeObservedModel]?)? = nil) {
         self.settings = settings
         self.stats = stats
@@ -113,6 +119,7 @@ final class AppState: ObservableObject {
         self.notificationHandler = notificationHandler
         self.usageRefreshOverride = usageRefreshOverride
         self.terminalMetadataOnly = terminalMetadataOnly
+        self.terminalObservabilityDefaults = terminalObservabilityDefaults
         self.claudeCatalogProvider = claudeCatalogProvider
         if Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) {
             let installed = WakeSupport.isInstalled
@@ -762,11 +769,21 @@ final class AppState: ObservableObject {
         defer { isRefreshingUsage = false }
         if terminalMetadataOnly {
             do {
-                usage = try await ClaudeTerminalMetadataSource.usage()
+                let fetched = try await ClaudeTerminalMetadataSource.usage()
+                usage = fetched
                 usageError = nil
+                processTerminalObservation(fetched)
             } catch {
                 usage = nil
                 usageError = error.localizedDescription
+            }
+            if terminalAlertsEnabled && (settings.notifyOnServiceOutage || settings.notifyOnServiceDegraded),
+               let status = await UsageChecker.fetchServiceStatus() {
+                notifyServiceChangeIfNeeded(newStatus: status)
+                serviceStatus = status
+            } else if !terminalAlertsEnabled {
+                serviceStatus = nil
+                serviceAlerts = TrackerServiceAlertState()
             }
             if let models = await ClaudeTerminalMetadataSource.models(), !models.isEmpty {
                 observedModels = models
@@ -814,6 +831,25 @@ final class AppState: ObservableObject {
         )
         if !models.isEmpty {
             availableModels = models.sorted { modelRank($0) < modelRank($1) }
+        }
+    }
+
+    func processTerminalObservation(_ fetched: ClaudeUsage) {
+        guard terminalMetadataOnly && !terminalMetadataDiagnostic else { return }
+        if terminalObservabilityDefaults.bool(forKey: TrackerTerminalPreferences.claudeHistory) {
+            weeklyHistory.record(trackID: "claude-weekly", percent: fetched.weeklyPercent, reset: fetched.weeklyResetsAt)
+        }
+        if terminalAlertsEnabled {
+            notifyUsageThresholdsIfNeeded(for: fetched)
+            if sessionAvailability.observe(percent: fetched.sessionPercent, reset: fetched.sessionResetsAt),
+               settings.notifySessionAvailable {
+                sendNotification(identifier: "session-available", title: "A new Claude session is available",
+                                 body: "Your previous 5-hour window reset.")
+            }
+        } else {
+            sessionAlerts = TrackerUsageAlertState()
+            weeklyAlerts = TrackerUsageAlertState()
+            sessionAvailability = TrackerSessionAvailabilityState()
         }
     }
 
@@ -1009,7 +1045,8 @@ final class AppState: ObservableObject {
     /// Requests permission on the spot if it was never granted, and reports
     /// exactly why nothing appeared otherwise.
     func sendTestNotification() {
-        guard Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
+        guard (terminalMetadataOnly && !terminalMetadataDiagnostic && notificationHandler == nil)
+                || Self.fixtureSystemActionsAllowed(isOfflineFixture: isOfflineFixture) else {
             notificationTestStatus = "Notifications are disabled in the fixture-only preview."
             return
         }
@@ -1049,7 +1086,7 @@ final class AppState: ObservableObject {
             notificationHandler(identifier, title, body)
             return
         }
-        guard !isOfflineFixture else { return }
+        guard !isOfflineFixture || terminalAlertsEnabled else { return }
         TrackerNotifications.shared.send(provider: .claude, event: identifier, title: title, body: body)
     }
 }

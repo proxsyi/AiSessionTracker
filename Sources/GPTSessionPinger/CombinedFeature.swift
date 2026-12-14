@@ -79,6 +79,7 @@ public final class GPTFeatureState: ObservableObject {
         } : nil),
         scheduleRefreshes: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataDiagnostic,
         terminalMetadataOnly: terminalMetadataOnly,
+        terminalMetadataDiagnostic: terminalMetadataDiagnostic,
         fixtureOnly: fixtureOnly,
         networkActionsEnabled: !sideBySideOfflineMode,
         notificationPermissionEnabled: !sideBySideOfflineMode && !terminalMetadataOnly

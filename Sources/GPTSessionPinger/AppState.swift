@@ -48,6 +48,12 @@ final class AppState: ObservableObject {
     /// Codex rows whose account binding was not established.
     private let codexAppServerUsageProvider: (() async -> GPTUsage?)?
     private let terminalMetadataOnly: Bool
+    private let terminalObservabilityDefaults: UserDefaults
+    private let terminalMetadataDiagnostic: Bool
+    private var terminalAlertsEnabled: Bool {
+        terminalMetadataOnly && !terminalMetadataDiagnostic
+            && TrackerTerminalPreferences.alertsEnabled(for: .codex, defaults: terminalObservabilityDefaults)
+    }
     private let codexCatalogProvider: (() async -> [ChatGPTModelOption]?)?
 
     init(
@@ -58,6 +64,8 @@ final class AppState: ObservableObject {
         codexCatalogProvider: (() async -> [ChatGPTModelOption]?)? = nil,
         scheduleRefreshes: Bool = true,
         terminalMetadataOnly: Bool = false,
+        terminalMetadataDiagnostic: Bool = false,
+        terminalObservabilityDefaults: UserDefaults = .standard,
         fixtureOnly: Bool = false,
         networkActionsEnabled: Bool = true,
         notificationPermissionEnabled: Bool = true,
@@ -75,6 +83,8 @@ final class AppState: ObservableObject {
         self.codexAppServerUsageProvider = codexAppServerUsageProvider
         self.codexCatalogProvider = codexCatalogProvider
         self.terminalMetadataOnly = terminalMetadataOnly
+        self.terminalMetadataDiagnostic = terminalMetadataDiagnostic
+        self.terminalObservabilityDefaults = terminalObservabilityDefaults
         if updatesEnabled { scheduleUpdateChecks() }
         if scheduleRefreshes { scheduleUsageRefreshes() }
         // Fixture-injected instances stay fully offline: no timers,
@@ -120,10 +130,19 @@ final class AppState: ObservableObject {
                 usageError = Self.partialUsageMessage(for: snapshot.sourceWarnings)
                 if let plan = snapshot.planType { settings.accountPlanType = plan }
                 settings.registerUsageTracks(snapshot.tracks)
+                processTerminalObservation(snapshot)
             } else {
                 // Clear the meter rather than showing old numbers as current.
                 usage = nil
                 usageError = "Codex usage unavailable. Install Codex or sign in through the Codex CLI."
+            }
+            if terminalAlertsEnabled && (settings.notifyOnServiceOutage || settings.notifyOnServiceDegraded),
+               let status = await UsageChecker.fetchServiceStatus() {
+                notifyServiceChangeIfNeeded(newStatus: status)
+                serviceStatus = status
+            } else if !terminalAlertsEnabled {
+                serviceStatus = nil
+                serviceAlerts = TrackerServiceAlertState()
             }
             await refreshModelCatalog()
             return
@@ -311,6 +330,18 @@ final class AppState: ObservableObject {
         }
     }
 
+    func processTerminalObservation(_ snapshot: GPTUsage) {
+        guard terminalMetadataOnly && !terminalMetadataDiagnostic && networkActionsEnabled && !fixtureOnly else { return }
+        if terminalObservabilityDefaults.bool(forKey: TrackerTerminalPreferences.codexHistory) {
+            history.record(snapshot)
+        }
+        if terminalAlertsEnabled {
+            notifyUsageThresholdsIfNeeded(for: snapshot)
+        } else {
+            usageAlerts.removeAll()
+        }
+    }
+
     private func notifyUsageThresholdsIfNeeded(for fetched: GPTUsage) {
         var newlyCrossed: [(GPTUsageTrack, Int)] = []
         var newlyUnavailable: [GPTUsageTrack] = []
@@ -452,6 +483,8 @@ final class AppState: ObservableObject {
 
     private func sendNotification(identifier: String, title: String, body: String, provider: TrackerNotificationProvider = .openAI) {
         guard Self.fixtureSideEffectsAllowed(fixtureOnly: fixtureOnly) else { return }
-        TrackerNotifications.shared.send(provider: provider, event: identifier, title: title, body: body)
+        if terminalMetadataOnly && !terminalAlertsEnabled { return }
+        TrackerNotifications.shared.send(provider: terminalMetadataOnly ? .codex : provider,
+                                         event: identifier, title: title, body: body)
     }
 }

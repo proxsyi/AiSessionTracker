@@ -30,6 +30,8 @@ struct SettingsView: View {
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
     let terminalGeneral: AnyView?
     private var terminalMode: Bool { terminalGeneral != nil }
+    @AppStorage(TrackerTerminalPreferences.codexAlerts) private var terminalAlerts = false
+    @AppStorage(TrackerTerminalPreferences.codexHistory) private var terminalHistory = false
 
     @State private var codexDraft = CodexSessionPinger.Preferences()
     @State private var discardChanges = false
@@ -176,7 +178,10 @@ struct SettingsView: View {
             case .alerts:
                 if terminalMode {
                     settingsCard {
-                        TrackerSettingsCaption("Usage and service notifications are not available on the CLI connection yet.")
+                        TrackerSettingsSection("Codex notifications") {
+                            toggleRow("Enable CLI alerts", isOn: $terminalAlerts)
+                            TrackerSettingsCaption("Off by default. macOS controls notification permission, banners, and sound.")
+                        }
                     }
                 }
                 Group {
@@ -186,7 +191,7 @@ struct SettingsView: View {
                     }
                     settingsCard { serviceAlertsSection }
                 }
-                .disabled(terminalMode)
+                .disabled(terminalMode && !terminalAlerts)
             case .app:
                 settingsCard { appSection }
                 if showsUpdateControls {
@@ -478,9 +483,12 @@ struct SettingsView: View {
     private var usageDisplaySection: some View {
         TrackerSettingsSection("Usage display") {
             if settingsScope != .chatGPT {
+                if terminalMode {
+                    toggleRow("Record weekly usage locally", isOn: $terminalHistory)
+                    TrackerSettingsCaption("Samples are saved on this Mac only, from the signed-in CLI. Clear the trend if you switch accounts.")
+                }
                 toggleRow("Show weekly trend", isOn: $showHistoryChart)
-                    .disabled(terminalMode)
-                if terminalMode { TrackerSettingsCaption("Weekly history is not recorded by the CLI connection yet.") }
+                    .disabled(terminalMode && !terminalHistory)
             }
             toggleRow("Automatically show newly discovered limits", isOn: $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
         }
