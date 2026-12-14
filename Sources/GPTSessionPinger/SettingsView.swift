@@ -561,7 +561,7 @@ struct SettingsView: View {
     private var footer: some View {
         TrackerSettingsFooter(
             accent: GPTTheme.accent,
-            testTitle: isTestingConnection || appState.isRefreshingUsage ? "Testing…" : "Test connection",
+            testTitle: terminalMode ? "Refresh usage" : (isTestingConnection || appState.isRefreshingUsage ? "Testing…" : "Test connection"),
             testDisabled: isTestingConnection || appState.isRefreshingUsage,
             saveDisabled: !terminalMode && combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
             onTest: runConnectionTest,
@@ -608,7 +608,7 @@ struct SettingsView: View {
         for track in appState.usage?.tracks ?? [] where !rows.contains(where: { $0.id == track.preferenceID }) {
             rows.append(UsageSettingRow(
                 id: track.preferenceID,
-                title: track.title,
+                title: terminalMode ? primaryUsageTitle(for: track) : track.title,
                 detail: track.windowSeconds.map(windowDescription)
                     ?? track.remainingText
                     ?? track.valueText
@@ -620,8 +620,18 @@ struct SettingsView: View {
         return rows
     }
 
+    private func primaryUsageTitle(for track: GPTUsageTrack) -> String {
+        // Only the stable, primary Codex counters share the Claude wording.
+        // Other limits can have the same duration and keep their own names.
+        switch track.preferenceID {
+        case "codex-rolling-5h": return "Session (Five hours)"
+        case "codex-weekly": return "Weekly (Seven days)"
+        default: return track.title
+        }
+    }
+
     private var scopedUsageRows: [UsageSettingRow] {
-        usageSettingRows.filter { row in
+        let scoped = usageSettingRows.filter { row in
             switch settingsScope {
             case .codex:
                 return row.scope == .codex || row.scope == .workspace
@@ -631,6 +641,10 @@ struct SettingsView: View {
                 return true
             }
         }
+        guard terminalMode, settingsScope == .codex else { return scoped }
+        let primary = ["codex-rolling-5h", "codex-weekly"]
+        return primary.compactMap { id in scoped.first { $0.id == id } }
+            + scoped.filter { !primary.contains($0.id) }
     }
 
     private func usageToggle(_ row: UsageSettingRow) -> some View {
