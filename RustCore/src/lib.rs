@@ -6,6 +6,7 @@ pub mod claude;
 pub mod claude_cli;
 pub mod claude_models;
 pub mod cli_ping;
+pub mod ping_ledger;
 pub mod codex;
 pub mod discovery;
 pub mod history;
