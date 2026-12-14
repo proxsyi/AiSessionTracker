@@ -10,10 +10,18 @@ struct TerminalPingScheduleCard: View {
         var time: Date
     }
 
-    @State private var times = [DraftTime(time:
-        Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date())]
+    // Use a stable reference day for time-only rows so today's DST gap
+    // cannot silently normalize an existing 2:30 a.m. schedule.
+    private static func draftTime(_ slot: CombinedTerminalPingController.DailySlot) -> DraftTime {
+        let components = DateComponents(year: 2000, month: 1, day: 15, hour: slot.hour, minute: slot.minute)
+        return DraftTime(time: Calendar.current.date(from: components) ?? Date())
+    }
+
+    @State private var times = [Self.draftTime(.init(hour: 9, minute: 0))]
     @State private var creditsOff = false
     @State private var message = "Reply only OK."
+    @State private var editing: CombinedTerminalPingController.Saved?
+    @State private var editError: String?
 
     private var draftSlots: [CombinedTerminalPingController.DailySlot] {
         times.compactMap {
@@ -21,6 +29,42 @@ struct TerminalPingScheduleCard: View {
             guard let hour = pieces.hour, let minute = pieces.minute else { return nil }
             return .init(hour: hour, minute: minute)
         }
+    }
+
+    private var validTimes: Bool {
+        (1...8).contains(times.count) && draftSlots.count == times.count &&
+            Set(draftSlots).count == times.count
+    }
+
+    private var timeEditor: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach($times) { $entry in
+                HStack {
+                    DatePicker("Local time", selection: $entry.time, displayedComponents: .hourAndMinute)
+                    if times.count > 1 {
+                        Button("Remove") { times.removeAll { $0.id == entry.id } }
+                    }
+                }
+            }
+            Button("Add time") {
+                let pieces = Calendar.current.dateComponents([.hour, .minute], from: times.last?.time ?? Date())
+                let start = (pieces.hour ?? 9) * 60 + (pieces.minute ?? 0)
+                let used = Set(draftSlots)
+                for offset in 1...1440 {
+                    let minute = (start + 300 + offset - 1) % 1440
+                    let slot = CombinedTerminalPingController.DailySlot(hour: minute / 60, minute: minute % 60)
+                    if !used.contains(slot) { times.append(Self.draftTime(slot)); break }
+                }
+            }
+            .disabled(times.count >= 8)
+            if !validTimes { TrackerSettingsCaption("Use a different time for each daily ping.") }
+        }
+    }
+
+    private func stopEditing(use slots: [CombinedTerminalPingController.DailySlot]) {
+        editing = nil
+        editError = nil
+        times = slots.map(Self.draftTime)
     }
 
     var body: some View {
@@ -39,19 +83,35 @@ struct TerminalPingScheduleCard: View {
                         set: { schedules.setAutoStart(provider, enabled: $0) }
                     ))
                     .help("Opt in to extra pings on this verified account, only while the app is open. A scheduled ping within five hours always takes priority.")
-                    Button("Turn off") { schedules.disable(provider); creditsOff = false }
-                } else {
-                    ForEach($times) { $entry in
+                    if let expected = editing {
+                        timeEditor
                         HStack {
-                            DatePicker("Local time", selection: $entry.time, displayedComponents: .hourAndMinute)
-                            if times.count > 1 {
-                                Button("Remove") { times.removeAll { $0.id == entry.id } }
+                            Button("Cancel") { stopEditing(use: saved.slots) }
+                            Button("Save times") {
+                                if schedules.updateTimes(provider, slots: draftSlots, expected: expected) {
+                                    stopEditing(use: draftSlots)
+                                } else {
+                                    editError = "The schedule changed. Cancel and reopen the editor."
+                                }
+                            }
+                            .disabled(!validTimes || Set(draftSlots) == Set(expected.slots) || editError != nil)
+                        }
+                        if let editError { TrackerSettingsCaption(editError) }
+                    } else {
+                        HStack {
+                            Button("Edit times") {
+                                times = saved.slots.map(Self.draftTime)
+                                editing = saved
+                            }
+                            Button("Turn off") {
+                                stopEditing(use: saved.slots)
+                                schedules.disable(provider)
+                                creditsOff = false
                             }
                         }
                     }
-                    Button("Add time") { times.append(DraftTime(time:
-                        (times.last?.time ?? Date()).addingTimeInterval(5 * 3600))) }
-                        .disabled(times.count >= 8)
+                } else {
+                    timeEditor
                     TextField("Ping message", text: $message)
                         .textFieldStyle(.roundedBorder)
                     TrackerSettingsCaption("One line, up to 512 bytes. Slash commands aren’t allowed.")
@@ -61,13 +121,18 @@ struct TerminalPingScheduleCard: View {
                         Task { await schedules.enable(provider, model: model, slots: draftSlots,
                                                       attestsCreditsOff: creditsOff, message: message) }
                     }
-                    .disabled(!creditsOff || selectedModel == nil || Set(draftSlots).count != times.count ||
+                    .disabled(!creditsOff || selectedModel == nil || !validTimes ||
                               CombinedTerminalPingController.normalizedMessage(message) == nil ||
                               schedules.checking.contains(provider))
                 }
                 if let notice = schedules.notice[provider] {
                     Text(notice).foregroundStyle(.secondary)
                 }
+            }
+        }
+        .onChange(of: schedules.saved[provider]) { updated in
+            if updated == nil || editing == nil {
+                stopEditing(use: updated?.slots ?? draftSlots)
             }
         }
     }
