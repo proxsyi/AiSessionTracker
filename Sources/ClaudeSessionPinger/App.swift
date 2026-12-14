@@ -16,10 +16,16 @@ private extension KeyboardShortcuts.Name {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static var launchArguments: [String] {
+        CombinedAppRuntime.effectiveArguments(bundleIdentifier: Bundle.main.bundleIdentifier,
+            installedTerminalCandidate: Bundle.main.object(forInfoDictionaryKey: "TrackerInstalledTerminalCandidate") as? Bool == true,
+            arguments: ProcessInfo.processInfo.arguments)
+    }
+
     private let isFixturePreview = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
     private let isOfflineSideBySideTest = CombinedAppRuntime.isOfflineSideBySideTest(
         bundleIdentifier: Bundle.main.bundleIdentifier,
-        arguments: ProcessInfo.processInfo.arguments
+        arguments: AppDelegate.launchArguments
     )
     let settings: SettingsStore = {
         let fixtureOnly = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
@@ -27,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defaultsOverride: fixtureOnly ? CombinedAppRuntime.claudeDefaults() : nil,
             usesKeychain: CombinedAppRuntime.shouldReadStoredCredentials(
                 bundleIdentifier: Bundle.main.bundleIdentifier,
-                arguments: ProcessInfo.processInfo.arguments
+                arguments: AppDelegate.launchArguments
             ),
             fixtureOnly: fixtureOnly
         )
@@ -38,10 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ))
     private static var terminalMetadataOnly: Bool {
         CombinedAppRuntime.usesTerminalMetadata(bundleIdentifier: Bundle.main.bundleIdentifier,
-                                                arguments: ProcessInfo.processInfo.arguments)
+                                                arguments: AppDelegate.launchArguments)
     }
     private static var terminalMetadataDiagnostic: Bool {
-        terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-terminal-metadata")
+        terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-terminal-metadata")
     }
     let selection = CombinedSelectionStore(terminalMetadataOnly: AppDelegate.terminalMetadataOnly)
     let gptFeature = GPTFeatureState(
@@ -52,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
         sideBySideOfflineMode: CombinedAppRuntime.isOfflineSideBySideTest(
             bundleIdentifier: Bundle.main.bundleIdentifier,
-            arguments: ProcessInfo.processInfo.arguments
+            arguments: AppDelegate.launchArguments
         ),
         codexAppServerEnabled: CombinedAppRuntime.usesCodexAppServer(
             bundleIdentifier: Bundle.main.bundleIdentifier
@@ -62,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     )
     lazy var appState = makeAppState()
     lazy var terminalPings = CombinedTerminalPingController(available: CombinedAppRuntime.usesTerminalSchedules(
-        bundleIdentifier: Bundle.main.bundleIdentifier, arguments: ProcessInfo.processInfo.arguments
+        bundleIdentifier: Bundle.main.bundleIdentifier, arguments: AppDelegate.launchArguments
     ))
     private var statusBarController: StatusBarController?
     private var settingsWindowController: SettingsWindowController?
@@ -139,11 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         CombinedAppRuntime.configureNotificationsIfAllowed(
             bundleIdentifier: Bundle.main.bundleIdentifier,
-            arguments: ProcessInfo.processInfo.arguments
+            arguments: AppDelegate.launchArguments
         ) {
             TrackerNotifications.shared.configure()
         }
-        if Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-terminal-metadata") {
+        if Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-terminal-metadata") {
             Task {
                 await appState.refreshUsage()
                 await gptFeature.refresh()
@@ -166,21 +172,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-lowest-model-pings") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-lowest-model-pings") {
             Task {
                 print(await gptFeature.verifyLowestModelPings())
                 NSApp.terminate(nil)
             }
             return
         }
-        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-model-catalog") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-model-catalog") {
             Task {
                 print(await gptFeature.modelCatalogReport())
                 NSApp.terminate(nil)
             }
             return
         }
-        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-session-timing") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-session-timing") {
             Task {
                 await appState.refreshUsage()
                 await gptFeature.refresh()
@@ -205,11 +211,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-notifications") {
+        if AppDelegate.launchArguments.contains("--verify-notifications") {
             Task {
                 guard CombinedAppRuntime.allowsNotificationVerification(
                     bundleIdentifier: Bundle.main.bundleIdentifier,
-                    arguments: ProcessInfo.processInfo.arguments
+                    arguments: AppDelegate.launchArguments
                 ) else {
                     print("Notification verification is disabled in offline candidate and fixture modes.")
                     NSApp.terminate(nil)
@@ -220,14 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-codex-chat-reuse") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-codex-chat-reuse") {
             Task {
                 print(await gptFeature.verifyCodexChatReuse())
                 NSApp.terminate(nil)
             }
             return
         }
-        if !Self.terminalMetadataOnly && ProcessInfo.processInfo.arguments.contains("--verify-provider-pings") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-provider-pings") {
             Task {
                 let claude = await appState.testConnection(configuration: .init(
                     sessionKey: settings.sessionKey, organizationID: settings.organizationID,
@@ -263,16 +269,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateMenuShortcutListener()
         updateGPTShortcutListener()
         closeStraySwiftUIWindows()
-        if ProcessInfo.processInfo.arguments.contains("--show-menu-window-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-menu-window-for-testing") {
             showMenuTestWindow()
         }
-        if ProcessInfo.processInfo.arguments.contains("--show-settings-window-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-settings-window-for-testing") {
             NSApp.setActivationPolicy(.regular)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.settingsWindowController?.show()
             }
         }
-        if ProcessInfo.processInfo.arguments.contains("--show-popover-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-popover-for-testing") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.appState.requestTogglePopoverFromShortcut?()
                 self?.appState.completePopoverShortcutPress?()

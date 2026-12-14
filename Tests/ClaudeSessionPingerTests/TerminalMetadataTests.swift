@@ -25,6 +25,24 @@ final class TerminalMetadataTests: XCTestCase {
             arguments: enabled))
     }
 
+    func testInstalledTerminalBundleOpensFromFinderWithoutLegacyRoute() {
+        let candidate = CombinedAppRuntime.sideBySideCandidateBundleIdentifier
+        let plain = ["/Applications/Session Tracker.app/Contents/MacOS/CombinedSessionTracker"]
+        let installed = CombinedAppRuntime.effectiveArguments(bundleIdentifier: candidate,
+            installedTerminalCandidate: true, arguments: plain)
+        XCTAssertTrue(CombinedAppRuntime.usesTerminalMetadata(bundleIdentifier: candidate, arguments: installed))
+        XCTAssertTrue(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: candidate, arguments: installed))
+        XCTAssertFalse(CombinedAppRuntime.shouldReadStoredCredentials(bundleIdentifier: candidate, arguments: installed))
+        let offline = CombinedAppRuntime.effectiveArguments(bundleIdentifier: candidate,
+            installedTerminalCandidate: true, arguments: plain + ["--offline-side-by-side-test"])
+        XCTAssertTrue(CombinedAppRuntime.isOfflineSideBySideTest(bundleIdentifier: candidate, arguments: offline))
+        XCTAssertFalse(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: candidate, arguments: offline))
+        XCTAssertEqual(CombinedAppRuntime.effectiveArguments(bundleIdentifier: candidate,
+            installedTerminalCandidate: false, arguments: plain), plain)
+        XCTAssertEqual(CombinedAppRuntime.effectiveArguments(bundleIdentifier: "com.proxsyi.sessiontracker",
+            installedTerminalCandidate: true, arguments: plain), plain)
+    }
+
     func testReportedResetUsesItsOwnTimeZoneAndDoesNotInventAReset() {
         let now = ISO8601DateFormatter().date(from: "2026-12-14T15:00:00Z")!
         let expected = ISO8601DateFormatter().date(from: "2026-12-14T21:00:00Z")!
