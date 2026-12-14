@@ -4,6 +4,28 @@ import XCTest
 
 @MainActor
 final class CodexDeviceCodeLoginCoordinatorTests: XCTestCase {
+    func testBrowserFallbackUsesDedicatedProfileAndDoesNotStartDeviceLogin() throws {
+        let profile = FakeProfile()
+        let launcher = FakeLoginLauncher(session: FakeLoginSession())
+        let coordinator = CodexDeviceCodeLoginCoordinator(profileStore: profile, launcher: launcher,
+            browserLoginExecutable: "/usr/local/bin/codex")
+        let command = try coordinator.prepareBrowserLoginCommand()
+        XCTAssertTrue(command.hasPrefix("/usr/bin/env -i HOME="))
+        XCTAssertTrue(command.contains("CODEX_HOME='\(profile.codexHomeURL.path)'"))
+        XCTAssertTrue(command.contains("'/usr/local/bin/codex' login"))
+        XCTAssertFalse(command.contains("--device-auth"))
+        XCTAssertEqual(profile.prepareCount, 1)
+        XCTAssertEqual(launcher.startCount, 0)
+    }
+
+    func testBrowserFallbackQuotesPathsThatContainShellCharacters() {
+        let command = CodexDeviceCodeLoginCoordinator.browserLoginCommand(
+            executable: "/Some Path/codex", codexHome: "/test/a'b", home: "/test/$HOME")
+        XCTAssertTrue(command.contains("'/Some Path/codex'"))
+        XCTAssertTrue(command.contains(#"CODEX_HOME='/test/a'\''b'"#))
+        XCTAssertTrue(command.contains("HOME='/test/$HOME'"))
+    }
+
     func testVerificationCodeIsShownBeforeVerifiedAccountBecomesConnected() async throws {
         let profile = FakeProfile()
         let session = FakeLoginSession()
