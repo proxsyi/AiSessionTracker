@@ -167,11 +167,6 @@ struct CombinedMenuBarContentView: View {
             }
             .scrollIndicators(.hidden)
             .frame(height: 410)
-            if selection.terminalMetadataOnly, let terminalPings,
-               selection.selectedTab != .chatGPT {
-                TerminalMenuPingButton(schedules: terminalPings,
-                    provider: selection.selectedTab == .claude ? .claude : .codex)
-            }
             actionsSection
         }
         .claudeGlassContainer(spacing: 12)

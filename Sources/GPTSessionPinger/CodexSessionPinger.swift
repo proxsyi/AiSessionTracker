@@ -394,11 +394,6 @@ final class CodexSessionPinger: ObservableObject {
         TrackerScheduleRules.validationMessage(slots.map { .init(hour: $0.hour, minute: $0.minute) })
     }
 
-    func pingNow() {
-        guard hostAllowsPinging else { return }
-        Task { _ = await sendPing(manual: true) }
-    }
-
     /// Test seam: drive one scheduled attempt through the same
     /// `sendPing(manual: false)` the scheduler fires. Production
     /// scheduling (`runScheduledPing`) is unchanged.

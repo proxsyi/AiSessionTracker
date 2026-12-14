@@ -253,8 +253,9 @@ struct MenuBarContentView: View {
     }
 
     private var sessionResetText: String? {
-        guard let date = appState.usage?.sessionResetsAt else { return nil }
-        return "Resets at \(date.formatted(date: .omitted, time: .shortened))"
+        TrackerUsageResetText.detail(for: appState.usage?.sessionResetsAt, now: now,
+            missing: terminalSchedule != nil && appState.usage?.sessionPercent != nil
+                ? "Reset time not reported" : nil)
     }
 
     private var weeklyResetText: String? {
@@ -275,13 +276,6 @@ struct MenuBarContentView: View {
             countdown: primaryCountdownText,
             secondary: secondaryCountdownText
         ) {
-            if terminalSchedule == nil {
-                Button(appState.status == .sending ? "Sending\u{2026}" : "Ping now") {
-                    appState.pingNow()
-                }
-                .claudePrimaryButton()
-                .disabled(appState.status == .sending)
-            }
         }
     }
 

@@ -2,6 +2,8 @@
 
 ## Unreleased: combined CLI build
 
+- Show the Claude five-hour reset alongside usage when the CLI reports it. Remove manual Ping now controls without changing scheduled pings.
+
 - Match Claude and Codex usage labels and refresh actions. Retire Claude Code status-line setup from Settings without changing existing terminal configuration.
 
 - Restore the Settings layout and place terminal sign-in, model and schedule controls under each provider. Show next scheduled times from the CLI timers without enabling legacy ping routes.
@@ -15,7 +17,7 @@
 - Offer optional isolated CLI wake alarms after administrator installation and a separate enable step.
 - Limit the CLI build to Claude and Codex; preserve the legacy ChatGPT-web product.
 - Offer dedicated Codex browser sign-in without a device code, group models by usage class, and edit active daily ping times in place.
-- Restore the native Ping editor and one-off Ping now for both providers, use only reported model efforts, remove the separate credits checkbox, and add opt-in visibility control for newly discovered Claude limits.
+- Restore the native Ping editor for both providers, use only reported model efforts, remove the separate credits checkbox, and add opt-in visibility control for newly discovered Claude limits.
 
 Live scheduled sends, physical wake, and a notarized public release remain unverified.
 

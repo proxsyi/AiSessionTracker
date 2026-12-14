@@ -110,7 +110,11 @@ enum ClaudeTerminalMetadataSource {
         formatter.timeZone = zone
         formatter.isLenient = false
         let parts = stamp.components(separatedBy: " at ")
-        guard let clock = parts.last else { return nil }
+        guard let finalPart = parts.last else { return nil }
+        // The CLI can prefix a clock-only reset with "at". It still
+        // needs an explicit clock and provider time zone; never guess.
+        let clock = parts.count == 1 && finalPart.hasPrefix("at ")
+            ? String(finalPart.dropFirst(3)) : finalPart
         let timeFormat = clock.contains(":") ? "h:mma" : "ha"
         let maxInterval: TimeInterval = weekly ? 7 * 86_400 + 3_600 : 5 * 3_600 + 120
         if parts.count == 2 {

@@ -66,7 +66,6 @@ final class CombinedTerminalPingController: ObservableObject {
     /// Save plus a verified account creates a dispatchable Saved value.
     @Published private(set) var scheduleDraftOff: Set<Provider> = []
     @Published private(set) var checking: Set<Provider> = []
-    @Published private(set) var sendingNow: Set<Provider> = []
     @Published private(set) var notice: [Provider: String] = [:]
 
     convenience init(available: Bool) {
@@ -231,37 +230,6 @@ final class CombinedTerminalPingController: ObservableObject {
         timers[provider]?.apply(revised.timerConfiguration)
         notice[provider] = "Daily ping settings updated."
         return true
-    }
-
-    /// Only an explicit Ping now action calls this. A one-off ping never arms
-    /// a repeating timer or changes the active schedule or its opt-ins.
-    @discardableResult
-    func pingNow(_ provider: Provider, model: String, message: String, effort: String?,
-                 confirmsIncludedOnly: Bool, expectedAccount: UUID? = nil) async -> TrackerTerminalPingSchedule.Result {
-        guard available, confirmsIncludedOnly, !model.isEmpty, Self.validEffort(effort),
-              let text = Self.normalizedMessage(message), !checking.contains(provider),
-              let space = directory(provider), inFlight.insert(provider).inserted else { return .blocked }
-        let generation = generations[provider, default: 0]
-        sendingNow.insert(provider)
-        defer { inFlight.remove(provider); sendingNow.remove(provider) }
-        let expected = expectedAccount ?? saved[provider]?.account
-        guard let account = await readAccount(provider, space),
-              generations[provider, default: 0] == generation,
-              expected == nil || expected == account else {
-            notice[provider] = "Ping not sent. Verify the dedicated account first."
-            return .blocked
-        }
-        let now = Date()
-        let choice = Saved(account: account, model: model, slots: [], message: text, effort: effort)
-        defaults.set(now, forKey: attemptKey(provider, choice: choice))
-        let result = await send(provider, space, choice, now)
-        switch result {
-        case .sent: notice[provider] = "Ping sent using " + model + "."
-        case .quietSkip: notice[provider] = "Ping skipped. The included allowance is unavailable or this attempt was already recorded."
-        case .blocked: notice[provider] = "Ping not sent. A CLI or account safety check blocked it."
-        case .deliveryUnknown: notice[provider] = "Ping delivery couldn’t be verified. It will not be retried."
-        }
-        return result
     }
 
     func scheduleRequested(_ provider: Provider) -> Bool {

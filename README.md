@@ -25,7 +25,7 @@ Open Settings for the original System, Claude, Codex, and Menu Bar controls. Cla
 
 The CLI build does not require browser cookies or API keys. Reading usage is separate from sending pings. A ping uses subscription allowance, and the provider decides when a new usage window starts. The app cannot change a provider's billing settings; leave paid credits and auto-reload disabled for scheduled accounts.
 
-Model pickers group the models reported by each CLI from lighter to heavier by family (Haiku, Sonnet, Opus; Luna, Terra, Sol, Astra). This is a recommendation, not a measured usage rate or automatic model selection. Each provider can save up to eight distinct daily times. **Save ping settings** changes the model, message, effort, and times without changing the verified account. **Ping now** sends one explicitly requested ping without enabling a schedule. Use **Claude → Usage** to show provider-reported newly discovered model-family limits; those display-only readings do not replace the quota checks used to send a ping.
+Model pickers group the models reported by each CLI from lighter to heavier by family (Haiku, Sonnet, Opus; Luna, Terra, Sol, Astra). This is a recommendation, not a measured usage rate or automatic model selection. Each provider can save up to eight distinct daily times. **Save ping settings** changes the model, message, effort, and times without changing the verified account. Use **Claude → Usage** to show provider-reported newly discovered model-family limits; those display-only readings do not replace the quota checks used to send a ping.
 
 ## Build and check locally
 

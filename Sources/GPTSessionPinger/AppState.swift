@@ -278,12 +278,6 @@ final class AppState: ObservableObject {
         return "Some usage sources could not be refreshed. " + warnings.joined(separator: " ")
     }
 
-    func pingChatGPT(model: String? = nil, effort: String? = nil, message: String? = nil) {
-        Task { [weak self] in
-            _ = await self?.sendChatGPTPing(model: model, effort: effort, message: message)
-        }
-    }
-
     func sendChatGPTPing(model: String? = nil, effort: String? = nil, message: String? = nil) async -> ChatGPTPingOutcome? {
         guard !terminalMetadataOnly else {
             pingStatus = "ChatGPT web pings are unavailable in terminal-only mode."

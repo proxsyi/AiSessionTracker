@@ -15,7 +15,6 @@ struct TerminalPingScheduleCard: View {
     @State private var message = CombinedTerminalPingController.defaultPingMessage
     @State private var effortOverride: String?
     @State private var confirmClaudeSchedule = false
-    @State private var confirmManual = false
 
     private var draftSlots: [CombinedTerminalPingController.DailySlot] { times.map { .init(hour: $0.hour, minute: $0.minute) } }
     private var validTimes: Bool { (1...8).contains(times.count) && Set(draftSlots).count == times.count }
@@ -37,7 +36,7 @@ struct TerminalPingScheduleCard: View {
                 attestsCreditsOff: true, message: text, effort: effortChoice)
         }
     }
-    private var busy: Bool { schedules.checking.contains(provider) || schedules.sendingNow.contains(provider) }
+    private var busy: Bool { schedules.checking.contains(provider) }
     private var saved: CombinedTerminalPingController.Saved? { schedules.saved[provider] }
     private var validPing: Bool { selectedModel != nil && draftMessage != nil && (effort.isEmpty || effortChoice != nil) }
     private var activeDraftIsChanged: Bool {
@@ -99,25 +98,7 @@ struct TerminalPingScheduleCard: View {
                     TrackerSettingsCaption("Not running until saved.")
                 }
             }
-            Button(schedules.sendingNow.contains(provider) ? "Pinging…" : "Ping now") { confirmManual = true }
-                .disabled(!validPing || busy)
             if let notice = schedules.notice[provider] { TrackerSettingsCaption(notice) }
-        }
-        .confirmationDialog("Send one \(provider.label) ping?", isPresented: $confirmManual, titleVisibility: .visible) {
-            Button("Send one ping") {
-                guard let model = selectedModel, let text = draftMessage else { return }
-                Task {
-                    await schedules.pingNow(provider, model: model, message: text, effort: effortChoice,
-                                            confirmsIncludedOnly: true)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if provider == .claude && saved == nil {
-                Text("Send only with paid extra usage off for this Claude account. This won't enable a schedule.")
-            } else {
-                Text("This uses the model and message above. It does not change or start a schedule.")
-            }
         }
         .alert("Enable Claude pings?", isPresented: $confirmClaudeSchedule) {
             Button("Enable pings", action: enableSchedule)

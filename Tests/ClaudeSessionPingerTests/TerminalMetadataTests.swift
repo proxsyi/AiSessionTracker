@@ -1,4 +1,5 @@
 import XCTest
+import TrackerDesignSystem
 @testable import CombinedSessionTracker
 
 final class TerminalMetadataTests: XCTestCase {
@@ -70,6 +71,20 @@ final class TerminalMetadataTests: XCTestCase {
             installedTerminalCandidate: false, arguments: plain), plain)
         XCTAssertEqual(CombinedAppRuntime.effectiveArguments(bundleIdentifier: "com.proxsyi.sessiontracker",
             installedTerminalCandidate: true, arguments: plain), plain)
+    }
+
+    func testClaudeFiveHourResetUsesSharedMenuDetailWhenReported() {
+        let now = ISO8601DateFormatter().date(from: "2026-12-14T18:00:00Z")!
+        let expected = ISO8601DateFormatter().date(from: "2026-12-14T22:50:00Z")!
+        for label in ["5:50pm (America/New_York)", "at 5:50pm (America/New_York)"] {
+            let decoded = ClaudeTerminalMetadataSource.parseReset(label, now: now, weekly: false)
+            XCTAssertEqual(decoded, expected)
+            XCTAssertEqual(TrackerUsageResetText.detail(for: decoded, now: now),
+                "Resets at \(expected.formatted(date: .omitted, time: .shortened))")
+        }
+        XCTAssertNil(TrackerUsageResetText.detail(for: nil, now: now))
+        XCTAssertEqual(TrackerUsageResetText.detail(for: nil, now: now, missing: "Reset time not reported"),
+            "Reset time not reported")
     }
 
     func testReportedResetUsesItsOwnTimeZoneAndDoesNotInventAReset() {

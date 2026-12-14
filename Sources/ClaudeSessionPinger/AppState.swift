@@ -243,10 +243,6 @@ final class AppState: ObservableObject {
         rescheduleTimer()
     }
 
-    func pingNow() {
-        Task { _ = await runPing(manual: true) }
-    }
-
     /// Test seam: drive one scheduled attempt through the same
     /// `runPing(manual: false)` the scheduler fires. Production
     /// scheduling (`runScheduledPing`) is unchanged.
