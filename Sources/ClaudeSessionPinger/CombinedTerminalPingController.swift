@@ -40,10 +40,14 @@ final class CombinedTerminalPingController: ObservableObject {
     }
 
     let available: Bool
+    var onPingResult: ((Provider, TrackerTerminalPingSchedule.Result, Bool) -> Void)?
     private let defaults: UserDefaults
     private let directory: (Provider) -> Space?
     private let readAccount: (Provider, Space) async -> UUID?
     private let send: (Provider, Space, Saved, Date) async -> TrackerTerminalPingSchedule.Result
+    private var autoStartTask: Task<Void, Never>?
+    private var inFlight: Set<Provider> = []
+    @Published private(set) var autoStartEnabled: Set<Provider> = []
     private var timers: [Provider: TrackerTerminalPingSchedule] = [:]
     private var generations: [Provider: Int] = [:]
     @Published private(set) var saved: [Provider: Saved] = [:]
@@ -98,6 +102,9 @@ final class CombinedTerminalPingController: ObservableObject {
             if let payload = defaults.data(forKey: key(provider)), payload.count <= 2048,
                let choice = try? JSONDecoder().decode(Saved.self, from: payload), choice.valid {
                 saved[provider] = choice
+                if defaults.string(forKey: autoKey(provider)) == choice.account.uuidString {
+                    autoStartEnabled.insert(provider)
+                }
                 timers[provider]?.apply(choice.timerConfiguration)
             }
         }
@@ -121,6 +128,7 @@ final class CombinedTerminalPingController: ObservableObject {
         let choice = Saved(account: account, model: model, slots: sorted)
         guard let data = try? JSONEncoder().encode(choice) else { return }
         defaults.set(data, forKey: key(provider))
+        setAutoStart(provider, enabled: false)
         saved[provider] = choice
         notice[provider] = "Daily schedule enabled while Session Tracker is running."
         timers[provider]?.apply(choice.timerConfiguration)
@@ -128,8 +136,74 @@ final class CombinedTerminalPingController: ObservableObject {
 
     func nextFireDate(for provider: Provider) -> Date? { timers[provider]?.nextFireDate }
 
+    typealias UsageSample = (observedAt: Date?, fiveHourPercent: Int?, weeklyPercent: Int?)
+
+    func setAutoStart(_ provider: Provider, enabled: Bool) {
+        if enabled {
+            guard available, let choice = saved[provider] else { return }
+            defaults.set(choice.account.uuidString, forKey: autoKey(provider))
+            autoStartEnabled.insert(provider)
+        } else {
+            defaults.removeObject(forKey: autoKey(provider))
+            autoStartEnabled.remove(provider)
+        }
+    }
+
+    func observeAutoStart(usage: @escaping @MainActor (Provider) -> UsageSample) {
+        guard available, autoStartTask == nil else { return }
+        autoStartTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { break }
+                for provider in Provider.allCases {
+                    guard let self else { return }
+                    guard self.autoStartEnabled.contains(provider) else { continue }
+                    await self.attemptAutoStart(provider, usage: usage(provider))
+                }
+            }
+        }
+    }
+
+    func stopObservingAutoStart() {
+        autoStartTask?.cancel()
+        autoStartTask = nil
+    }
+
+    func attemptAutoStart(_ provider: Provider, usage: UsageSample, now: Date = Date()) async {
+        guard available, autoStartEnabled.contains(provider), let choice = saved[provider],
+              defaults.string(forKey: autoKey(provider)) == choice.account.uuidString,
+              TerminalAutoStartPolicy.mayAttempt(now: now, observedAt: usage.observedAt,
+                fiveHourPercent: usage.fiveHourPercent, weeklyPercent: usage.weeklyPercent,
+                nextScheduled: nextFireDate(for: provider), lastAttempt: lastAttempt(provider, choice: choice)),
+              let space = directory(provider), inFlight.insert(provider).inserted else { return }
+        defer { inFlight.remove(provider) }
+        // Persist conservative reservations even if a provider skips or delivery is unknown.
+        defaults.set(now, forKey: attemptKey(provider, choice: choice))
+        defaults.set(now, forKey: attemptKey(provider, choice: choice) + "-auto")
+        let result = await send(provider, space, choice, now)
+        guard saved[provider] == choice, autoStartEnabled.contains(provider) else { return }
+        onPingResult?(provider, result, true)
+        switch result {
+        case .sent: notice[provider] = "Auto-start ping sent."
+        case .quietSkip: break
+        case .blocked: notice[provider] = "Auto-start was blocked by a safety check."
+        case .deliveryUnknown: notice[provider] = "Auto-start delivery couldn’t be verified. It won’t be retried."
+        }
+    }
+
+    private func autoKey(_ provider: Provider) -> String { key(provider) + "-auto-consent" }
+
+    private func attemptKey(_ provider: Provider, choice: Saved) -> String {
+        key(provider) + "-last-attempt-" + choice.account.uuidString
+    }
+
+    private func lastAttempt(_ provider: Provider, choice: Saved) -> Date? {
+        defaults.object(forKey: attemptKey(provider, choice: choice)) as? Date
+    }
+
     func disable(_ provider: Provider) {
         generations[provider, default: 0] += 1
+        setAutoStart(provider, enabled: false)
         defaults.removeObject(forKey: key(provider))
         saved.removeValue(forKey: provider)
         notice[provider] = nil
@@ -140,7 +214,14 @@ final class CombinedTerminalPingController: ObservableObject {
     func fire(_ provider: Provider, account: UUID, slot: Date) async -> TrackerTerminalPingSchedule.Result {
         guard available, let choice = saved[provider], choice.account == account,
               let space = directory(provider) else { return .blocked }
-        return await send(provider, space, choice, slot)
+        if let lastAuto = defaults.object(forKey: attemptKey(provider, choice: choice) + "-auto") as? Date,
+           slot.timeIntervalSince(lastAuto) < TerminalAutoStartPolicy.protectionWindow { return .quietSkip }
+        guard inFlight.insert(provider).inserted else { return .quietSkip }
+        defer { inFlight.remove(provider) }
+        defaults.set(Date(), forKey: attemptKey(provider, choice: choice))
+        let result = await send(provider, space, choice, slot)
+        if saved[provider] == choice { onPingResult?(provider, result, false) }
+        return result
     }
 
     private func key(_ provider: Provider) -> String { "terminal-schedule-v2-" + provider.rawValue }

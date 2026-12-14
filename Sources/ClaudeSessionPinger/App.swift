@@ -265,6 +265,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selection: selection,
             terminalPings: terminalPings
         )
+        terminalPings.observeAutoStart { [weak self] provider in
+            guard let self else { return (nil, nil, nil) }
+            if provider == .codex { return self.gptFeature.terminalUsageSample }
+            let usage = self.appState.usage
+            return (usage?.fetchedAt, usage?.sessionPercent, usage?.weeklyPercent)
+        }
         installSettingsShortcut()
         observeMenuShortcutSetting()
         updateMenuShortcutListener()
@@ -330,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        terminalPings.stopObservingAutoStart()
         if let settingsShortcutMonitor {
             NSEvent.removeMonitor(settingsShortcutMonitor)
         }
