@@ -56,7 +56,7 @@ struct ClaudeTerminalPingTransport {
         switch status {
         case "delivered": return .sent
         case "skipped_limit", "already_attempted": return .quietSkip
-        case "blocked_setup", "blocked_account", "blocked_billing", "blocked_model",
+        case "blocked_setup", "blocked_account", "blocked_billing", "blocked_model", "blocked_message",
              "blocked_schedule", "blocked_preflight", "blocked_storage", "blocked_session":
             return .blocked
         default: return .deliveryUnknown
