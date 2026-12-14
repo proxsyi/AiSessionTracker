@@ -9,6 +9,16 @@ enum CombinedAppRuntime {
     static let previewStorageFolderName = "SessionTrackerRustPreview"
     static let sideBySideCandidateBundleIdentifier = "com.proxsyi.sessiontracker.appserver-candidate"
 
+    /// The signed, local CLI candidate must work when opened from Finder.
+    /// Unmarked bundles keep their existing flags-only and offline behavior.
+    static func effectiveArguments(bundleIdentifier: String?, installedTerminalCandidate: Bool,
+                                   arguments: [String]) -> [String] {
+        guard bundleIdentifier == sideBySideCandidateBundleIdentifier, installedTerminalCandidate,
+              !arguments.contains("--offline-side-by-side-test") else { return arguments }
+        let installedFlags = ["--terminal-metadata", "--allow-live-provider-actions", "--terminal-ping-schedules"]
+        return arguments + installedFlags.filter { !arguments.contains($0) }
+    }
+
     static func isFixturePreview(bundleIdentifier: String?) -> Bool {
         bundleIdentifier == fixturePreviewBundleIdentifier
     }

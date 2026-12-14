@@ -12,6 +12,11 @@ if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" && ! "${BUNDLE_IDENTIFIER_OVERRIDE}" =~
     echo "ERROR: BUNDLE_IDENTIFIER_OVERRIDE must be a reverse-DNS identifier." >&2
     exit 1
 fi
+if [[ "${INSTALLABLE_TERMINAL_CANDIDATE:-0}" == "1" ]] &&
+   [[ "${BUNDLE_TERMINAL_METADATA:-0}" != "1" || "${BUNDLE_IDENTIFIER_OVERRIDE}" != "com.proxsyi.sessiontracker.appserver-candidate" || "${DISTRIBUTION:-0}" == "1" ]]; then
+    echo "ERROR: a local terminal install requires the isolated development build and terminal helpers." >&2
+    exit 1
+fi
 DIST_APP_DIR="${DIST_DIR}/${APP_NAME}.app"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/session-pinger-build.XXXXXX")"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
@@ -63,6 +68,11 @@ fi
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
 if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${BUNDLE_IDENTIFIER_OVERRIDE}" "${APP_DIR}/Contents/Info.plist"
+fi
+if [[ "${INSTALLABLE_TERMINAL_CANDIDATE:-0}" == "1" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :TrackerInstalledTerminalCandidate bool true" "${APP_DIR}/Contents/Info.plist"
+    REVISION="$(git rev-parse HEAD)"
+    /usr/libexec/PlistBuddy -c "Add :TrackerSourceRevision string ${REVISION}" "${APP_DIR}/Contents/Info.plist"
 fi
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
