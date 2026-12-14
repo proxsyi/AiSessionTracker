@@ -59,7 +59,7 @@ async function sendRequest() {
       || (value.sessionId != null && !uuid(value.sessionId))
       || value.creditsOffConfirmed !== true || !Number.isSafeInteger(value.scheduledAt)
       || !freshSlot(value.scheduledAt) || typeof value.workspace !== "string" || !isAbsolute(value.workspace)) return null;
-  if (value.message === undefined) value.message = "Reply only OK.";
+  if (value.message === undefined) value.message = 'Reply only "OK"';
   if (typeof value.message !== "string") return null;
   value.message = value.message.trim();
   if (!value.message || Buffer.byteLength(value.message) > 512 ||

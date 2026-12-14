@@ -4,7 +4,7 @@ import XCTest
 
 final class TerminalPingMessageTests: XCTestCase {
     func testNormalizesBoundedOneLineMessages() {
-        XCTAssertEqual(CombinedTerminalPingController.normalizedMessage(nil), "Reply only OK.")
+        XCTAssertEqual(CombinedTerminalPingController.normalizedMessage(nil), #"Reply only "OK""#)
         XCTAssertEqual(CombinedTerminalPingController.normalizedMessage(" Reply READY. "), "Reply READY.")
         XCTAssertNil(CombinedTerminalPingController.normalizedMessage("  "))
         XCTAssertNil(CombinedTerminalPingController.normalizedMessage(" /usage"))

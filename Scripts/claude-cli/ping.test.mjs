@@ -43,7 +43,7 @@ export function query({ prompt, options }) {
         usage: { input_tokens: 0, output_tokens: 0 },
         result: "Current session: 0% used\\nCurrent week (all models): " + week + "% used" + credits + extras };
       const ping = await input.next();
-      if (ping.done || ping.value.message.content !== (options.resume ? "Reply with READY." : "Reply only OK.")) throw Error("invalid ping");
+      if (ping.done || ping.value.message.content !== (options.resume ? "Reply with READY." : 'Reply only "OK"')) throw Error("invalid ping");
       appendFileSync(join(options.cwd, "attempts"), (options.resume ? "resume" : "first") + "\\n");
       writeFileSync(join(options.cwd, "session"), sessionID);
       yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "OK",

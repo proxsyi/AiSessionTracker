@@ -267,6 +267,7 @@ struct CombinedSettingsView: View {
     @State private var selectedSettingsTab: TrackerSettingsTab = .general
     @State private var initializedSelection = false
     @State private var launchAtLogin = false
+    @State private var showingConnections = false
 
     var body: some View { ordinarySettings }
 
@@ -297,9 +298,6 @@ struct CombinedSettingsView: View {
             }
             TrackerSettingsCaption("Models are sorted by expected usage class, lighter first. Actual usage varies by request. Choose a model and message to enable a schedule.")
             if terminalPings.available {
-                if provider == .codex {
-                    CodexTerminalProfileConnectView { terminalPings.disable(.codex) }
-                }
                 TerminalPingScheduleCard(provider: provider,
                     selectedModel: provider == .claude ? claudePingSelection
                         : gptFeature.terminalModelChoices.first { $0.id == terminalCodexModel }?.id,
@@ -383,9 +381,6 @@ struct CombinedSettingsView: View {
         GroupBox(name) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(connected ? "Usage connected · \(models) detected models" : (error ?? "Not connected"))
-                if name == "Codex" {
-                    TrackerSettingsCaption("This is your regular CLI sign-in for usage. Connect Codex below signs in the separate profile used for pings.")
-                }
                 HStack(spacing: 14) {
                     if !cliInstalled {
                         Link("Install CLI", destination: install)
@@ -514,6 +509,14 @@ struct CombinedSettingsView: View {
                         SectionHeader(text: "Wake support")
                         if selection.terminalMetadataOnly {
                             TerminalWakeSettingsCard()
+                            if terminalPings.available {
+                                Divider()
+                                SectionHeader(text: "Connections")
+                                DisclosureGroup("Manage ping accounts", isExpanded: $showingConnections) {
+                                    CodexTerminalProfileConnectView { terminalPings.disable(.codex) }
+                                        .padding(.top, 8)
+                                }
+                            }
                         } else {
                             Label(
                                 appState.wakeHelperInstalled ? "Ready for Claude and Codex" : "Setup required",

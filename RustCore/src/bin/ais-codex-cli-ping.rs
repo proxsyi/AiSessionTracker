@@ -93,7 +93,7 @@ fn completion(bytes: &[u8], expected: Option<&LocalSessionId>) -> Option<LocalSe
 }
 
 fn ping_message(value: Option<&str>) -> Option<String> {
-    let value = value.unwrap_or("Reply only OK.").trim();
+    let value = value.unwrap_or(r#"Reply only "OK""#).trim();
     if value.is_empty()
         || value.len() > 1600
         || value.chars().any(|ch| ch.is_control() && ch != '\n')
