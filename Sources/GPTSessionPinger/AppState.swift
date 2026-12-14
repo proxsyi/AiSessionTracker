@@ -264,6 +264,10 @@ final class AppState: ObservableObject {
     }
 
     func sendChatGPTPing(model: String? = nil, effort: String? = nil, message: String? = nil) async -> ChatGPTPingOutcome? {
+        guard !terminalMetadataOnly else {
+            pingStatus = "ChatGPT web pings are unavailable in terminal-only mode."
+            return nil
+        }
         if fixtureOnly {
             pingStatus = "Fixture-only preview: ChatGPT ping is disabled."
             return nil
