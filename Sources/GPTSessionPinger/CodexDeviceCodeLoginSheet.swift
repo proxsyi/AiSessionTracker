@@ -1,9 +1,28 @@
 import AppKit
 import SwiftUI
 
+struct CodexDeviceCodeCopyFeedback {
+    private(set) var copiedCode: String?
+
+    mutating func copy(_ code: String, write: (String) -> Bool) -> Bool {
+        copiedCode = write(code) ? code : nil
+        return copiedCode != nil
+    }
+
+    func isCopied(_ code: String) -> Bool { copiedCode == code }
+    mutating func reset() { copiedCode = nil }
+}
+
 struct CodexDeviceCodeLoginSheet: View {
     @ObservedObject var coordinator: CodexDeviceCodeLoginCoordinator
     let onClose: () -> Void
+    @State private var copyFeedback = CodexDeviceCodeCopyFeedback()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var activeCode: String? {
+        if case let .awaitingVerification(code, _) = coordinator.state { return code }
+        return nil
+    }
 
     init(
         coordinator: CodexDeviceCodeLoginCoordinator,
@@ -14,16 +33,22 @@ struct CodexDeviceCodeLoginSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Connect ChatGPT")
-                .font(.system(size: 16, weight: .semibold))
-            Text("Sign in through Codex's secure device-code flow. Your existing browser cookies are not used.")
-                .font(.system(size: 11))
-                .foregroundStyle(GPTTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Connect ChatGPT")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text("Sign in through Codex's secure device-code flow. Your existing browser cookies are not used.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(GPTTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    content
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
+            }
 
-            content
-
+            Divider()
             HStack {
                 Spacer()
                 if coordinator.isBusy {
@@ -32,19 +57,25 @@ struct CodexDeviceCodeLoginSheet: View {
                         onClose()
                     }
                     .trackerGhostButton()
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("codex-device-login-cancel")
                 } else if case .connected = coordinator.state {
                     Button("Done", action: onClose)
                         .trackerPrimaryButton(accent: GPTTheme.accent)
+                        .keyboardShortcut(.defaultAction)
                 } else {
                     Button("Try again") { coordinator.connect() }
                         .trackerPrimaryButton(accent: GPTTheme.accent)
                     Button("Close", action: onClose)
                         .trackerGhostButton()
+                        .keyboardShortcut(.cancelAction)
                 }
             }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
         }
-        .padding(22)
-        .frame(minWidth: 360, idealWidth: 400, maxWidth: 440, minHeight: 210)
+        .frame(width: 440, height: 340)
+        .background(Color(nsColor: .windowBackgroundColor))
         .tint(GPTTheme.accent)
         .onAppear {
             switch coordinator.state {
@@ -52,7 +83,11 @@ struct CodexDeviceCodeLoginSheet: View {
             default: break
             }
         }
-        .onDisappear { coordinator.cancel() }
+        .onChange(of: activeCode) { _ in copyFeedback.reset() }
+        .onDisappear {
+            copyFeedback.reset()
+            coordinator.cancel()
+        }
     }
 
     @ViewBuilder
@@ -74,9 +109,40 @@ struct CodexDeviceCodeLoginSheet: View {
                     .font(.caption)
                     .foregroundStyle(GPTTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(userCode)
-                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
-                    .accessibilityIdentifier("codex-device-login-code")
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        _ = copyFeedback.copy(userCode) { original in
+                            NSPasteboard.general.clearContents()
+                            return NSPasteboard.general.setString(original, forType: .string)
+                        }
+                    }
+                    if copyFeedback.isCopied(userCode), let app = NSApp {
+                        NSAccessibility.post(element: app, notification: .announcementRequested,
+                            userInfo: [.announcement: "Code copied", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(userCode)
+                            .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                        Spacer(minLength: 8)
+                        if copyFeedback.isCopied(userCode) {
+                            Label("Copied", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(GPTTheme.accent)
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        } else {
+                            Label("Copy code", systemImage: "doc.on.doc")
+                                .font(.caption)
+                                .foregroundStyle(GPTTheme.textSecondary)
+                                .transition(.opacity)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .trackerGhostButton()
+                .accessibilityLabel("Copy device code")
+                .accessibilityValue(copyFeedback.isCopied(userCode) ? "Copied" : userCode)
+                .accessibilityIdentifier("codex-device-login-code")
                 Button("Open verification page") {
                     NSWorkspace.shared.open(verificationURL)
                 }
