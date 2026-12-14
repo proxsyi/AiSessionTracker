@@ -51,6 +51,12 @@ final class CombinedTerminalPingController: ObservableObject {
     @Published private(set) var autoStartEnabled: Set<Provider> = []
     private var timers: [Provider: TrackerTerminalPingSchedule] = [:]
     private var generations: [Provider: Int] = [:]
+    @Published private(set) var wakeEnabled = false
+    @Published private(set) var wakeHelperInstalled = false
+    @Published private(set) var wakeStatus: String?
+    private var wakeWasManaged = false
+    private static let wakeKey = "terminal-wake-enabled-v1"
+
     @Published private(set) var saved: [Provider: Saved] = [:]
     @Published private(set) var checking: Set<Provider> = []
     @Published private(set) var notice: [Provider: String] = [:]
@@ -87,6 +93,8 @@ final class CombinedTerminalPingController: ObservableObject {
         self.readAccount = readAccount
         self.send = send
         guard available else { return }
+        refreshTerminalWakeStatus()
+        wakeWasManaged = wakeEnabled
         for provider in Provider.allCases {
             timers[provider] = TrackerTerminalPingSchedule { [weak self] configuration, slot in
                 await self?.fire(provider, account: configuration.expectedAccount, slot: slot) ?? .blocked
@@ -100,6 +108,9 @@ final class CombinedTerminalPingController: ObservableObject {
                 case .deliveryUnknown: self.notice[provider] = "Delivery couldn’t be verified. It won’t be retried."
                 }
             }
+            timers[provider]?.onNextFireDateChange = { [weak self] _ in
+                self?.synchronizeWake(provider)
+            }
             if let payload = defaults.data(forKey: key(provider)), payload.count <= 2048,
                let choice = try? JSONDecoder().decode(Saved.self, from: payload), choice.valid {
                 saved[provider] = choice
@@ -107,7 +118,44 @@ final class CombinedTerminalPingController: ObservableObject {
                     autoStartEnabled.insert(provider)
                 }
                 timers[provider]?.apply(choice.timerConfiguration)
+            } else {
+                synchronizeWake(provider)
             }
+        }
+    }
+
+    func refreshTerminalWakeStatus() {
+        guard available else { return }
+        wakeHelperInstalled = TerminalWakeSupport.isInstalled
+        wakeEnabled = defaults.bool(forKey: Self.wakeKey) && wakeHelperInstalled
+    }
+
+    func installTerminalWakeHelper() async {
+        guard available else { return }
+        do {
+            try await Task.detached(priority: .userInitiated) { try TerminalWakeSupport.install() }.value
+            refreshTerminalWakeStatus()
+            wakeStatus = "CLI wake helper installed. Turn on wake support to use it."
+        } catch {
+            wakeStatus = error.localizedDescription
+        }
+    }
+
+    func setTerminalWakeEnabled(_ enabled: Bool) {
+        guard available, !enabled || TerminalWakeSupport.isInstalled else { return }
+        defaults.set(enabled, forKey: Self.wakeKey)
+        refreshTerminalWakeStatus()
+        for provider in Provider.allCases { synchronizeWake(provider) }
+    }
+
+    private func synchronizeWake(_ provider: Provider) {
+        guard wakeHelperInstalled, wakeEnabled || wakeWasManaged else { return }
+        do {
+            try TerminalWakeSupport.sync(provider: provider,
+                nextPing: wakeEnabled ? timers[provider]?.nextFireDate : nil)
+            if wakeEnabled { wakeWasManaged = true }
+        } catch {
+            wakeStatus = "Could not update \(provider.label) wake alarm: \(error.localizedDescription)"
         }
     }
 

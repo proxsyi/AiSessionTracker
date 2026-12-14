@@ -53,6 +53,8 @@ if [[ "${BUNDLE_TERMINAL_METADATA:-0}" == "1" ]]; then
         echo "ERROR: CLI metadata packaging is restricted to the isolated candidate." >&2
         exit 1
     fi
+    xcrun clang -DTRACKER_CLI_WAKE -O2 -framework CoreFoundation -framework IOKit \
+        Sources/SessionPingerWakeHelper/main.c -o "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
     command -v npm >/dev/null 2>&1 && command -v bun >/dev/null 2>&1 || { echo "ERROR: npm and Bun are required on the build machine." >&2; exit 1; }
     (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-claude-cli-ping --bin ais-codex-cli-ping)
     for helper in ais-claude-usage ais-claude-cli-ping ais-codex-cli-ping; do
@@ -122,6 +124,9 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
             codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
             codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli"
         fi
+        if [[ -x "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper" ]]; then
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
+        fi
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     fi
 else
@@ -136,6 +141,9 @@ else
             codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
             codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-cli"
         fi
+    if [[ -x "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper" ]]; then
+        codesign --force --sign - "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
+    fi
     codesign --force --sign - "${APP_DIR}"
 fi
 
