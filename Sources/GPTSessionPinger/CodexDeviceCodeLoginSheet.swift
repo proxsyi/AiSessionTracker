@@ -99,3 +99,45 @@ struct CodexDeviceCodeLoginSheet: View {
         }
     }
 }
+
+/// Self-serve sign-in for the combined app's separate terminal ping profile.
+public struct CodexTerminalProfileConnectView: View {
+    @StateObject private var coordinator = CodexDeviceCodeLoginCoordinator.production()
+    @State private var showing = false
+    let onAccountChange: () -> Void
+
+    public init(onAccountChange: @escaping () -> Void) {
+        self.onAccountChange = onAccountChange
+    }
+
+    private var hasProfile: Bool {
+        switch coordinator.state {
+        case .savedCredentials, .connected: return true
+        default: return false
+        }
+    }
+
+    public var body: some View {
+        GroupBox("Codex ping account") {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(hasProfile ? "Dedicated profile connected." : "Connect the separate profile used only for pings.")
+                HStack {
+                    Button(hasProfile ? "Reconnect" : "Connect Codex") { showing = true }
+                    if hasProfile {
+                        Button("Disconnect") {
+                            onAccountChange()
+                            coordinator.disconnect()
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { coordinator.refreshLocalStatus() }
+        .sheet(isPresented: $showing) {
+            CodexDeviceCodeLoginSheet(coordinator: coordinator) { showing = false }
+        }
+        .onChange(of: coordinator.state) { state in
+            if case .connected = state { onAccountChange() }
+        }
+    }
+}

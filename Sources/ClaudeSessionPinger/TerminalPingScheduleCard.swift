@@ -1,0 +1,62 @@
+import SwiftUI
+
+struct TerminalPingScheduleCard: View {
+    @EnvironmentObject private var schedules: CombinedTerminalPingController
+    let provider: CombinedTerminalPingController.Provider
+    let selectedModel: String?
+    private struct DraftTime: Identifiable {
+        let id = UUID()
+        var time: Date
+    }
+
+    @State private var times = [DraftTime(time:
+        Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date())]
+    @State private var creditsOff = false
+
+    private var draftSlots: [CombinedTerminalPingController.DailySlot] {
+        times.compactMap {
+            let pieces = Calendar.current.dateComponents([.hour, .minute], from: $0.time)
+            guard let hour = pieces.hour, let minute = pieces.minute else { return nil }
+            return .init(hour: hour, minute: minute)
+        }
+    }
+
+    var body: some View {
+        GroupBox("\(provider.label) daily ping") {
+            VStack(alignment: .leading, spacing: 7) {
+                if let saved = schedules.saved[provider] {
+                    let stamp = saved.slots.map { $0.label }.joined(separator: ", ")
+                    Text("On · " + stamp + " · " + saved.model)
+                    if selectedModel != saved.model {
+                        Text("To use the newly selected model, turn this schedule off and enable it again.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Turn off") { schedules.disable(provider); creditsOff = false }
+                } else {
+                    ForEach($times) { $entry in
+                        HStack {
+                            DatePicker("Local time", selection: $entry.time, displayedComponents: .hourAndMinute)
+                            if times.count > 1 {
+                                Button("Remove") { times.removeAll { $0.id == entry.id } }
+                            }
+                        }
+                    }
+                    Button("Add time") { times.append(DraftTime(time:
+                        (times.last?.time ?? Date()).addingTimeInterval(5 * 3600))) }
+                        .disabled(times.count >= 8)
+                    Toggle("I turned off usage credits for this account", isOn: $creditsOff)
+                    Button(schedules.checking.contains(provider) ? "Checking…" : "Enable daily ping") {
+                        guard let model = selectedModel, !draftSlots.isEmpty else { return }
+                        Task { await schedules.enable(provider, model: model, slots: draftSlots,
+                                                      attestsCreditsOff: creditsOff) }
+                    }
+                    .disabled(!creditsOff || selectedModel == nil || Set(draftSlots).count != times.count ||
+                              schedules.checking.contains(provider))
+                }
+                if let notice = schedules.notice[provider] {
+                    Text(notice).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}

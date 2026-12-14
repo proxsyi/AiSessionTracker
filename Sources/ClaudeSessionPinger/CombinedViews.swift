@@ -248,6 +248,7 @@ struct CombinedSettingsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var selection: CombinedSelectionStore
+    @EnvironmentObject private var terminalPings: CombinedTerminalPingController
     @ObservedObject var gptFeature: GPTFeatureState
     @State private var showingMenuBarSettings = false
     @State private var selectedSection: CombinedSettingsSection = .claude
@@ -257,11 +258,14 @@ struct CombinedSettingsView: View {
 
     @ViewBuilder var body: some View {
         if selection.terminalMetadataOnly {
-            terminalSettings
+            ScrollView { terminalSettings }
         } else {
             ordinarySettings
         }
     }
+
+    @AppStorage("terminalClaudeModel") private var terminalClaudeModel = ""
+    @AppStorage("terminalCodexModel") private var terminalCodexModel = ""
 
     private var terminalSettings: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -275,6 +279,12 @@ struct CombinedSettingsView: View {
                 refreshing: appState.isRefreshingUsage, error: appState.usageError,
                 refresh: { await appState.refreshUsage() }
             )
+            terminalModelPicker(
+                "Claude ping model", choices: appState.observedModels.filter {
+                    !$0.slug.localizedCaseInsensitiveContains("fable")
+                }.map { ($0.slug, $0.title) },
+                selected: $terminalClaudeModel
+            )
             terminalCard(
                 name: "Codex", signIn: "codex login",
                 install: URL(string: "https://developers.openai.com/codex/cli")!,
@@ -282,11 +292,47 @@ struct CombinedSettingsView: View {
                 refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
                 refresh: { await gptFeature.refresh() }
             )
-            Text("This development build reads limits and models only. Scheduled pings are disabled.")
+            terminalModelPicker(
+                "Codex ping model", choices: gptFeature.terminalModelChoices,
+                selected: $terminalCodexModel
+            )
+            Text("Auto selection is unavailable until model usage can be verified. Select a model for each schedule.")
                 .foregroundStyle(.secondary)
+            if terminalPings.available {
+                CodexTerminalProfileConnectView {
+                    terminalPings.disable(.codex)
+                }
+                TerminalPingScheduleCard(provider: .claude, selectedModel: claudePingSelection)
+                TerminalPingScheduleCard(provider: .codex, selectedModel:
+                    gptFeature.terminalModelChoices.first { $0.id == terminalCodexModel }?.id)
+            } else {
+                Text("Scheduled pings are off in this build’s current mode.")
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(24)
         .frame(width: 500)
+    }
+
+    private var claudePingSelection: String? {
+        guard !terminalClaudeModel.isEmpty,
+              let match = appState.observedModels.first(where: { $0.slug == terminalClaudeModel }) else { return nil }
+        let resolved = match.resolvedModel ?? match.slug
+        return ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: resolved.hasPrefix) ? resolved : nil
+    }
+
+    private func terminalModelPicker(_ label: String, choices: [(id: String, title: String)],
+                                     selected: Binding<String>) -> some View {
+        Picker(label, selection: selected) {
+            Text("Auto (when verified)").tag("")
+            if !selected.wrappedValue.isEmpty && !choices.contains(where: { $0.id == selected.wrappedValue }) {
+                Text("Saved model unavailable").tag(selected.wrappedValue)
+            }
+            ForEach(choices, id: \.id) { option in
+                Text(option.title).tag(option.id)
+            }
+        }
+        .disabled(choices.isEmpty)
     }
 
     private func terminalCard(name: String, signIn: String, install: URL, connected: Bool,

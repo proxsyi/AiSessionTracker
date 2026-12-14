@@ -13,6 +13,18 @@ final class TerminalMetadataTests: XCTestCase {
         XCTAssertFalse(CombinedAppRuntime.shouldConfigureNotifications(bundleIdentifier: candidate, arguments: live))
     }
 
+    func testTerminalSchedulesRequireCandidateOptInAndStayOffInDiagnostics() {
+        let candidate = CombinedAppRuntime.sideBySideCandidateBundleIdentifier
+        let base = ["--terminal-metadata", "--allow-live-provider-actions"]
+        let enabled = base + ["--terminal-ping-schedules"]
+        XCTAssertTrue(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: candidate, arguments: enabled))
+        XCTAssertFalse(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: candidate, arguments: base))
+        XCTAssertFalse(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: candidate,
+            arguments: enabled + ["--verify-terminal-metadata"]))
+        XCTAssertFalse(CombinedAppRuntime.usesTerminalSchedules(bundleIdentifier: "com.proxsyi.sessiontracker",
+            arguments: enabled))
+    }
+
     func testReportedResetUsesItsOwnTimeZoneAndDoesNotInventAReset() {
         let now = ISO8601DateFormatter().date(from: "2026-12-14T15:00:00Z")!
         let expected = ISO8601DateFormatter().date(from: "2026-12-14T21:00:00Z")!

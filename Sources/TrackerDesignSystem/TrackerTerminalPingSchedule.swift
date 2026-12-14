@@ -27,6 +27,7 @@ public final class TrackerTerminalPingSchedule {
 
     private let timer: TrackerDailyScheduler
     private let now: () -> Date
+    private let calendar: Calendar
     private let send: Send
     private var configuration: Configuration?
     private var sending = false
@@ -41,6 +42,7 @@ public final class TrackerTerminalPingSchedule {
 
     public init(clock: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent, send: @escaping Send) {
         now = clock
+        self.calendar = calendar
         self.send = send
         timer = TrackerDailyScheduler(clock: clock, calendar: calendar)
         timer.onFireSlot = { [weak self] due in
@@ -73,7 +75,10 @@ public final class TrackerTerminalPingSchedule {
     @discardableResult
     public func fire(due: Date) async -> Result {
         let age = now().timeIntervalSince(due)
-        guard let configuration, (0...120).contains(age), !sending,
+        let time = calendar.dateComponents([.hour, .minute, .second], from: due)
+        guard let configuration, (0...120).contains(age), time.second == 0,
+              configuration.slots.contains(where: { $0.hour == time.hour && $0.minute == time.minute }),
+              !sending,
               lastClaim.map({ due > $0 }) ?? true else { return .quietSkip }
         sending = true
         lastClaim = due

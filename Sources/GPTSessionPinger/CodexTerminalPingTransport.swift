@@ -1,4 +1,5 @@
 import Foundation
+import TrackerDesignSystem
 
 /// Candidate adapter for the official, locally installed CLI. It does not
 /// schedule itself and has no web transport or credential fallback.
@@ -109,5 +110,31 @@ struct CodexTerminalPingTransport {
             return .deliveryUnknown
         }
         return outcome
+    }
+}
+
+/// The combined app gets only provider-scoped readiness and the scheduled
+/// edge. It never needs the isolated credential file or a chat identifier.
+@MainActor
+public enum CodexTerminalScheduleEdge {
+    public static func account(workspace: URL, ledger: URL) async -> UUID? {
+        guard let transport = CodexTerminalPingTransport.candidate(workspace: workspace, ledger: ledger) else { return nil }
+        let edge = await transport.inspect()
+        guard edge.outcome == .ready || edge.outcome == .limitReached else { return nil }
+        return edge.accountScope
+    }
+
+    public static func send(workspace: URL, ledger: URL, model: String, account: UUID,
+                            slot: Date, consent: Bool) async -> TrackerTerminalPingSchedule.Result {
+        guard consent, let transport = CodexTerminalPingTransport.candidate(workspace: workspace, ledger: ledger)
+        else { return .blocked }
+        let outcome = await transport.send(.init(model: model, effort: nil, account: account,
+            slot: slot, consent: consent, message: nil))
+        if outcome.quietSkip { return .quietSkip }
+        switch outcome {
+        case .delivered: return .sent
+        case .deliveryUnknown: return .deliveryUnknown
+        default: return .blocked
+        }
     }
 }
