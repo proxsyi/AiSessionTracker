@@ -40,7 +40,7 @@ elif args[0]=="exec":
  assert "--ignore-user-config" in args
  assert 'cli_auth_credentials_store="file"' in args
  assert "--strict-config" in args
- assert sys.stdin.readline().rstrip()=="Reply only OK."
+ assert sys.stdin.readline().rstrip()=='Reply only "OK"'
  thread="69ab3d21-507e-4d18-9011-8ab54bcb1881"
  if "resume" in args:
   assert args[-3:] == ["resume",thread,"-"]
