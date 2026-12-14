@@ -128,6 +128,11 @@ public struct CodexRustBridge {
             .runHelper(arguments: arguments, stdin: stdin)
     }
 
+    /// Candidate-only terminal ping transport uses the same bounded subprocess I/O.
+    func runTerminalHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
+        try await runHelper(arguments: arguments, stdin: stdin)
+    }
+
     private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
         if let codexHomePath {
             let profileURL = URL(fileURLWithPath: codexHomePath, isDirectory: true)
