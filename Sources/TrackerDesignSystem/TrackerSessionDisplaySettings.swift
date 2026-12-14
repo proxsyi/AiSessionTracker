@@ -7,14 +7,16 @@ public struct TrackerSessionDisplaySettings: View {
     @Binding var autoStart: Bool
     let accent: Color
     let clearGlass: Bool
+    let supportsAutoStart: Bool
 
-    public init(nextPossible: Binding<Bool>, scheduled: Binding<Bool>, focusScheduled: Binding<Bool>, autoStart: Binding<Bool>, accent: Color, clearGlass: Bool) {
+    public init(nextPossible: Binding<Bool>, scheduled: Binding<Bool>, focusScheduled: Binding<Bool>, autoStart: Binding<Bool>, accent: Color, clearGlass: Bool, supportsAutoStart: Bool = true) {
         _nextPossible = nextPossible
         _scheduled = scheduled
         _focusScheduled = focusScheduled
         _autoStart = autoStart
         self.accent = accent
         self.clearGlass = clearGlass
+        self.supportsAutoStart = supportsAutoStart
     }
 
     public var body: some View {
@@ -35,7 +37,8 @@ public struct TrackerSessionDisplaySettings: View {
                 }
             }
             TrackerSettingsToggleRow("Start sessions when available", isOn: $autoStart, accent: accent, clearGlass: clearGlass,
-                helpText: "Starts an available session unless a scheduled ping is due within five hours.")
+                helpText: supportsAutoStart ? "Starts an available session unless a scheduled ping is due within five hours." : "CLI pings only run at explicitly enabled schedule times.")
+                .disabled(!supportsAutoStart)
         }
     }
 }

@@ -28,6 +28,8 @@ struct SettingsView: View {
     let isActive: Bool
     let onOpenSystemSettings: (() -> Void)?
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
+    let terminalGeneral: AnyView?
+    private var terminalMode: Bool { terminalGeneral != nil }
 
     @State private var codexDraft = CodexSessionPinger.Preferences()
     @State private var discardChanges = false
@@ -66,6 +68,7 @@ struct SettingsView: View {
         isActive: Bool = true,
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
+        terminalGeneral: AnyView? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -80,6 +83,7 @@ struct SettingsView: View {
         self.isActive = isActive
         self.onOpenSystemSettings = onOpenSystemSettings
         self.sharedSelectedTab = selectedTab
+        self.terminalGeneral = terminalGeneral
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -105,14 +109,14 @@ struct SettingsView: View {
         .onAppear {
             discardChanges = false
             loadCurrentValues()
-            if usesCodexAppServerLogin { codexDeviceLoginCoordinator.refreshLocalStatus() }
+            if !terminalMode && usesCodexAppServerLogin { codexDeviceLoginCoordinator.refreshLocalStatus() }
             installSaveActionIfActive()
         }
         .onChange(of: isActive) { active in
             if active {
                 discardChanges = false
                 loadCurrentValues()
-                if usesCodexAppServerLogin { codexDeviceLoginCoordinator.refreshLocalStatus() }
+                if !terminalMode && usesCodexAppServerLogin { codexDeviceLoginCoordinator.refreshLocalStatus() }
                 installSaveActionIfActive()
             } else if saveOnDisappear && !discardChanges {
                 save(closeWindow: false)
@@ -149,15 +153,20 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             switch selectedTab.wrappedValue {
             case .general:
-                settingsCard { accountSection }
-                settingsCard { displaySection }
-                if combinedMode && settingsScope == .codex {
-                    settingsCard { codexSessionPingerSection }
-                    settingsCard { codexSessionActivitySection }
-                } else if settingsScope != .codex {
-                    settingsCard { pingSection }
+                if let terminalGeneral {
+                    settingsCard { terminalGeneral }
+                    settingsCard { displaySection }
+                } else {
+                    settingsCard { accountSection }
+                    settingsCard { displaySection }
+                    if combinedMode && settingsScope == .codex {
+                        settingsCard { codexSessionPingerSection }
+                        settingsCard { codexSessionActivitySection }
+                    } else if settingsScope != .codex {
+                        settingsCard { pingSection }
+                    }
+                    if !(combinedMode && settingsScope == .codex) { settingsCard { activitySection } }
                 }
-                if !(combinedMode && settingsScope == .codex) { settingsCard { activitySection } }
             case .usage:
                 settingsCard { trackedUsageSection }
                 if combinedMode && settingsScope == .codex {
@@ -165,11 +174,19 @@ struct SettingsView: View {
                 }
                 settingsCard { usageDisplaySection }
             case .alerts:
-                settingsCard { usageAlertsSection }
-                if combinedMode && settingsScope == .codex {
-                    settingsCard { codexPingAlertsSection }
+                if terminalMode {
+                    settingsCard {
+                        TrackerSettingsCaption("Usage and service notifications are not available on the CLI connection yet.")
+                    }
                 }
-                settingsCard { serviceAlertsSection }
+                Group {
+                    settingsCard { usageAlertsSection }
+                    if combinedMode && settingsScope == .codex {
+                        settingsCard { codexPingAlertsSection }
+                    }
+                    settingsCard { serviceAlertsSection }
+                }
+                .disabled(terminalMode)
             case .app:
                 settingsCard { appSection }
                 if showsUpdateControls {
@@ -401,7 +418,7 @@ struct SettingsView: View {
         TrackerSettingsSection("Session display") {
             TrackerSessionDisplaySettings(nextPossible: $codexDraft.showNextPossibleCountdown, scheduled: $codexDraft.showScheduledCountdown,
                 focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
-                autoStart: $codexDraft.autoStartAvailableSessions, accent: GPTTheme.accent, clearGlass: preferClearGlass)
+                autoStart: $codexDraft.autoStartAvailableSessions, accent: GPTTheme.accent, clearGlass: preferClearGlass, supportsAutoStart: !terminalMode)
         }
     }
 
@@ -462,8 +479,10 @@ struct SettingsView: View {
         TrackerSettingsSection("Usage display") {
             if settingsScope != .chatGPT {
                 toggleRow("Show weekly trend", isOn: $showHistoryChart)
+                    .disabled(terminalMode)
+                if terminalMode { TrackerSettingsCaption("Weekly history is not recorded by the CLI connection yet.") }
             }
-            toggleRow("Automatically show newly discovered limits", isOn: $automaticallyShowNewUsageTracks, help: "Shows new account-reported counters when ChatGPT begins returning them.")
+            toggleRow("Automatically show newly discovered limits", isOn: $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
         }
     }
 
@@ -495,7 +514,9 @@ struct SettingsView: View {
         TrackerSettingsSection("App") {
             if !combinedMode { toggleRow("Launch at login", isOn: $launchAtLogin) }
             toggleRow("Command-I opens menu", isOn: $enableCommandIShortcut)
-            if combinedMode && settingsScope == .codex {
+            if terminalMode {
+                TrackerSettingsCaption("Wake support is unavailable for CLI schedules.")
+            } else if combinedMode && settingsScope == .codex {
                 TrackerWakeSettings(enabled: $codexDraft.enableScheduledWake, installed: codexSessionPinger.wakeHelperInstalled,
                     status: codexSessionPinger.wakeSupportStatus, result: codexSessionPinger.wakeTestResult?.message,
                     outcome: codexSessionPinger.wakeTestResult?.outcome.rawValue, accent: GPTTheme.accent, clearGlass: preferClearGlass,
@@ -534,7 +555,7 @@ struct SettingsView: View {
             accent: GPTTheme.accent,
             testTitle: isTestingConnection || appState.isRefreshingUsage ? "Testing…" : "Test connection",
             testDisabled: isTestingConnection || appState.isRefreshingUsage,
-            saveDisabled: combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
+            saveDisabled: !terminalMode && combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
             onTest: runConnectionTest,
             onCancel: { discardChanges = true; appState.closeSettingsWindow?() },
             onSave: { save() }
@@ -549,6 +570,10 @@ struct SettingsView: View {
     }
 
     private func runConnectionTest() {
+        if terminalMode {
+            Task { await appState.refreshUsage() }
+            return
+        }
         isTestingConnection = true
         connectionTestResult = nil
         if combinedMode && settingsScope == .codex {
@@ -752,7 +777,11 @@ struct SettingsView: View {
     }
 
     private func save(showPopoverAfterClose: Bool = false, closeWindow: Bool = true) {
-        if combinedMode && settingsScope == .codex {
+        if terminalMode && settingsScope == .codex {
+            codexSessionPinger.showNextPossibleCountdown = codexDraft.showNextPossibleCountdown
+            codexSessionPinger.showScheduledCountdown = codexDraft.showScheduledCountdown
+            codexSessionPinger.countdownFocus = codexDraft.countdownFocus
+        } else if combinedMode && settingsScope == .codex {
             guard CodexSessionPinger.validationMessage(for: codexDraft.slots) == nil else {
                 selectedTab.wrappedValue = .general
                 return
@@ -780,11 +809,13 @@ struct SettingsView: View {
         settings.notifyOnServiceOutage = notifyOnServiceOutage
         settings.notifyOnServiceDegraded = notifyOnServiceDegraded
         settings.autoUpdateEnabled = autoUpdate
-        settings.pingModel = pingModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? ChatGPTModelCatalog.lowestUsageModelSlug
-            : pingModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.pingReasoningEffort = normalizedEffort(pingReasoningEffort, for: settings.pingModel, workMode: false)
-        settings.pingMessage = pingMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Say 1" : pingMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !terminalMode {
+            settings.pingModel = pingModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ChatGPTModelCatalog.lowestUsageModelSlug
+                : pingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            settings.pingReasoningEffort = normalizedEffort(pingReasoningEffort, for: settings.pingModel, workMode: false)
+            settings.pingMessage = pingMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Say 1" : pingMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if !combinedMode {
             LoginItemManager.setEnabled(launchAtLogin)
         }

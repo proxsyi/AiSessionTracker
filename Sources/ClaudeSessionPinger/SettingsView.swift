@@ -16,6 +16,8 @@ struct SettingsView: View {
     let isActive: Bool
     let onOpenSystemSettings: (() -> Void)?
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
+    let terminalGeneral: AnyView?
+    private var terminalMode: Bool { terminalGeneral != nil }
 
     @State private var sessionKeyInput = ""
     @State private var organizationID = ""
@@ -65,7 +67,8 @@ struct SettingsView: View {
         serviceDisplayName: String? = nil,
         isActive: Bool = true,
         onOpenSystemSettings: (() -> Void)? = nil,
-        selectedTab: Binding<TrackerSettingsTab>? = nil
+        selectedTab: Binding<TrackerSettingsTab>? = nil,
+        terminalGeneral: AnyView? = nil
     ) {
         self.topLeadingInset = topLeadingInset
         self.saveOnDisappear = saveOnDisappear
@@ -77,6 +80,7 @@ struct SettingsView: View {
         self.isActive = isActive
         self.onOpenSystemSettings = onOpenSystemSettings
         self.sharedSelectedTab = selectedTab
+        self.terminalGeneral = terminalGeneral
     }
 
     private var selectedTab: Binding<TrackerSettingsTab> {
@@ -156,22 +160,37 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             switch selectedTab.wrappedValue {
             case .general:
-                settingsCard { accountSection }
-                settingsCard { displaySection }
-                settingsCard { pingSection }
-                settingsCard { activitySection }
+                if let terminalGeneral {
+                    settingsCard { terminalGeneral }
+                    settingsCard { displaySection }
+                } else {
+                    settingsCard { accountSection }
+                    settingsCard { displaySection }
+                    settingsCard { pingSection }
+                    settingsCard { activitySection }
+                }
             case .usage:
                 settingsCard { trackedUsageSection }
                 settingsCard { sessionDisplaySection }
                 settingsCard {
                     TrackerSettingsSection("Usage display") {
                         toggleRow("Show weekly trend", isOn: $showHistoryChart)
+                            .disabled(terminalMode)
+                        if terminalMode { TrackerSettingsCaption("Weekly history is not recorded by the CLI connection yet.") }
                     }
                 }
             case .alerts:
-                settingsCard { usageAlertsSection }
-                settingsCard { pingAlertsSection }
-                settingsCard { serviceAlertsSection }
+                if terminalMode {
+                    settingsCard {
+                        TrackerSettingsCaption("Usage and service notifications are not available on the CLI connection yet.")
+                    }
+                }
+                Group {
+                    settingsCard { usageAlertsSection }
+                    settingsCard { pingAlertsSection }
+                    settingsCard { serviceAlertsSection }
+                }
+                .disabled(terminalMode)
             case .app:
                 settingsCard { appSection }
                 settingsCard { claudeCodeStatusLineSection }
@@ -355,7 +374,7 @@ struct SettingsView: View {
         TrackerSettingsSection("Session display") {
             TrackerSessionDisplaySettings(nextPossible: $showNextPossibleCountdown, scheduled: $showScheduledCountdown,
                 focusScheduled: Binding(get: { countdownFocus == .scheduled }, set: { countdownFocus = $0 ? .scheduled : .nextPossible }),
-                autoStart: $autoStartAvailableSessions, accent: ClaudeTheme.accent, clearGlass: preferClearGlass)
+                autoStart: $autoStartAvailableSessions, accent: ClaudeTheme.accent, clearGlass: preferClearGlass, supportsAutoStart: !terminalMode)
         }
     }
 
@@ -400,12 +419,16 @@ struct SettingsView: View {
         TrackerSettingsSection("App") {
             if onOpenSystemSettings == nil { toggleRow("Launch at login", isOn: $launchAtLogin).disabled(settings.fixtureOnly) }
             toggleRow("Command-U opens menu", isOn: $enableCommandUShortcut)
-            TrackerWakeSettings(enabled: $enableScheduledWake, installed: appState.wakeHelperInstalled,
-                status: appState.wakeSupportStatus, result: appState.wakeTestResult?.message, outcome: appState.wakeTestResult?.outcome.rawValue,
-                accent: ClaudeTheme.accent, clearGlass: preferClearGlass, busy: appState.isInstallingWakeSupport || isTesting || appState.status == .sending,
-                setupTitle: onOpenSystemSettings == nil ? "Install wake support" : "Set up in System",
-                onSetup: { if let onOpenSystemSettings { onOpenSystemSettings() } else { appState.installWakeSupport() } },
-                onTest: { appState.testWakeSupport() })
+            if terminalMode {
+                TrackerSettingsCaption("Wake support is unavailable for CLI schedules.")
+            } else {
+                TrackerWakeSettings(enabled: $enableScheduledWake, installed: appState.wakeHelperInstalled,
+                    status: appState.wakeSupportStatus, result: appState.wakeTestResult?.message, outcome: appState.wakeTestResult?.outcome.rawValue,
+                    accent: ClaudeTheme.accent, clearGlass: preferClearGlass, busy: appState.isInstallingWakeSupport || isTesting || appState.status == .sending,
+                    setupTitle: onOpenSystemSettings == nil ? "Install wake support" : "Set up in System",
+                    onSetup: { if let onOpenSystemSettings { onOpenSystemSettings() } else { appState.installWakeSupport() } },
+                    onTest: { appState.testWakeSupport() })
+            }
             toggleRow("Use clear Liquid Glass", isOn: $preferClearGlass, help: "Changes Settings glass transparency immediately.")
             Button("Clear weekly trend history") { appState.clearWeeklyHistory() }.claudeGhostButton().help("Clears local samples only.")
         }
@@ -566,8 +589,8 @@ struct SettingsView: View {
     private var footer: some View {
         TrackerSettingsFooter(
             accent: ClaudeTheme.accent,
-            testTitle: isTesting ? "Testing\u{2026}" : "Test connection",
-            testDisabled: isTesting,
+            testTitle: terminalMode ? "Refresh CLI usage" : (isTesting ? "Testing\u{2026}" : "Test connection"),
+            testDisabled: isTesting || (terminalMode && appState.isRefreshingUsage),
             saveDisabled: scheduleValidationMessage != nil,
             onTest: runTest,
             onCancel: { discardChanges = true; appState.closeSettingsWindow?() },
@@ -585,7 +608,7 @@ struct SettingsView: View {
     // MARK: - Helpers
 
     private var scheduleValidationMessage: String? {
-        ScheduleRules.validationMessage(for: slots)
+        terminalMode ? nil : ScheduleRules.validationMessage(for: slots)
     }
 
     private var currentVersion: String {
@@ -683,24 +706,26 @@ struct SettingsView: View {
             withAnimation(.easeInOut(duration: 0.2)) { selectedTab.wrappedValue = .general }
             return
         }
-        let trimmedSessionKeyInput = sessionKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSessionKeyInput.isEmpty {
-            settings.sessionKey = trimmedSessionKeyInput
-        }
-        settings.organizationID = organizationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.model = trimmedModel.isEmpty ? UsageChecker.fallbackModels[0] : trimmedModel
-        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.message = trimmedMessage.isEmpty ? "Say 1" : trimmedMessage
-        settings.scheduleSlots = slots.sorted {
-            ($0.hour, $0.minute) < ($1.hour, $1.minute)
+        if !terminalMode {
+            let trimmedSessionKeyInput = sessionKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSessionKeyInput.isEmpty {
+                settings.sessionKey = trimmedSessionKeyInput
+            }
+            settings.organizationID = organizationID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            settings.model = trimmedModel.isEmpty ? UsageChecker.fallbackModels[0] : trimmedModel
+            let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            settings.message = trimmedMessage.isEmpty ? "Say 1" : trimmedMessage
+            settings.scheduleSlots = slots.sorted {
+                ($0.hour, $0.minute) < ($1.hour, $1.minute)
+            }
         }
         if onOpenSystemSettings == nil {
             settings.launchAtLogin = launchAtLogin
         }
         settings.notifyOnFailure = notifyOnFailure
         settings.notifyOnSuccess = notifyOnSuccess
-        settings.scheduledPingsEnabled = scheduledPingsEnabled
+        if !terminalMode { settings.scheduledPingsEnabled = scheduledPingsEnabled }
         settings.notifyOnServiceOutage = notifyOnServiceOutage
         settings.notifyOnServiceDegraded = notifyOnServiceDegraded
         settings.sessionUsageThresholds = sessionThresholds.sorted()
@@ -713,7 +738,7 @@ struct SettingsView: View {
         settings.countdownFocus = countdownFocus
         settings.notifySessionAvailable = notifySessionAvailable
         settings.notifySessionStarted = notifySessionStarted
-        settings.autoStartAvailableSessions = autoStartAvailableSessions
+        if !terminalMode { settings.autoStartAvailableSessions = autoStartAvailableSessions }
         settings.enableCommandUShortcut = enableCommandUShortcut
         settings.enableScheduledWake = enableScheduledWake
         settings.preferClearGlass = preferClearGlass
@@ -721,8 +746,10 @@ struct SettingsView: View {
         if onOpenSystemSettings == nil && !settings.fixtureOnly {
             LoginItemManager.setEnabled(launchAtLogin)
         }
-        appState.rescheduleTimer()
-        appState.startAvailableSessionIfNeeded()
+        if !terminalMode {
+            appState.rescheduleTimer()
+            appState.startAvailableSessionIfNeeded()
+        }
         if closeWindow { appState.closeSettingsWindow?() }
         if showPopoverAfterClose {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -732,6 +759,10 @@ struct SettingsView: View {
     }
 
     private func runTest() {
+        if terminalMode {
+            Task { await appState.refreshUsage() }
+            return
+        }
         isTesting = true
         testResult = nil
         let trimmedInput = sessionKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)

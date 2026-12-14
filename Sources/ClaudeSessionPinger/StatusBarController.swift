@@ -26,7 +26,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         stats: StatsStore,
         appState: AppState,
         gptFeature: GPTFeatureState,
-        selection: CombinedSelectionStore
+        selection: CombinedSelectionStore,
+        terminalPings: CombinedTerminalPingController? = nil
     ) {
         self.appState = appState
         self.gptFeature = gptFeature
@@ -55,7 +56,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             }
         }
         deactivationObserver = TrackerNotificationObservation(token: deactivationToken)
-        let contentView = CombinedMenuBarContentView(gptFeature: gptFeature)
+        let contentView = CombinedMenuBarContentView(gptFeature: gptFeature, terminalPings: terminalPings)
             .environmentObject(settings)
             .environmentObject(stats)
             .environmentObject(appState)

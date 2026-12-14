@@ -390,13 +390,16 @@ public struct GPTCombinedMenuContent: View {
     @ObservedObject private var feature: GPTFeatureState
     private let tab: GPTCombinedTab
 
-    public init(feature: GPTFeatureState, tab: GPTCombinedTab) {
+    private let terminalSchedule: (() -> Date?)?
+
+    public init(feature: GPTFeatureState, tab: GPTCombinedTab, terminalSchedule: (() -> Date?)? = nil) {
         self.feature = feature
         self.tab = tab
+        self.terminalSchedule = terminalSchedule
     }
 
     public var body: some View {
-        MenuBarContentView(embeddedTab: tab == .codex ? .codex : .chatGPT)
+        MenuBarContentView(embeddedTab: tab == .codex ? .codex : .chatGPT, terminalSchedule: terminalSchedule)
             .environmentObject(feature.settings)
             .environmentObject(feature.history)
             .environmentObject(feature.appState)
@@ -413,6 +416,7 @@ public struct GPTCombinedSettingsContent: View {
     private let isActive: Bool
     private let onOpenSystemSettings: (() -> Void)?
     private let selectedTab: Binding<TrackerSettingsTab>?
+    private let terminalGeneral: AnyView?
 
     public init(
         feature: GPTFeatureState,
@@ -421,7 +425,8 @@ public struct GPTCombinedSettingsContent: View {
         serviceVisibility: Binding<Bool>? = nil,
         isActive: Bool = true,
         onOpenSystemSettings: (() -> Void)? = nil,
-        selectedTab: Binding<TrackerSettingsTab>? = nil
+        selectedTab: Binding<TrackerSettingsTab>? = nil,
+        terminalGeneral: AnyView? = nil
     ) {
         self.feature = feature
         self.tab = tab
@@ -430,6 +435,7 @@ public struct GPTCombinedSettingsContent: View {
         self.isActive = isActive
         self.onOpenSystemSettings = onOpenSystemSettings
         self.selectedTab = selectedTab
+        self.terminalGeneral = terminalGeneral
     }
 
     public var body: some View {
@@ -443,7 +449,8 @@ public struct GPTCombinedSettingsContent: View {
             serviceVisibility: serviceVisibility,
             isActive: isActive,
             onOpenSystemSettings: onOpenSystemSettings,
-            selectedTab: selectedTab
+            selectedTab: selectedTab,
+            terminalGeneral: terminalGeneral
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

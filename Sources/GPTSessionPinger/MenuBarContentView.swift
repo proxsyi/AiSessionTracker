@@ -18,11 +18,13 @@ struct MenuBarContentView: View {
     @State private var now = Date()
     @State private var selectedUsageTab: UsageDisplayTab = .codex
     let embeddedTab: UsageDisplayTab?
+    let terminalSchedule: (() -> Date?)?
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    init(embeddedTab: UsageDisplayTab? = nil) {
+    init(embeddedTab: UsageDisplayTab? = nil, terminalSchedule: (() -> Date?)? = nil) {
         self.embeddedTab = embeddedTab
+        self.terminalSchedule = terminalSchedule
     }
 
     @ViewBuilder
@@ -114,7 +116,7 @@ struct MenuBarContentView: View {
         } else {
             menuCard { usageCard(title: "Codex usage", tracks: tracks) }
         }
-        menuCard { serviceStatus(for: tab) }
+        if terminalSchedule == nil { menuCard { serviceStatus(for: tab) } }
         if embeddedTab != nil, tab == .codex,
            codexSessionPinger.showNextPossibleCountdown || codexSessionPinger.showScheduledCountdown {
             menuCard { codexSessionPingerCard }
@@ -128,17 +130,19 @@ struct MenuBarContentView: View {
     }
 
     private var codexSessionPingerCard: some View {
-        let next = codexSessionPinger.nextPossibleSessionDate(now: now)
+        let next = codexNextPossibleSessionDate
         return TrackerMenuSessionCard(
             title: codexPrimaryCountdownTitle,
             countdown: codexPrimaryCountdownText(nextPossible: next),
             secondary: codexSecondaryCountdownText(nextPossible: next)
         ) {
-            Button(codexSessionPinger.isPinging ? "Pinging…" : "Ping now") {
-                codexSessionPinger.pingNow()
+            if terminalSchedule == nil {
+                Button(codexSessionPinger.isPinging ? "Pinging…" : "Ping now") {
+                    codexSessionPinger.pingNow()
+                }
+                .gptPrimaryButton()
+                .disabled(codexSessionPinger.isPinging || !settings.isConfigured)
             }
-            .gptPrimaryButton()
-            .disabled(codexSessionPinger.isPinging || !settings.isConfigured)
         }
     }
 
@@ -284,22 +288,36 @@ struct MenuBarContentView: View {
             : "Next scheduled session in"
     }
 
-    private func codexPrimaryCountdownText(nextPossible: Date) -> String {
+    private var codexNextPossibleSessionDate: Date? {
+        guard terminalSchedule != nil else { return codexSessionPinger.nextPossibleSessionDate(now: now) }
+        guard let usage = appState.usage,
+              let session = usage.rollingFiveHourTrack?.usedPercent,
+              let weekly = usage.weeklyTrack?.usedPercent else { return nil }
+        if weekly >= 100 { return usage.weeklyResetsAt }
+        return session >= 100 ? usage.rollingFiveHourResetsAt : now
+    }
+
+    private var codexNextScheduledSessionDate: Date? {
+        if let terminalSchedule { return terminalSchedule() }
+        return codexSessionPinger.nextFireDate
+    }
+
+    private func codexPrimaryCountdownText(nextPossible: Date?) -> String {
         let date = codexEffectiveCountdownFocus == .nextPossible
             ? nextPossible
-            : codexSessionPinger.nextFireDate
-        guard let date else { return codexEffectiveCountdownFocus == .scheduled ? "Off" : "Now" }
+            : codexNextScheduledSessionDate
+        guard let date else { return codexEffectiveCountdownFocus == .scheduled ? "Off" : (terminalSchedule != nil ? "Unknown" : "Now") }
         return date.timeIntervalSince(now) <= 1 ? "Now" : sessionDurationText(until: date)
     }
 
-    private func codexSecondaryCountdownText(nextPossible: Date) -> String? {
+    private func codexSecondaryCountdownText(nextPossible: Date?) -> String? {
         if codexEffectiveCountdownFocus == .nextPossible,
            codexSessionPinger.showScheduledCountdown,
-           let scheduled = codexSessionPinger.nextFireDate {
+           let scheduled = codexNextScheduledSessionDate {
             return "Scheduled session in \(sessionDurationText(until: scheduled)) · \(scheduled.formatted(date: .omitted, time: .shortened))"
         }
         if codexEffectiveCountdownFocus == .scheduled,
-           codexSessionPinger.showNextPossibleCountdown {
+           codexSessionPinger.showNextPossibleCountdown, let nextPossible {
             return "Next possible session in \(sessionDurationText(until: nextPossible)) · \(nextPossible.formatted(date: .omitted, time: .shortened))"
         }
         return nil
