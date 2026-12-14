@@ -98,6 +98,7 @@ final class CodexDeviceCodeLoginCoordinator: ObservableObject {
     private let profileStore: any CodexDeviceCodeProfilePreparing
     private let launcher: any CodexDeviceCodeLoginLaunching
     private let loginAllowed: Bool
+    private let browserLoginExecutable: String?
     private var session: (any CodexDeviceCodeLoginSessionProtocol)?
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
@@ -105,11 +106,13 @@ final class CodexDeviceCodeLoginCoordinator: ObservableObject {
     init(
         profileStore: any CodexDeviceCodeProfilePreparing,
         launcher: any CodexDeviceCodeLoginLaunching,
-        loginAllowed: Bool = true
+        loginAllowed: Bool = true,
+        browserLoginExecutable: String? = nil
     ) {
         self.profileStore = profileStore
         self.launcher = launcher
         self.loginAllowed = loginAllowed
+        self.browserLoginExecutable = browserLoginExecutable
     }
 
     static func production(
@@ -130,8 +133,30 @@ final class CodexDeviceCodeLoginCoordinator: ObservableObject {
         return CodexDeviceCodeLoginCoordinator(
             profileStore: profileStore,
             launcher: launcher,
-            loginAllowed: loginAllowed
+            loginAllowed: loginAllowed,
+            browserLoginExecutable: launcher.executablePath
         )
+    }
+
+    /// Generate, but never run, the supported local browser login command.
+    /// Keeping the profile path here prevents an app or user from accidentally
+    /// repurposing the normal Codex config or copying its credentials.
+    func prepareBrowserLoginCommand() throws -> String {
+        guard loginAllowed, !isBusy, let executable = browserLoginExecutable,
+              executable.hasPrefix("/") else { throw CodexRustBridgeError.invalidOutput }
+        let profile = try profileStore.prepareForLogin()
+        return Self.browserLoginCommand(executable: executable,
+            codexHome: profile.path, home: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
+    static func browserLoginCommand(executable: String, codexHome: String, home: String) -> String {
+        func quote(_ value: String) -> String {
+            "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return "/usr/bin/env -i HOME=" + quote(home)
+            + " PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+            + " CODEX_HOME=" + quote(codexHome) + " " + quote(executable)
+            + " login -c " + quote("cli_auth_credentials_store=\"file\"")
     }
 
     func connect() {

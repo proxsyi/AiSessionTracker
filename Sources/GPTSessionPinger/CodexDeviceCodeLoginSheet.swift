@@ -70,6 +70,10 @@ struct CodexDeviceCodeLoginSheet: View {
                 Text("Open the verification page, then enter this code:")
                     .font(.system(size: 11))
                     .foregroundStyle(GPTTheme.textSecondary)
+                Text("If OpenAI can’t authorize the device, check Settings → Security → Enable device code authorization in ChatGPT, or cancel and use Browser sign-in instead.")
+                    .font(.caption)
+                    .foregroundStyle(GPTTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(userCode)
                     .font(.system(size: 22, weight: .semibold, design: .monospaced))
                     .accessibilityIdentifier("codex-device-login-code")
@@ -104,6 +108,8 @@ struct CodexDeviceCodeLoginSheet: View {
 public struct CodexTerminalProfileConnectView: View {
     @StateObject private var coordinator = CodexDeviceCodeLoginCoordinator.production()
     @State private var showing = false
+    @State private var browserInstructions = false
+    @State private var browserStatus: String?
     let onAccountChange: () -> Void
 
     public init(onAccountChange: @escaping () -> Void) {
@@ -133,6 +139,34 @@ public struct CodexTerminalProfileConnectView: View {
                             coordinator.disconnect()
                         }
                     }
+                }
+                DisclosureGroup("Browser sign-in (no device code)", isExpanded: $browserInstructions) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Copy the command, run it in Terminal on this Mac, and sign in in your browser. Then check the connection here. This does not use your normal Codex profile.")
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("Copy sign-in command") {
+                                do {
+                                    let command = try coordinator.prepareBrowserLoginCommand()
+                                    onAccountChange()
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(command, forType: .string)
+                                    browserStatus = "Copied. Paste into Terminal, then finish in your browser."
+                                } catch {
+                                    browserStatus = "Couldn’t prepare browser sign-in. Check that the official Codex CLI is installed."
+                                }
+                            }
+                            Button("Check connection") {
+                                coordinator.refreshLocalStatus()
+                                browserStatus = hasProfile
+                                    ? "Dedicated credentials found. Scheduling verifies the account separately."
+                                    : "No dedicated credentials yet. Finish browser sign-in, then check again."
+                            }
+                        }
+                        if let browserStatus { Text(browserStatus).font(.caption) }
+                    }
+                    .padding(.top, 5)
                 }
             }
         }
