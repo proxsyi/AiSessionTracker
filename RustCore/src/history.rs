@@ -138,10 +138,10 @@ impl History {
             if sample.observed_at_unix < since_unix {
                 continue;
             }
-            if let Some(previous) = previous_percent {
-                if sample.remaining_percent < previous {
-                    inferred_window += 1;
-                }
+            if let Some(previous) = previous_percent
+                && sample.remaining_percent < previous
+            {
+                inferred_window += 1;
             }
             previous_percent = Some(sample.remaining_percent);
             let series = match sample.resets_at_unix {

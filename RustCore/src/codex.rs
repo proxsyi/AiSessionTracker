@@ -88,17 +88,12 @@ pub struct RateLimitWindow {
 /// A nullable schema field that keeps "key absent" distinct from an explicit
 /// JSON `null`. Only an explicit `null` is the backend saying "nothing to
 /// report"; an absent key may just be an older binary that lacks the field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum Reported<T> {
+    #[default]
     Absent,
     Null,
     Value(T),
-}
-
-impl<T> Default for Reported<T> {
-    fn default() -> Self {
-        Self::Absent
-    }
 }
 
 impl<T> Reported<T> {

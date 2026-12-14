@@ -2,18 +2,17 @@
 
 use ai_session_tracker_core::{
     claude_cli::parse_ping_readiness,
+    cli_child::{epoch_seconds as now, restricted_command, run_bounded},
     cli_ping::{ClaudeCredits, LocalSessionId, UsageGate, claude_attested_usage_gate},
     ping_ledger::{PingLedger, PingProvider, PingReservation},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -25,24 +24,6 @@ struct Request {
     acknowledged_live_ping: bool,
     model: String,
     effort: Option<String>,
-}
-
-struct ChildGuard(Child);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn now() -> Option<i64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs()
-        .try_into()
-        .ok()
 }
 
 fn private_directory(path: &Path) -> bool {
@@ -64,47 +45,9 @@ fn run(
     if !Path::new(&home).is_absolute() {
         return None;
     }
-    let mut child = ChildGuard(
-        Command::new(bridge)
-            .arg(mode)
-            .arg(cli)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-            .env("HOME", home)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?,
-    );
-    let mut output = child.0.stdout.take()?.take(4097);
-    let (writer, receiver) = std::sync::mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = output.read_to_end(&mut bytes).ok().map(|_| bytes);
-        let _ = writer.send(result);
-    });
-    if let Some(input) = input {
-        child.0.stdin.take()?.write_all(input).ok()?;
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    let output = receiver.recv_timeout(timeout).ok()??;
-    if output.len() > 4096 {
-        return None;
-    }
-    loop {
-        if let Some(status) = child.0.try_wait().ok()? {
-            return Some((status.success(), output));
-        }
-        if std::time::Instant::now() >= deadline {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    let mut command = restricted_command(bridge);
+    command.arg(mode).arg(cli).env("HOME", home);
+    run_bounded(command, input, timeout, 4096)
 }
 
 fn slot_is_fresh(scheduled_at: i64, timestamp: i64) -> bool {

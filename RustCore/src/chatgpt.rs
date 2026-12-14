@@ -291,11 +291,11 @@ fn reset_at(object: &Map<String, Value>, observed_at_unix: f64) -> Option<f64> {
     let value = object
         .get("reset_after")
         .or_else(|| object.get("reset_after_seconds"))?;
-    if let Some(seconds) = number(value) {
-        if (0.0..10_000_000.0).contains(&seconds) {
-            let reset = observed_at_unix + seconds;
-            return supported_epoch_seconds(reset).then_some(reset);
-        }
+    if let Some(seconds) = number(value)
+        && (0.0..10_000_000.0).contains(&seconds)
+    {
+        let reset = observed_at_unix + seconds;
+        return supported_epoch_seconds(reset).then_some(reset);
     }
     timestamp(value)
 }

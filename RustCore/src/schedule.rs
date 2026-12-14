@@ -143,12 +143,12 @@ pub fn next_possible_date(
     if let Some(reset) = reset_unix {
         return NextPossible::ReportedReset(now_unix.max(reset));
     }
-    if let Some(percent) = session_used_percent {
-        if (0..100).contains(&percent) {
-            return NextPossible::AvailableNow;
-        }
-        // 100% = exhausted, out-of-range = unknown: neither is available.
+    if let Some(percent) = session_used_percent
+        && (0..100).contains(&percent)
+    {
+        return NextPossible::AvailableNow;
     }
+    // 100% = exhausted, out-of-range = unknown: neither is available.
     if let Some(last) = last_success_unix {
         return NextPossible::DisplayEstimate(
             now_unix.max(last.saturating_add(SESSION_WINDOW_SECS)),

@@ -401,9 +401,12 @@ fn parse_with_limit(line: &str, limit: usize) -> Result<ParsedLine, ParseLineErr
             }
         }
         None => {
-            if probe.method.is_some() && probe.result.is_none() && probe.error.is_none() {
+            if let Some(method) = probe.method
+                && probe.result.is_none()
+                && probe.error.is_none()
+            {
                 Ok(ParsedLine::Notification {
-                    method: probe.method.expect("method present by shape check"),
+                    method,
                     params: probe.params,
                 })
             } else {
@@ -1213,12 +1216,11 @@ mod tests {
                 self.templates.push_back(template.clone());
             }
             self.last_template = Some(template.clone());
-            if let Some(last_sent) = self.sent.last() {
-                if let Ok(request) = serde_json::from_str::<Value>(last_sent) {
-                    if let (Some(id), Some(slot)) = (request.get("id"), template.get_mut("id")) {
-                        *slot = id.clone();
-                    }
-                }
+            if let Some(last_sent) = self.sent.last()
+                && let Ok(request) = serde_json::from_str::<Value>(last_sent)
+                && let (Some(id), Some(slot)) = (request.get("id"), template.get_mut("id"))
+            {
+                *slot = id.clone();
             }
             Some(template.to_string())
         }
