@@ -127,8 +127,8 @@ pub fn codex_usage_gate(
     }
 }
 
-/// This is provider evidence, not a UI acknowledgment or a percentage.
-/// The Claude usage output itself does not provide it.
+/// Billing evidence independent of the usage percentage; unknown stays
+/// unknown unless the exact account's owner explicitly confirms the setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaudeCredits {
     DisabledByProvider,
@@ -143,6 +143,23 @@ pub fn claude_usage_gate(
     usage: &crate::claude_cli::CliUsage,
     account_matches: bool,
     credits: ClaudeCredits,
+    read_at: i64,
+    now: i64,
+) -> UsageGate {
+    let quota = claude_quota_gate(usage, account_matches, read_at, now);
+    if quota != UsageGate::Ready {
+        return quota;
+    }
+    match credits {
+        ClaudeCredits::DisabledByProvider => UsageGate::Ready,
+        ClaudeCredits::Available => UsageGate::BlockCreditsAvailable,
+        ClaudeCredits::Unknown => UsageGate::BlockUnverified,
+    }
+}
+
+fn claude_quota_gate(
+    usage: &crate::claude_cli::CliUsage,
+    account_matches: bool,
     read_at: i64,
     now: i64,
 ) -> UsageGate {
@@ -162,11 +179,30 @@ pub fn claude_usage_gate(
         (Some(0..=99), Some(0..=99)) => {}
         _ => return UsageGate::BlockUnverified,
     }
-    match credits {
-        ClaudeCredits::DisabledByProvider => UsageGate::Ready,
-        ClaudeCredits::Available => UsageGate::BlockCreditsAvailable,
-        ClaudeCredits::Unknown => UsageGate::BlockUnverified,
+    UsageGate::Ready
+}
+
+/// Separate an owner's explicitly account-bound confirmation from the
+/// provider's observed state. Unlike general permission to run, it cannot
+/// transfer to a new account or override observed available credits.
+pub fn claude_attested_usage_gate(
+    usage: &crate::claude_cli::CliUsage,
+    reported_account: &LocalSessionId,
+    selected_account: &LocalSessionId,
+    confirmed_credits_off_for: Option<&LocalSessionId>,
+    observed_credits: ClaudeCredits,
+    read_at: i64,
+    now: i64,
+) -> UsageGate {
+    let account_matches = reported_account == selected_account;
+    if observed_credits == ClaudeCredits::Unknown
+        && confirmed_credits_off_for == Some(reported_account)
+    {
+        // The account-bound confirmation substitutes only for missing
+        // billing evidence. Account match, freshness and quotas still apply.
+        return claude_quota_gate(usage, account_matches, read_at, now);
     }
+    claude_usage_gate(usage, account_matches, observed_credits, read_at, now)
 }
 
 /// Exact installed-runtime candidate profile compared with a loopback-only
@@ -337,6 +373,38 @@ mod tests {
         assert_eq!(
             claude_usage_gate(&included, true, ClaudeCredits::DisabledByProvider, 100, 101),
             UsageGate::Ready
+        );
+    }
+
+    #[test]
+    fn owner_credit_confirmation_is_bound_to_one_account_and_never_overrides_available_credits() {
+        let usage = crate::claude_cli::parse(
+            br#"{"schema":1,"windows":["Current session: 10% used","Current week (all models): 50% used"]}"#,
+        ).unwrap();
+        let selected = account_scope(Provider::Claude, "selected@example.com").unwrap();
+        let other = account_scope(Provider::Claude, "other@example.com").unwrap();
+        let gate = |reported, attestation, credit, now| {
+            claude_attested_usage_gate(&usage, reported, &selected, attestation, credit, 100, now)
+        };
+        assert_eq!(
+            gate(&selected, Some(&selected), ClaudeCredits::Unknown, 101),
+            UsageGate::Ready
+        );
+        assert_eq!(
+            gate(&other, Some(&selected), ClaudeCredits::Unknown, 101),
+            UsageGate::BlockIdentity
+        );
+        assert_eq!(
+            gate(&selected, Some(&other), ClaudeCredits::Unknown, 101),
+            UsageGate::BlockUnverified
+        );
+        assert_eq!(
+            gate(&selected, Some(&selected), ClaudeCredits::Available, 101),
+            UsageGate::BlockCreditsAvailable
+        );
+        assert_eq!(
+            gate(&selected, Some(&selected), ClaudeCredits::Unknown, 161),
+            UsageGate::BlockUnverified
         );
     }
 
