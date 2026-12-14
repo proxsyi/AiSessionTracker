@@ -122,7 +122,11 @@ public struct CodexTerminalProfileConnectView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(hasProfile ? "Dedicated profile connected." : "Connect the separate profile used only for pings.")
                 HStack {
-                    Button(hasProfile ? "Reconnect" : "Connect Codex") { showing = true }
+                    Button(hasProfile ? "Reconnect" : "Connect Codex") {
+                        // Stop a scheduled slot while the user is replacing its account.
+                        onAccountChange()
+                        showing = true
+                    }
                     if hasProfile {
                         Button("Disconnect") {
                             onAccountChange()
