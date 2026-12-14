@@ -93,22 +93,22 @@ fn parse_windows(windows: Vec<String>) -> Result<CliUsage, ParseError> {
         weekly: None,
     };
     for line in windows {
-        let (target, rest) = if let Some(rest) = line.strip_prefix("Current session: ") {
-            (&mut result.session, rest)
+        let (target, rest, session) = if let Some(rest) = line.strip_prefix("Current session: ") {
+            (&mut result.session, rest, true)
         } else if let Some(rest) = line.strip_prefix("Current week (all models): ") {
-            (&mut result.weekly, rest)
+            (&mut result.weekly, rest, false)
         } else {
             return Err(ParseError::Window);
         };
         if target.is_some() {
             return Err(ParseError::Duplicate);
         }
-        *target = Some(parse_window(rest)?);
+        *target = Some(parse_window(rest, session)?);
     }
     Ok(result)
 }
 
-fn parse_window(line: &str) -> Result<Window, ParseError> {
+fn parse_window(line: &str, session: bool) -> Result<Window, ParseError> {
     let mut parts = line.split(" · ");
     let usage = parts.next().unwrap_or_default();
     let used = usage.strip_suffix("% used").ok_or(ParseError::Window)?;
@@ -122,6 +122,7 @@ fn parse_window(line: &str) -> Result<Window, ParseError> {
         .ok_or(ParseError::Window)?;
     let mut reset_label = None;
     let mut saw_day = false;
+    let mut saw_elapsed = false;
     for part in parts {
         if let Some(label) = part.strip_prefix("resets ") {
             if reset_label.is_some() || !valid_reset_label(label) {
@@ -132,10 +133,12 @@ fn parse_window(line: &str) -> Result<Window, ParseError> {
             .strip_prefix("day ")
             .and_then(|p| p.strip_suffix(" of 7"))
         {
-            if saw_day || !matches!(day.parse::<u8>(), Ok(1..=7)) {
+            if session || saw_day || !matches!(day.parse::<u8>(), Ok(1..=7)) {
                 return Err(ParseError::Window);
             }
             saw_day = true;
+        } else if session && !saw_elapsed && valid_session_elapsed(part) {
+            saw_elapsed = true;
         } else {
             return Err(ParseError::Window);
         }
@@ -144,6 +147,31 @@ fn parse_window(line: &str) -> Result<Window, ParseError> {
         used_percent,
         reset_label,
     })
+}
+
+// The CLI can include elapsed time beside a five-hour session percentage.
+// It is display-only: never synthesize capacity or a reset from this detail.
+fn valid_session_elapsed(detail: &str) -> bool {
+    let Some(elapsed) = detail.strip_suffix(" of 5h") else {
+        return false;
+    };
+    fn number(token: &str, unit: char, max: u16) -> Option<u16> {
+        let digits = token.strip_suffix(unit)?;
+        if digits.len() > 3
+            || digits.starts_with('0') && digits.len() > 1
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        digits.parse::<u16>().ok().filter(|v| *v <= max)
+    }
+    if let Some((hours, minutes)) = elapsed.split_once(' ') {
+        return match (number(hours, 'h', 5), number(minutes, 'm', 59)) {
+            (Some(h), Some(m)) => h * 60 + m <= 300,
+            _ => false,
+        };
+    }
+    number(elapsed, 'm', 300).is_some() || number(elapsed, 'h', 5).is_some()
 }
 
 fn valid_reset_label(label: &str) -> bool {
@@ -210,6 +238,27 @@ mod tests {
     }
 
     #[test]
+    fn ignores_valid_five_hour_elapsed_display_without_changing_reset() {
+        for elapsed in ["8m", "1h 8m", "5h", "300m"] {
+            let session = format!(
+                "Current session: 20% used · {elapsed} of 5h · resets Dec 14 at 9pm (America/New_York)"
+            );
+            let actual = parse(&raw(&[
+                &session,
+                "Current week (all models): 3% used · resets Dec 21 at 4pm (America/New_York)",
+            ]))
+            .unwrap();
+            let session = actual.session.unwrap();
+            assert_eq!(session.used_percent, 20);
+            assert_eq!(
+                session.reset_label.as_deref(),
+                Some("Dec 14 at 9pm (America/New_York)")
+            );
+            assert_eq!(actual.weekly.unwrap().used_percent, 3);
+        }
+    }
+
+    #[test]
     fn partial_read_is_partial_not_zero() {
         let actual = parse(&raw(&["Current session: 17% used · resets 11:45am (UTC)"])).unwrap();
         assert_eq!(actual.session.unwrap().used_percent, 17);
@@ -223,6 +272,15 @@ mod tests {
             "Current session: +1% used",
             "Current session: 5% remaining",
             "Current session: 5% used · costs $12",
+            "Current session: 5% used · 8m of 6h",
+            "Current session: 5% used · 301m of 5h",
+            "Current session: 5% used · 1h 60m of 5h",
+            "Current session: 5% used · 5h 1m of 5h",
+            "Current session: 5% used · 8m of 5h · 8m of 5h",
+            "Current session: 5% used · +8m of 5h",
+            "Current session: 5% used · 08m of 5h",
+            "Current session: 5% used · 1h  8m of 5h",
+            "Current week (all models): 5% used · 8m of 5h",
             "Current session: 5% used · resets 17pm (UTC)",
             "Current session: 5% used · resets 11:80am (UTC)",
             "Current session: 5% used · resets soon",
@@ -250,12 +308,21 @@ mod readiness_tests {
             "schema": 1,
             "accountScope": "8e3177ba-d45d-4ced-8ffe-37183fb4e574",
             "toolFree": true,
-            "windows": ["Current session: 0% used","Current week (all models): 100% used"]
+            "windows": ["Current session: 20% used · 8m of 5h · resets Dec 14 at 9pm (America/New_York)","Current week (all models): 100% used"]
         });
         let decode = |input: &serde_json::Value| parse_ping_readiness(input.to_string().as_bytes());
         assert_eq!(
             decode(&fixture).unwrap().usage.weekly.unwrap().used_percent,
             100
+        );
+        assert_eq!(
+            decode(&fixture)
+                .unwrap()
+                .usage
+                .session
+                .unwrap()
+                .used_percent,
+            20
         );
         fixture["toolFree"] = json!(false);
         assert!(decode(&fixture).is_err());

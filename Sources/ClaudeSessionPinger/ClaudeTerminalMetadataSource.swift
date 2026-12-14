@@ -5,13 +5,14 @@ import GPTTrackerFeature
 /// CLI and the bundled, read-only SDK bridge; no website credentials.
 enum ClaudeTerminalMetadataSource {
     enum Failure: LocalizedError {
-        case missingCLI, missingSupport, unavailable
+        case missingCLI, missingSupport, unavailable, unsupportedUsage
 
         var errorDescription: String? {
             switch self {
             case .missingCLI: "Install Claude Code, then sign in through its CLI."
             case .missingSupport: "The Claude CLI reader is missing from this build."
-            case .unavailable: "Claude usage unavailable. Check your Claude Code sign-in and retry."
+            case .unavailable: "Could not read Claude usage through Claude Code. Check its CLI connection and retry."
+            case .unsupportedUsage: "Claude Code returned usage in a format Session Tracker couldn’t verify."
             }
         }
     }
@@ -41,9 +42,14 @@ enum ClaudeTerminalMetadataSource {
               FileManager.default.isExecutableFile(atPath: parser) else { throw Failure.missingSupport }
         var raw = try await metadata("usage")
         let additional = decodeAdditionalWeekly(raw.removeValue(forKey: "additional_weekly"))
-        let checked = try await CodexRustBridge.readLocalJSON(
-            executable: parser, arguments: [], stdin: JSONSerialization.data(withJSONObject: raw)
-        )
+        let checked: [String: Any]
+        do {
+            checked = try await CodexRustBridge.readLocalJSON(
+                executable: parser, arguments: [], stdin: JSONSerialization.data(withJSONObject: raw)
+            )
+        } catch {
+            throw Failure.unsupportedUsage
+        }
         var snapshot = try decodeUsage(checked, now: Date())
         snapshot.additionalWeekly = additional
         return snapshot
