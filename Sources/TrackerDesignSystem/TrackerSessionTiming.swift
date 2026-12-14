@@ -39,6 +39,8 @@ public enum TrackerSessionTiming {
 @MainActor
 public final class TrackerDailyScheduler {
     public var onFire: (() -> Void)?
+    /// Exposes the original scheduled time, even if a sleeping Mac wakes late.
+    public var onFireSlot: ((Date) -> Void)?
     public var onNextFireDateChange: ((Date?) -> Void)?
     public private(set) var nextFireDate: Date?
     private let timer = TrackerInvalidatingTimer()
@@ -75,7 +77,10 @@ public final class TrackerDailyScheduler {
         // Advance the countdown before network work, even if that work is
         // skipped because another ping already owns execution.
         schedule(slots: slots)
-        if isDue { onFire?() }
+        if isDue {
+            onFireSlot?(due)
+            onFire?()
+        }
     }
 
     public func stop() { schedule(slots: []) }
