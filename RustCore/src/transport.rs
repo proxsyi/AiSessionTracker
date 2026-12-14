@@ -35,8 +35,8 @@
 //! - Lines over [`MAX_LINE_BYTES`] are rejected before parsing.
 //! - Duplicate or unknown top-level keys are rejected (manual visitor;
 //!   derived structs would also catch duplicates, but the explicit
-//!   visitor keeps the rule obvious and total). Only `id`, `method`,
-//!   `params`, `result`, `error` may appear.
+//!   visitor keeps the rule obvious and total). A notification may also
+//!   carry the CLI's optional unsigned `emittedAtMs` timestamp.
 //! - `id` must be an integer (this crate issues integer ids only):
 //!   string/float/null ids are malformed.
 //! - Exactly one outcome per line: `id` requires exactly one of
@@ -86,12 +86,13 @@ pub fn initialized_notification() -> String {
         .expect("serializing a constructed Value cannot fail")
 }
 
-/// `account/read` request. `params` omitted (schema-valid:
-/// `GetAccountParams` has only the optional `refreshToken`, which
-/// this route never requests — no token refresh side effects).
+/// `account/read` requires a params object on the installed CLI.
+/// Explicitly disable token refresh for the read-only probe.
 pub fn account_read_request(id: i64) -> String {
-    serde_json::to_string(&json!({"id": id, "method": "account/read"}))
-        .expect("serializing a constructed Value cannot fail")
+    serde_json::to_string(&json!({
+        "id": id, "method": "account/read", "params": {"refreshToken": false},
+    }))
+    .expect("serializing a constructed Value cannot fail")
 }
 
 /// `account/login/start` request for the supported ChatGPT device-code flow.
@@ -284,6 +285,7 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                 let mut seen_id = false;
                 let mut seen_method = false;
                 let mut seen_params = false;
+                let mut seen_emitted_at_ms = false;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "id" => {
@@ -307,6 +309,13 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                             seen_params = true;
                             probe.params = map.next_value::<Option<Value>>()?;
                         }
+                        "emittedAtMs" => {
+                            if seen_emitted_at_ms {
+                                return Err(de::Error::custom("duplicate notification timestamp"));
+                            }
+                            seen_emitted_at_ms = true;
+                            map.next_value::<u64>()?;
+                        }
                         "result" => {
                             if probe.result.is_some() {
                                 return Err(de::Error::custom("duplicate envelope key `result`"));
@@ -321,6 +330,17 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                         }
                         _ => return Err(de::Error::custom("unknown envelope key")),
                     }
+                }
+                if seen_id && probe.id.is_none() {
+                    return Err(de::Error::custom("null envelope id"));
+                }
+                if seen_emitted_at_ms
+                    && (seen_id
+                        || probe.method.is_none()
+                        || probe.result.is_some()
+                        || probe.error.is_some())
+                {
+                    return Err(de::Error::custom("timestamp outside notification"));
                 }
                 Ok(probe)
             }
@@ -973,10 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn account_read_request_omits_optional_params() {
+    fn account_read_request_requires_params_and_disables_token_refresh() {
         assert_eq!(
             account_read_request(5),
-            "{\"id\":5,\"method\":\"account/read\"}"
+            "{\"id\":5,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}"
         );
     }
 
@@ -1066,6 +1086,29 @@ mod tests {
                 result: json!({"id": 999, "s": "{\"id\":5}"}),
             }
         );
+    }
+
+    #[test]
+    fn accepts_only_one_unsigned_timestamp_and_only_on_a_notification() {
+        assert!(matches!(
+            parse_line(
+                r#"{"method":"remoteControl/status/changed","params":{},"emittedAtMs":1760000000000}"#
+            ),
+            Ok(ParsedLine::Notification { .. })
+        ));
+        for line in [
+            r#"{"id":2,"method":"callback","emittedAtMs":1}"#,
+            r#"{"id":2,"result":{},"emittedAtMs":1}"#,
+            r#"{"method":"notice","emittedAtMs":1,"emittedAtMs":2}"#,
+            r#"{"method":"notice","emittedAtMs":-1}"#,
+            r#"{"method":"notice","emittedAtMs":"1"}"#,
+            r#"{"id":null,"method":"notice","emittedAtMs":1}"#,
+        ] {
+            assert!(
+                matches!(parse_line(line), Err(ParseLineError::Malformed(_))),
+                "{line}"
+            );
+        }
     }
 
     #[test]
