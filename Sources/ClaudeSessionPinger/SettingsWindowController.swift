@@ -30,7 +30,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.terminalPings = terminalPings
         super.init()
         appState.requestShowSettings = { [weak self] in
-            self?.show()
+            self?.showFromPopover()
         }
         appState.closeSettingsWindow = { [weak self] in
             self?.window?.close()
@@ -67,15 +67,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 }
             }
         } else {
-            appState.requestClosePopover?()
-            show()
+            showFromPopover()
         }
+    }
+
+    private func showFromPopover() {
+        appState.requestClosePopover?()
+        // Let AppKit finish the popover's focus handoff before making the
+        // Settings window key. Both the menu button and shortcut use this path.
+        DispatchQueue.main.async { [weak self] in self?.show() }
     }
 
     func show() {
         if let window {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            present(window)
             return
         }
 
@@ -100,15 +105,25 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         newWindow.titlebarAppearsTransparent = true
         newWindow.isOpaque = false
         newWindow.backgroundColor = .clear
-        newWindow.minSize = NSSize(width: 500, height: 700)
+        newWindow.contentMinSize = NSSize(width: 500, height: 420)
+        let visibleHeight = NSScreen.main?.visibleFrame.height ?? 800
+        newWindow.setContentSize(NSSize(width: 520, height: max(420, min(740, visibleHeight - 48))))
         newWindow.isReleasedWhenClosed = false
         Self.configureWindowPresence(newWindow)
         newWindow.delegate = self
         newWindow.center()
         window = newWindow
 
+        present(newWindow)
+    }
+
+    private func present(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        newWindow.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+        // Accessory apps may still be activating after a status-item click.
+        // Ordering regardless keeps the window visible during that handoff.
+        window.orderFrontRegardless()
     }
 
     func windowWillClose(_ notification: Notification) {
