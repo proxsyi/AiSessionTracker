@@ -309,6 +309,15 @@ public final class GPTFeatureState: ObservableObject {
         } catch { return "Verification failed: \(error.localizedDescription)" }
     }
 
+    public var terminalUsageSample: (observedAt: Date?, fiveHourPercent: Int?, weeklyPercent: Int?) {
+        guard terminalMetadataOnly, let usage = appState.usage else { return (nil, nil, nil) }
+        func observedPercent(_ track: GPTUsageTrack?) -> Int? {
+            guard let track else { return nil }
+            return track.isBlocked ? 100 : track.usedPercent
+        }
+        return (usage.fetchedAt, observedPercent(usage.rollingFiveHourTrack), observedPercent(usage.weeklyTrack))
+    }
+
     public var terminalMetadataConnected: Bool { appState.usage?.tracks.isEmpty == false }
     public var terminalMetadataRefreshing: Bool { appState.isRefreshingUsage }
     public var terminalMetadataError: String? { appState.usageError }

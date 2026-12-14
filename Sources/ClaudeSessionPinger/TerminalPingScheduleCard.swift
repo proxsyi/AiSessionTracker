@@ -31,6 +31,11 @@ struct TerminalPingScheduleCard: View {
                         Text("To use the newly selected model, turn this schedule off and enable it again.")
                             .foregroundStyle(.secondary)
                     }
+                    Toggle("Start sessions when available", isOn: Binding(
+                        get: { schedules.autoStartEnabled.contains(provider) },
+                        set: { schedules.setAutoStart(provider, enabled: $0) }
+                    ))
+                    .help("Opt in to extra pings on this verified account, only while the app is open. A scheduled ping within five hours always takes priority.")
                     Button("Turn off") { schedules.disable(provider); creditsOff = false }
                 } else {
                     ForEach($times) { $entry in
