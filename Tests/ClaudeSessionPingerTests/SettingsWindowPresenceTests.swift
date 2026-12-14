@@ -6,6 +6,11 @@ import XCTest
 
 @MainActor
 final class SettingsWindowPresenceTests: XCTestCase {
+    func testTerminalSettingsOnlyOfferClaudeCodexAndSystem() {
+        XCTAssertEqual(CombinedSettingsSection.available(terminalMetadataOnly: true), [.system, .claude, .codex])
+        XCTAssertEqual(CombinedSettingsSection.available(terminalMetadataOnly: false), [.system, .claude, .codex, .chatGPT])
+    }
+
     func testSettingsWindowStaysAboveNormalWindowsWhenMenuBarActivates() {
         let window = NSWindow()
 
