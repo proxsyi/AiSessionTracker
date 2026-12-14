@@ -2,6 +2,8 @@
 
 ## Unreleased: combined CLI build
 
+- Match Claude and Codex usage labels and refresh actions. Retire Claude Code status-line setup from Settings without changing existing terminal configuration.
+
 - Restore the Settings layout and place terminal sign-in, model and schedule controls under each provider. Show next scheduled times from the CLI timers without enabling legacy ping routes.
 - Read Claude Code and Codex usage windows and model catalogs through their installed CLIs without sending prompts.
 - Add separate opt-in daily schedules, account-bound credit confirmation, and an isolated Codex sign-in for the dedicated ping conversation.
