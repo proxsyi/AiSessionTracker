@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 #ifdef TRACKER_CLI_WAKE
-#define HELPER_VERSION "cli-wake-1"
+#define HELPER_VERSION "cli-wake-2"
 #define CLAUDE_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.claude"
 #define CODEX_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.codex"
 #define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerCLI/allowed_uid"
@@ -26,7 +26,7 @@
 
 static void print_usage(void) {
 #ifdef TRACKER_CLI_WAKE
-    fprintf(stderr, "usage: cli-wake-helper version | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex>\n");
+    fprintf(stderr, "usage: cli-wake-helper version | status | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex>\n");
 #else
     fprintf(stderr, "usage: wake-helper version | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex|legacy> | hold <seconds> | sleep\n");
 #endif
@@ -124,6 +124,15 @@ int main(int argc, const char *argv[]) {
         fprintf(stderr, "wake helper rejected this user\n");
         return 77;
     }
+
+#ifdef TRACKER_CLI_WAKE
+    // Read-only probe: reaching this point verifies effective privilege and
+    // that root's registration permits the current real uid.
+    if (argc == 2 && strcmp(argv[1], "status") == 0) {
+        puts("ready");
+        return 0;
+    }
+#endif
 
 #ifndef TRACKER_CLI_WAKE
     if (argc == 2 && strcmp(argv[1], "sleep") == 0) {

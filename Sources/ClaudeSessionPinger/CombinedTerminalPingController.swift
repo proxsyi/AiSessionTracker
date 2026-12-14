@@ -140,15 +140,23 @@ final class CombinedTerminalPingController: ObservableObject {
         wakeEnabled = defaults.bool(forKey: Self.wakeKey) && wakeHelperInstalled
     }
 
-    func installTerminalWakeHelper() async {
+    func installTerminalWakeHelper(
+        installed: () -> Bool = { TerminalWakeSupport.isInstalled },
+        installer: @Sendable @escaping () throws -> Void = { try TerminalWakeSupport.install() }
+    ) async {
         guard available else { return }
+        wakeHelperInstalled = installed()
+        if wakeHelperInstalled { return }
         do {
-            try await Task.detached(priority: .userInitiated) { try TerminalWakeSupport.install() }.value
-            refreshTerminalWakeStatus()
-            wakeStatus = "CLI wake helper installed. Turn on wake support to use it."
+            try await Task.detached(priority: .userInitiated, operation: installer).value
+            wakeHelperInstalled = installed()
+            wakeStatus = wakeHelperInstalled ? "Turn on wake support to use the installed helper."
+                : "The installation returned without a working helper. Try again."
         } catch {
+            wakeHelperInstalled = installed()
             wakeStatus = error.localizedDescription
         }
+        // Installation never arms wake by itself.
     }
 
     func setTerminalWakeEnabled(_ enabled: Bool) {
