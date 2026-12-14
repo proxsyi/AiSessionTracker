@@ -3,6 +3,7 @@
 pub mod account_pin;
 pub mod chatgpt;
 pub mod claude;
+pub mod claude_cli;
 pub mod claude_models;
 pub mod codex;
 pub mod discovery;
