@@ -279,9 +279,11 @@ struct CombinedSettingsView: View {
                     refreshing: appState.isRefreshingUsage, error: appState.usageError,
                     refresh: { await appState.refreshUsage() }
                 )
-                terminalModelPicker("Ping model", choices: appState.observedModels.filter {
-                    !$0.slug.localizedCaseInsensitiveContains("fable")
-                }.map { ($0.slug, $0.title) }, selected: $terminalClaudeModel)
+                terminalModelPicker("Ping model", provider: .claude, choices: appState.observedModels.compactMap {
+                    let id = $0.resolvedModel ?? $0.slug
+                    guard ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix) else { return nil }
+                    return .init(id: $0.slug, title: $0.title, canonicalID: id)
+                }, selected: $terminalClaudeModel)
             } else {
                 terminalCard(
                     name: "Codex", signIn: "codex login",
@@ -290,10 +292,11 @@ struct CombinedSettingsView: View {
                     refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
                     refresh: { await gptFeature.refresh() }
                 )
-                terminalModelPicker("Ping model", choices: gptFeature.terminalModelChoices,
-                                    selected: $terminalCodexModel)
+                terminalModelPicker("Ping model", provider: .codex,
+                    choices: gptFeature.terminalModelChoices.map { .init(id: $0.id, title: $0.title) },
+                    selected: $terminalCodexModel)
             }
-            TrackerSettingsCaption("Choose a model and message to enable a schedule. No web cookie or API key is used.")
+            TrackerSettingsCaption("Models are sorted by expected usage class, lighter first. Actual usage varies by request. Choose a model and message to enable a schedule.")
             if terminalPings.available {
                 if provider == .codex {
                     CodexTerminalProfileConnectView { terminalPings.disable(.codex) }
@@ -314,15 +317,21 @@ struct CombinedSettingsView: View {
         return ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: resolved.hasPrefix) ? resolved : nil
     }
 
-    private func terminalModelPicker(_ label: String, choices: [(id: String, title: String)],
+    private func terminalModelPicker(_ label: String, provider: TerminalModelClassOrder.Provider,
+                                     choices: [TerminalModelClassOrder.Choice],
                                      selected: Binding<String>) -> some View {
-        Picker(label, selection: selected) {
+        let groups = TerminalModelClassOrder.grouped(choices, provider: provider)
+        return Picker(label, selection: selected) {
             Text("Select a model").tag("")
             if !selected.wrappedValue.isEmpty && !choices.contains(where: { $0.id == selected.wrappedValue }) {
                 Text("Saved model unavailable").tag(selected.wrappedValue)
             }
-            ForEach(choices, id: \.id) { option in
-                Text(option.title).tag(option.id)
+            ForEach(groups) { group in
+                Section(group.title) {
+                    ForEach(group.choices) { option in
+                        Text(option.title).tag(option.id)
+                    }
+                }
             }
         }
         .disabled(choices.isEmpty)
@@ -333,10 +342,15 @@ struct CombinedSettingsView: View {
                               refresh: @escaping () async -> Void) -> some View {
         GroupBox(name) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(connected ? "Connected · \(models) detected models" : (error ?? "Not connected"))
+                Text(connected ? "Usage connected · \(models) detected models" : (error ?? "Not connected"))
+                if name == "Codex" {
+                    TrackerSettingsCaption("This is your regular CLI sign-in for usage. Connect Codex below signs in the separate profile used for pings.")
+                }
                 HStack(spacing: 14) {
                     Link("Install CLI", destination: install)
-                    Text(signIn).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    if !connected {
+                        Text(signIn).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
                     Spacer()
                     Button(refreshing ? "Refreshing…" : "Refresh") { Task { await refresh() } }
                         .disabled(refreshing)
