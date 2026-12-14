@@ -137,13 +137,6 @@ struct MenuBarContentView: View {
             countdown: codexPrimaryCountdownText(nextPossible: next),
             secondary: codexSecondaryCountdownText(nextPossible: next)
         ) {
-            if terminalSchedule == nil {
-                Button(codexSessionPinger.isPinging ? "Pinging…" : "Ping now") {
-                    codexSessionPinger.pingNow()
-                }
-                .gptPrimaryButton()
-                .disabled(codexSessionPinger.isPinging || !settings.isConfigured)
-            }
         }
     }
 
@@ -206,12 +199,8 @@ struct MenuBarContentView: View {
             if let error = appState.usageError {
                 Text(error).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Button(appState.isPinging ? "Pinging…" : "Ping shared chat") { appState.pingChatGPT() }
-                    .gptPrimaryButton().disabled(appState.isPinging || !settings.isConfigured)
-                if let status = appState.pingStatus {
-                    Text(status).font(.system(size: 9)).foregroundColor(GPTTheme.textSecondary).lineLimit(2)
-                }
+            if let status = appState.pingStatus {
+                Text(status).font(.system(size: 9)).foregroundColor(GPTTheme.textSecondary).lineLimit(2)
             }
             refreshRow
         }
@@ -240,7 +229,7 @@ struct MenuBarContentView: View {
         var parts: [String] = []
         if track.usedPercent != nil, let valueText = track.valueText { parts.append(valueText) }
         if let remaining = track.remainingText { parts.append(remaining) }
-        if let reset = track.resetsAt { parts.append("Resets \(reset.formatted(date: reset.timeIntervalSinceNow > 86_400 ? .abbreviated : .omitted, time: .shortened))") }
+        if let reset = TrackerUsageResetText.detail(for: track.resetsAt, now: now) { parts.append(reset) }
         if track.isBlocked { parts.append("Currently unavailable") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

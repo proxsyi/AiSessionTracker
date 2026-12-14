@@ -322,10 +322,6 @@ struct SettingsView: View {
                     .gptGlassField()
             }
             HStack {
-                Button(appState.isPinging ? "Pinging…" : "Ping now") {
-                    appState.pingChatGPT(model: pingModel, effort: pingReasoningEffort, message: pingMessage)
-                }
-                    .gptPrimaryButton().disabled(appState.isPinging || !settings.isConfigured)
                 if let pingStatus = appState.pingStatus {
                     Text(pingStatus).font(.system(size: 9)).foregroundColor(GPTTheme.textSecondary)
                 }
