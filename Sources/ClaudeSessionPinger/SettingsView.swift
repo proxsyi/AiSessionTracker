@@ -58,6 +58,7 @@ struct SettingsView: View {
     @State private var showManualKeys = false
     @State private var claudeStatusLineSnapshot: ClaudeCodeStatusLineSnapshot?
     @State private var statusLineExportCopied = false
+    @State private var showOptionalStatusLine = false
 
     init(
         topLeadingInset: CGFloat = 0,
@@ -130,9 +131,10 @@ struct SettingsView: View {
                 )
             }
         }
-        .task(id: "\(selectedTab.wrappedValue.rawValue):\(isActive):\(settings.fixtureOnly)") {
+        .task(id: "\(selectedTab.wrappedValue.rawValue):\(isActive):\(settings.fixtureOnly):\(showOptionalStatusLine)") {
             guard isActive,
                   selectedTab.wrappedValue.rawValue == TrackerSettingsTab.app.rawValue,
+                  (!terminalMode || showOptionalStatusLine),
                   !settings.fixtureOnly else {
                 claudeStatusLineSnapshot = nil
                 return
@@ -201,7 +203,16 @@ struct SettingsView: View {
                 .disabled(terminalMode && !terminalAlerts)
             case .app:
                 settingsCard { appSection }
-                settingsCard { claudeCodeStatusLineSection }
+                if terminalMode {
+                    settingsCard {
+                        DisclosureGroup("Optional: Claude Code terminal status line", isExpanded: $showOptionalStatusLine) {
+                            TrackerSettingsCaption("This exports a local sample from your terminal’s status bar. Your normal Session Tracker usage, alerts, and pings don’t need it.")
+                            claudeCodeStatusLineSection
+                        }
+                    }
+                } else {
+                    settingsCard { claudeCodeStatusLineSection }
+                }
                 if showsUpdateControls {
                     settingsCard { updatesSection }
                 }
