@@ -51,6 +51,8 @@ final class SettingsWindowPresenceTests: XCTestCase {
         XCTAssertTrue(controller.isShowing)
         let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Settings" && $0.isVisible })
         XCTAssertGreaterThanOrEqual(window.contentLayoutRect.height, 420)
+        XCTAssertTrue(window.isOpaque)
+        XCTAssertEqual(window.backgroundColor, .windowBackgroundColor)
     }
 
     func testFocusIsRestoredOnlyForAnUnclickedMenuBarHover() {

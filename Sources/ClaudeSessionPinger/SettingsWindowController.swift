@@ -99,12 +99,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // under the title bar instead of leaving a raw transparent strip
         // with a duplicated title.
         newWindow.titleVisibility = .hidden
-        // Let the system's behind-window glass show through: the SwiftUI
-        // root view draws its own NSVisualEffectView background, so the
-        // window chrome itself must be transparent.
         newWindow.titlebarAppearsTransparent = true
-        newWindow.isOpaque = false
-        newWindow.backgroundColor = .clear
+        // The legacy SwiftUI settings shell supplies its own glass backdrop.
+        // Terminal Settings is a plain scroll view and needs opaque chrome
+        // behind both the scroll view and the traffic-light/titlebar area.
+        newWindow.isOpaque = selection.terminalMetadataOnly
+        newWindow.backgroundColor = selection.terminalMetadataOnly ? .windowBackgroundColor : .clear
         newWindow.contentMinSize = NSSize(width: 500, height: 420)
         let visibleHeight = NSScreen.main?.visibleFrame.height ?? 800
         newWindow.setContentSize(NSSize(width: 520, height: max(420, min(740, visibleHeight - 48))))
