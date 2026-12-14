@@ -1,14 +1,15 @@
-// Narrow metadata bridge. No inference commands are accepted by this entry point.
-import { query } from "@anthropic-ai/claude-agent-sdk";
-import { access, lstat, mkdtemp, rm } from "node:fs/promises";
-import { createHash } from "node:crypto";
+// Narrow bridge to the locally installed official Claude Code CLI.
+import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
+import { access, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join, basename } from "node:path";
 
 const [mode, executable, ...extra] = process.argv.slice(2);
-const allowedModes = new Set(["usage", "models", "ping-check"]);
-const pingCheck = mode === "ping-check";
+const allowedModes = new Set(["usage", "models", "ping-check", "ping-send"]);
+const sending = mode === "ping-send";
+const pingCheck = sending || mode === "ping-check";
 const verifiedClaudeCode = "2.1.346";
 const personalPlans = new Set(["Claude Pro", "Claude Max", "Claude Ultra"]);
 const fail = (code) => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exitCode = 1; };
@@ -39,30 +40,97 @@ async function managedConfigPresent() {
   return false;
 }
 
+const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const fullModelId = value => typeof value === "string" && /^claude-(haiku|sonnet|opus)-[0-9a-z.-]{2,85}$/.test(value);
+
+async function sendRequest() {
+  let length = 0;
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    if (length > 4096) return null;
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const keys = new Set(["accountScope", "model", "effort", "sessionId", "workspace", "creditsOffConfirmed", "scheduledAt"]);
+  if (!value || Object.keys(value).some(key => !keys.has(key))
+      || !uuid(value.accountScope) || !fullModelId(value.model)
+      || (value.effort != null && !["low", "medium", "high", "xhigh", "max"].includes(value.effort))
+      || (value.sessionId != null && !uuid(value.sessionId))
+      || value.creditsOffConfirmed !== true || !Number.isSafeInteger(value.scheduledAt)
+      || !freshSlot(value.scheduledAt) || typeof value.workspace !== "string" || !isAbsolute(value.workspace)) return null;
+  const folder = await lstat(value.workspace);
+  if (!folder.isDirectory() || (folder.mode & 0o777) !== 0o700 || await realpath(value.workspace) !== value.workspace) return null;
+  // The dedicated directory is intentionally empty. Local and ancestor
+  // project settings are excluded and no attached files are necessary.
+  for (const name of [".git", ".claude", "CLAUDE.md", "AGENTS.md"]) {
+    try { await lstat(join(value.workspace, name)); return null; } catch (error) {
+      if (error.code !== "ENOENT") return null;
+    }
+  }
+  return value;
+}
+
+function freshSlot(value) {
+  const age = Math.floor(Date.now() / 1000) - value;
+  return age >= 0 && age <= 120;
+}
+
+function includesCreditUse(result) {
+  return result.split(/\r?\n/).some(line =>
+    /^\s*(?:extra usage|usage credits|overage)(?:\s*:|\s+(?:on|enabled|active|in use|used)\b)/i.test(line)
+      && !/^\s*(?:extra usage|usage credits|overage)\s*:\s*(?:off|disabled)\s*$/i.test(line));
+}
+
+function terminalQuota(windows) {
+  const values = windows.map(line => /^(Current session|Current week \(all models\)): ([0-9]{1,3})% used(?: · [^\r\n]+)?$/.exec(line));
+  if (values.some(value => value && Number(value[2]) === 100)) return "skipped_limit";
+  if (values.length !== 2 || values.some(value => !value || Number(value[2]) > 99)
+      || new Set(values.map(value => value[1])).size !== 2) return "blocked_preflight";
+  return null;
+}
+
 async function run() {
   if (!allowedModes.has(mode) || !executable || !isAbsolute(executable)
       || basename(executable) !== "claude" || extra.length) return fail("invalid_request");
   try { await access(executable, constants.X_OK); } catch { return fail("cli_missing"); }
   if (pingCheck && await managedConfigPresent()) return fail("managed_configuration");
 
-  const cwd = await mkdtemp(join(tmpdir(), "session-tracker-claude-"));
+  let request = null;
+  if (sending) {
+    try { request = await sendRequest(); } catch { return fail("invalid_request"); }
+    if (!request) return fail("invalid_request");
+  }
+  const cwd = request?.workspace ?? await mkdtemp(join(tmpdir(), "session-tracker-claude-"));
+  const exactSession = request ? request.sessionId ?? randomUUID() : null;
+  if (request?.sessionId) {
+    try {
+      if (!(await getSessionInfo(exactSession, { dir: cwd }))) return fail("blocked_session");
+    } catch { return fail("blocked_session"); }
+  }
   const controller = new AbortController();
   let release;
   const latch = new Promise(resolve => { release = resolve; });
+  let releasePing;
+  const pingLatch = new Promise(resolve => { releasePing = resolve; });
   const input = async function* () {
-    if (await latch) yield {
-      type: "user", message: { role: "user", content: "/usage" },
-      session_id: "", parent_tool_use_id: null,
-    };
+    if (!(await latch)) return;
+    yield { type: "user", message: { role: "user", content: "/usage" },
+      session_id: "", parent_tool_use_id: null };
+    if (request && await pingLatch) {
+      yield { type: "user", message: { role: "user", content: "Reply only OK." },
+        session_id: "", parent_tool_use_id: null };
+    }
   };
-  const timer = setTimeout(() => { release(false); controller.abort(); }, 15000);
+  const timer = setTimeout(() => { release(false); releasePing(false); controller.abort(); }, request ? 50000 : 15000);
+  let releasedPing = false;
   let session;
   try {
     // Do not inherit auth/API keys, gateways, hooks, plugins, or project tools.
     session = query({ prompt: input(), options: {
       pathToClaudeCodeExecutable: executable, cwd, settingSources: [],
       env: { HOME: homedir(), USER: userInfo().username, PATH: "/usr/bin:/bin:/opt/homebrew/bin", TERM: "dumb" },
-      persistSession: false, tools: [], skills: [], strictMcpConfig: true, mcpServers: {},
+      persistSession: request !== null, tools: [], skills: [], strictMcpConfig: true, mcpServers: {},
       settings: pingCheck ? { disableAllHooks: true, disableClaudeAiConnectors: true } : { disableAllHooks: true },
       settingsDelivery: "initialize",
       ...(pingCheck ? {
@@ -70,6 +138,11 @@ async function run() {
         permissionMode: "dontAsk",
         canUseTool: async () => ({ behavior: "deny", message: "Tools are disabled for this check." }),
         systemPrompt: "This session is only for a short subscription ping. Never take actions.",
+      } : {}),
+      ...(request ? {
+        model: request.model,
+        ...(request.effort ? { effort: request.effort } : {}),
+        ...(request.sessionId ? { resume: exactSession } : { sessionId: exactSession }),
       } : {}),
       abortController: controller,
     }});
@@ -96,6 +169,12 @@ async function run() {
     if (pingCheck && (!scope || (await session.initializationResult()).settings_applied !== true)) {
       return fail("unverified_initialization");
     }
+    if (request && scope !== request.accountScope) return fail("blocked_account");
+    if (request) {
+      const catalog = await session.supportedModels();
+      if (!catalog.some(row => (row.resolvedModel ?? row.value) === request.model
+        && (!request.effort || row.supportedEffortLevels?.includes(request.effort)))) return fail("blocked_model");
+    }
     const commands = await session.supportedCommands();
     const usage = commands.filter(c => c.name === "usage");
     if (usage.length !== 1 || usage[0].builtin !== true) return fail("usage_command_unavailable");
@@ -103,7 +182,8 @@ async function run() {
     let toolFree = false;
     for await (const event of session) {
       if (pingCheck && event.type === "system" && event.subtype === "init") {
-        if (toolFree || event.claude_code_version !== verifiedClaudeCode
+        if ((request && (event.session_id !== exactSession || event.model !== request.model))
+          || event.claude_code_version !== verifiedClaudeCode
           || event.apiKeySource !== "none" || event.permissionMode !== "dontAsk"
           || !Array.isArray(event.tools) || event.tools.length !== 0
           || !Array.isArray(event.mcp_servers) || event.mcp_servers.length !== 0) {
@@ -111,9 +191,19 @@ async function run() {
         }
         toolFree = true;
       }
+      if (event.type === "assistant" && event.message?.content?.some(part => part.type === "tool_use")) {
+        return fail(releasedPing ? "delivery_unknown" : "unverified_tool_or_auth_isolation");
+      }
       if (event.type !== "result") continue;
+      if (releasedPing) {
+        if (event.subtype !== "success" || event.is_error || event.session_id !== exactSession
+          || event.num_turns !== 1 || event.permission_denials?.length !== 0
+          || typeof event.result !== "string" || !event.result.trim()) return fail("delivery_unknown");
+        process.stdout.write(JSON.stringify({ status: "delivered", sessionId: exactSession }) + "\n");
+        return;
+      }
       if (pingCheck && !toolFree) return fail("unverified_tool_or_auth_isolation");
-      if (event.subtype !== "success" || event.num_turns !== 0 || event.total_cost_usd !== 0
+      if (event.subtype !== "success" || event.num_turns !== 0 || (!request?.sessionId && event.total_cost_usd !== 0)
         || event.usage?.input_tokens !== 0 || event.usage?.output_tokens !== 0
         || typeof event.result !== "string" || event.result.length > 64_000) return fail("usage_not_read_only");
       // Drop local session analytics, which can include paths and content.
@@ -122,19 +212,33 @@ async function run() {
       if (!windows.length || windows.length > 2 || windows.some(line => line.length > 220)) {
         return fail("unexpected_usage_format");
       }
+      if (request) {
+        const reason = terminalQuota(windows);
+        if (reason === "skipped_limit") {
+          process.stdout.write(JSON.stringify({ status: reason }) + "\n");
+          return;
+        }
+        if (reason || includesCreditUse(event.result) || !freshSlot(request.scheduledAt)) {
+          return fail(reason ?? "blocked_preflight");
+        }
+        releasedPing = true;
+        releasePing(true);
+        continue;
+      }
       process.stdout.write(JSON.stringify(pingCheck
         ? { schema: 1, accountScope: scope, windows, toolFree: true }
         : { schema: 1, windows }) + "\n");
       return;
     }
-    return fail("usage_result_missing");
+    return fail(releasedPing ? "delivery_unknown" : "usage_result_missing");
   } catch {
-    return fail(controller.signal.aborted ? "timeout" : "connection_unavailable");
+    return fail(releasedPing ? "delivery_unknown" : controller.signal.aborted ? "timeout" : "connection_unavailable");
   } finally {
     release(false);
+    releasePing(false);
     session?.close();
     clearTimeout(timer);
-    await rm(cwd, { recursive: true, force: true });
+    if (!request) await rm(cwd, { recursive: true, force: true });
   }
 }
 await run();
