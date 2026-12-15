@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased: combined CLI build
+## CLI Preview 0.2.0 beta 1 (2026-12-15)
+
+Source-only prerelease. Session Tracker 0.1.7 remains the current signed and notarized download.
 
 - Remove the redundant unavailable suffix from blocked Codex percentage rows, keeping their reset and red percentage.
 
@@ -21,7 +23,7 @@
 - Offer dedicated Codex browser sign-in without a device code, group models by usage class, and edit active daily ping times in place.
 - Restore the native Ping editor for both providers, use only reported model efforts, remove the separate credits checkbox, and add opt-in visibility control for newly discovered Claude limits.
 
-Live scheduled sends, physical wake, and a notarized public release remain unverified.
+Add a verified installed state for the optional CLI wake helper and accept elapsed-time reset labels reported by Claude Code. Live scheduled sends, physical wake, and public distribution of this CLI build remain unverified.
 
 ## v0.1.7
 
