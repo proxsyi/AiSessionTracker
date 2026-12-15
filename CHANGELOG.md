@@ -1,5 +1,9 @@
 # Changelog
 
+## CLI Preview 0.2.0 beta 1 (2026-12-15) — source only
+
+- [Claude Code and Codex CLI prerelease](https://github.com/proxsyi/AiSessionTracker/releases/tag/cli-v0.2.0-beta.1). This preview is not an in-app update or a notarized installer. Stable remains 0.1.7.
+
 ## v0.1.7
 
 - Skip Claude, Codex, and ChatGPT pings when that provider's reported allowance is exhausted; refresh usage limits before sending.
