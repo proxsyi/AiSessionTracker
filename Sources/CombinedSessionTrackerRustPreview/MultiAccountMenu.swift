@@ -615,38 +615,89 @@ struct MultiAccountMenuBridge {
 
 // MARK: - Fixture usage readings for the preview
 
-/// Caller-supplied fixture usage readings only — accounts themselves now
-/// come from the persisted [`MultiAccountStore`], not a fixture list, so
-/// adding a profile through the UI is real profile management, not a
-/// relabeled fixture. A profile with no matching reading here is shown
-/// honestly as Unavailable, never a false 0%.
+/// Caller-supplied fixture usage readings only — accounts themselves come
+/// from the persisted [`MultiAccountStore`], not a fixture list, so adding
+/// a profile through the UI is real profile management, not a relabeled
+/// fixture. Every profile actually present gets its own deterministic
+/// reading keyed by its own id and current auth state — not one hardcoded
+/// stand-in account — so Combined/Specific resolution and the exclusion
+/// reasons it reports are genuinely exercised across however many
+/// accounts the user has actually added or migrated, the same way real
+/// per-account readings would arrive. A profile with no matching reading
+/// is shown honestly as Unavailable, never a false 0%.
 enum MultiAccountFixtures {
-    static func readings(for provider: MultiAccountProvider) -> [MultiAccountReading] {
+    static func readings(for provider: MultiAccountProvider, accounts: [MultiAccountProfile]) -> [MultiAccountReading] {
+        accounts.flatMap { windows(for: $0, provider: provider) }
+    }
+
+    private static func windows(for profile: MultiAccountProfile, provider: MultiAccountProvider) -> [MultiAccountReading] {
         let prefix = provider.rawValue
-        return [
-            MultiAccountReading(
-                accountId: "\(prefix):migrated-default", window: .fiveHour, scope: "\(prefix):five_hour:v1",
-                usedPercent: 24, totalCapacity: nil, resetsAtUnix: 1_797_009_000,
-                freshness: .fresh, refreshFailed: false
-            ),
-            MultiAccountReading(
-                accountId: "\(prefix):migrated-default", window: .weekly, scope: "\(prefix):weekly:v1",
-                usedPercent: 40, totalCapacity: nil, resetsAtUnix: 1_797_600_000,
-                freshness: .fresh, refreshFailed: false
-            )
-        ]
+        let seed = stableSeed(profile.id)
+        let fiveHourPercent = Double(5 + seed % 80)
+        let weeklyPercent = Double(5 + (seed / 7) % 80)
+        let baseNow: Int64 = 1_797_000_000
+        let fiveHourReset = baseNow + 3_600 * Int64(1 + seed % 5)
+        let weeklyReset = baseNow + 86_400 * Int64(1 + seed % 6)
+
+        switch profile.authState {
+        case .signedIn:
+            return [
+                MultiAccountReading(accountId: profile.id, window: .fiveHour, scope: "\(prefix):five_hour:v1",
+                                     usedPercent: fiveHourPercent, totalCapacity: nil, resetsAtUnix: fiveHourReset,
+                                     freshness: .fresh, refreshFailed: false),
+                MultiAccountReading(accountId: profile.id, window: .weekly, scope: "\(prefix):weekly:v1",
+                                     usedPercent: weeklyPercent, totalCapacity: nil, resetsAtUnix: weeklyReset,
+                                     freshness: .fresh, refreshFailed: false)
+            ]
+        case .failed:
+            // A real failed refresh: the account has a last-known reading
+            // shape but the current attempt failed, so it must be
+            // excluded as refreshFailed rather than silently combined.
+            return [
+                MultiAccountReading(accountId: profile.id, window: .fiveHour, scope: "\(prefix):five_hour:v1",
+                                     usedPercent: fiveHourPercent, totalCapacity: nil, resetsAtUnix: fiveHourReset,
+                                     freshness: .fresh, refreshFailed: true),
+                MultiAccountReading(accountId: profile.id, window: .weekly, scope: "\(prefix):weekly:v1",
+                                     usedPercent: weeklyPercent, totalCapacity: nil, resetsAtUnix: weeklyReset,
+                                     freshness: .fresh, refreshFailed: true)
+            ]
+        case .stub, .signedOut:
+            // Nothing to read yet: report unknown freshness honestly
+            // instead of fabricating a 0% or a fresh-looking reading for
+            // an account with no real session.
+            return [
+                MultiAccountReading(accountId: profile.id, window: .fiveHour, scope: "\(prefix):five_hour:v1",
+                                     usedPercent: nil, totalCapacity: nil, resetsAtUnix: nil,
+                                     freshness: .unknown, refreshFailed: false),
+                MultiAccountReading(accountId: profile.id, window: .weekly, scope: "\(prefix):weekly:v1",
+                                     usedPercent: nil, totalCapacity: nil, resetsAtUnix: nil,
+                                     freshness: .unknown, refreshFailed: false)
+            ]
+        }
+    }
+
+    /// Stable only within one process run (`Hasher` is seeded per
+    /// launch), which is all this needs: the same account keeps the same
+    /// fixture percentage for as long as the preview stays open, without
+    /// the whole provider sharing one literal constant.
+    private static func stableSeed(_ id: String) -> Int {
+        var hasher = Hasher()
+        hasher.combine(id)
+        return abs(hasher.finalize())
     }
 }
 
 // MARK: - View
 
-/// Self-contained multi-account section. Added beneath the existing
-/// single-provider usage card; it never reads or writes the existing
-/// `provider`/`scenario` picker state above it. Owns its own persisted
-/// store file, loaded once and updated atomically after every mutation.
+/// Self-contained multi-account section. Added beneath the main usage
+/// card; its `store` is a binding onto the same [`MultiAccountStore`]
+/// that drives the main card above (see `RustPreviewRootView`), so an
+/// add/remove/select/migrate here updates the real displayed usage, not
+/// just this section's own list — this is the actual wiring, not two
+/// independent demos sharing a screen.
 struct MultiAccountMenuSection: View {
     @State private var provider: MultiAccountProvider = .claude
-    @State private var store: MultiAccountStore = .empty
+    @Binding var store: MultiAccountStore
     @State private var fiveHour: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var weekly: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var loadError: String?
@@ -665,10 +716,12 @@ struct MultiAccountMenuSection: View {
     init(
         bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
         storeFile: MultiAccountStoreFile = (try? MultiAccountStoreFile(fileURL: MultiAccountStoreFile.defaultFileURL()))
-            ?? MultiAccountStoreFile(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-account-store-fallback.json"))
+            ?? MultiAccountStoreFile(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-account-store-fallback.json")),
+        store: Binding<MultiAccountStore>
     ) {
         self.bridge = bridge
         self.storeFile = storeFile
+        self._store = store
     }
 
     private var accounts: [MultiAccountProfile] { store.profiles(for: provider) }
@@ -783,7 +836,7 @@ struct MultiAccountMenuSection: View {
         do {
             let result = try await bridge.resolveWindows(
                 provider: provider, accounts: accounts, selection: selection,
-                readings: MultiAccountFixtures.readings(for: provider)
+                readings: MultiAccountFixtures.readings(for: provider, accounts: accounts)
             )
             fiveHour[provider] = result.fiveHour
             weekly[provider] = result.weekly
