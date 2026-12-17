@@ -7,6 +7,19 @@ enum PreviewProvider: String, CaseIterable, Identifiable {
     case chatGPT = "ChatGPT"
 
     var id: String { rawValue }
+
+    /// Claude and Codex have real multi-account identity/combine
+    /// support (`MultiAccountProvider`); ChatGPT does not — it is
+    /// manual-ping-only with no five-hour window, out of scope for the
+    /// multi-account work. `nil` here is what keeps ChatGPT's display
+    /// on the single-provider fixture path unconditionally.
+    var multiAccountProvider: MultiAccountProvider? {
+        switch self {
+        case .claude: return .claude
+        case .codex: return .codex
+        case .chatGPT: return nil
+        }
+    }
 }
 
 struct PreviewMeter: Equatable, Identifiable {

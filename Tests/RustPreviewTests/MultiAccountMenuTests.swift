@@ -364,4 +364,64 @@ final class MultiAccountMenuTests: XCTestCase {
         XCTAssertEqual(replay.outcome?.kind, "alreadyMigrated")
         XCTAssertEqual(replay.store?.profiles(for: .claude).count, 1)
     }
+
+    // MARK: - Production wiring: the main usage card is driven by real accounts
+
+    /// `MultiAccountFixtures.readings` is what the main usage card (not
+    /// just the management section) now resolves through. Every actual
+    /// profile must get its own reading keyed by its own id — not a
+    /// single hardcoded stand-in — and that reading's shape must reflect
+    /// the profile's own auth state honestly: signedIn is fresh and
+    /// eligible, failed is fresh-but-refreshFailed (excluded, not
+    /// combined), stub/signedOut is unknown (no fabricated reading for
+    /// an account with no real session).
+    func testFixtureReadingsAreKeyedToEachRealProfileAndReflectItsOwnAuthStateHonestly() async throws {
+        try requireHelperBuilt()
+        let profiles = [
+            MultiAccountProfile(id: "claude:work", provider: .claude, label: "Work", email: "work@example.com",
+                                 workspaceId: nil, workspaceDisplayName: nil, authState: .signedIn, scheduleOwner: "work-sched"),
+            MultiAccountProfile(id: "claude:broken", provider: .claude, label: "Broken", email: "broken@example.com",
+                                 workspaceId: nil, workspaceDisplayName: nil, authState: .failed, scheduleOwner: "broken-sched"),
+            MultiAccountProfile(id: "claude:new", provider: .claude, label: "New", email: nil,
+                                 workspaceId: nil, workspaceDisplayName: nil, authState: .stub, scheduleOwner: "new-sched")
+        ]
+        let readings = MultiAccountFixtures.readings(for: .claude, accounts: profiles)
+
+        let workReadings = readings.filter { $0.accountId == "claude:work" }
+        XCTAssertEqual(workReadings.count, 2, "one reading per window for a real profile, not a shared stand-in id")
+        XCTAssertTrue(workReadings.allSatisfy { $0.freshness == .fresh && !$0.refreshFailed && $0.usedPercent != nil })
+
+        let brokenReadings = readings.filter { $0.accountId == "claude:broken" }
+        XCTAssertTrue(brokenReadings.allSatisfy { $0.refreshFailed }, "a failed account's reading must be marked refreshFailed, not silently dropped or combined")
+
+        let newReadings = readings.filter { $0.accountId == "claude:new" }
+        XCTAssertTrue(newReadings.allSatisfy { $0.freshness == .unknown && $0.usedPercent == nil }, "a stub account with no real session must not get a fabricated percentage")
+
+        // Feed it through the real combine pipeline exactly like the
+        // main usage card does: the signed-in account contributes, the
+        // failed and stub accounts are excluded with named reasons, and
+        // coverage is reported as partial across all three known
+        // accounts — never silently folded into a misleadingly-full result.
+        let result = try await bridge.resolveWindows(
+            provider: .claude, accounts: profiles, selection: .combined, readings: readings
+        )
+        XCTAssertEqual(result.fiveHour.value.state, .partial, "expected partial coverage with one eligible account out of three known")
+        XCTAssertEqual(result.fiveHour.value.covered, 1)
+        XCTAssertEqual(result.fiveHour.value.total, 3)
+        XCTAssertTrue(result.fiveHour.excluded.contains { $0.accountId == "claude:broken" && $0.reason == "refreshFailed" })
+        XCTAssertTrue(result.fiveHour.excluded.contains { $0.accountId == "claude:new" && $0.reason == "unknown" })
+    }
+
+    /// A profile with no reading at all (not represented by
+    /// `MultiAccountFixtures` for some other provider, or simply not
+    /// covered yet) must resolve Unavailable for that provider rather
+    /// than crash or silently show a 0%.
+    func testFixtureReadingsForAProviderWithNoAccountsYetResolveUnavailableNotZero() async throws {
+        try requireHelperBuilt()
+        let result = try await bridge.resolveWindows(
+            provider: .codex, accounts: [], selection: .combined,
+            readings: MultiAccountFixtures.readings(for: .codex, accounts: [])
+        )
+        XCTAssertEqual(result.fiveHour.value.state, .unavailable, "expected unavailable with zero known accounts")
+    }
 }
