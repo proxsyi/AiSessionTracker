@@ -333,6 +333,17 @@ struct MultiAccountMenuBridge {
     var timeout: TimeInterval
 
     private static let maxOutputBytes = 256 * 1024
+    /// Measured cold-start latency for `ais-multi-account-menu
+    /// --fixture-menu` on this machine: ~120ms on the first call, <10ms
+    /// on every call after (`RustCore/target/release`, 5 runs). This is
+    /// a local, pure-compute, no-network, no-account process — nothing
+    /// like `CodexRustBridge`'s real app-server/network calls, which use
+    /// a 15s timeout for comparison. 5s here is roughly 40x the observed
+    /// worst case: generous headroom for process-spawn jitter under
+    /// load, without leaving the UI waiting for a genuinely stuck
+    /// helper. This has no empirical basis against a real usage source
+    /// — re-measure before this bridge's `--fixture-menu` mode is ever
+    /// backed by anything beyond the preview's own fixture readings.
     static let defaultTimeout: TimeInterval = 5
 
     /// Locate the repository root by walking up from a source file path
@@ -639,6 +650,13 @@ struct MultiAccountMenuSection: View {
     @State private var fiveHour: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var weekly: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var loadError: String?
+    /// Set by the most recent add/rename/remove/select/migrate attempt,
+    /// whether it failed at the process boundary (helper missing, timed
+    /// out, bad output) or was an expected domain rejection (`ok ==
+    /// false`, e.g. duplicate id, unknown profile, schema mismatch).
+    /// Cleared on the next attempt, success or failure, so it never
+    /// shows a stale message after a later action.
+    @State private var mutationError: String?
     @State private var newProfileLabel: String = ""
     @State private var newProfileEmail: String = ""
     let bridge: MultiAccountMenuBridge
@@ -669,6 +687,10 @@ struct MultiAccountMenuSection: View {
                     accountPicker
                     migrationRow
                     addProfileRow
+
+                    if let mutationError {
+                        Text(mutationError).foregroundColor(.red).font(.system(size: 11))
+                    }
 
                     if let loadError {
                         Text("Fixture failed to load: \(loadError)").foregroundColor(.red).font(.system(size: 11))
@@ -775,10 +797,27 @@ struct MultiAccountMenuSection: View {
         try? storeFile.save(nextStore)
     }
 
+    /// Applies one store operation, surfacing any failure — whether a
+    /// process-boundary problem (helper missing, timed out, bad output)
+    /// or an expected domain rejection (`ok == false`) — in
+    /// `mutationError` instead of silently discarding it. Persists and
+    /// clears `mutationError` only on an accepted (`ok == true`) result.
+    private func applyMutation(_ operation: MultiAccountStoreOperation, label: String) async {
+        do {
+            let result = try await bridge.applyStoreOperation(operation, to: store)
+            guard result.ok, let nextStore = result.store else {
+                mutationError = "\(label) failed: \(result.error?.kind ?? "rejected")"
+                return
+            }
+            mutationError = nil
+            persist(nextStore)
+        } catch {
+            mutationError = "\(label) failed: \(error)"
+        }
+    }
+
     private func setSelection(_ tag: String) async {
-        guard let result = try? await bridge.applyStoreOperation(.setSelection(provider: provider, tag: tag), to: store),
-              result.ok, let nextStore = result.store else { return }
-        persist(nextStore)
+        await applyMutation(.setSelection(provider: provider, tag: tag), label: "Selection")
     }
 
     private func migrateLegacy() async {
@@ -786,8 +825,7 @@ struct MultiAccountMenuSection: View {
             provider: provider, email: "owner@example.com", workspaceDisplayName: nil,
             scheduleOwner: "\(provider.rawValue)-legacy-schedule", signedIn: true
         )
-        guard let result = try? await bridge.applyStoreOperation(op, to: store), result.ok, let nextStore = result.store else { return }
-        persist(nextStore)
+        await applyMutation(op, label: "Migration")
     }
 
     private func addProfile(signedIn: Bool) async {
@@ -801,16 +839,15 @@ struct MultiAccountMenuSection: View {
             authState: signedIn ? .signedIn : .signedOut,
             scheduleOwner: "\(id)-schedule", lastRefreshUnix: nil, lastRefreshFailed: false
         )
-        guard let result = try? await bridge.applyStoreOperation(.addProfile(profile), to: store) else { return }
-        guard result.ok, let nextStore = result.store else { return }
-        persist(nextStore)
-        newProfileLabel = ""
-        newProfileEmail = ""
+        await applyMutation(.addProfile(profile), label: "Add account")
+        // Only clear the input fields once the add actually landed.
+        if mutationError == nil {
+            newProfileLabel = ""
+            newProfileEmail = ""
+        }
     }
 
     private func removeProfile(_ id: String) async {
-        guard let result = try? await bridge.applyStoreOperation(.removeProfile(id: id), to: store),
-              result.ok, let nextStore = result.store else { return }
-        persist(nextStore)
+        await applyMutation(.removeProfile(id: id), label: "Remove account")
     }
 }
