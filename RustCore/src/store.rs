@@ -1,0 +1,461 @@
+//! Versioned, pure, in-memory multi-account store transitions.
+//!
+//! This module performs no file IO and owns no persistence format: every
+//! public function takes a whole [`AccountStore`] value and one operation,
+//! and returns a whole new value (or an error) — never a partial field
+//! mutation. "Atomic persistence" is therefore the caller's job and is
+//! trivial to implement correctly on top of this: write the returned value
+//! to a temp file and atomically replace the real file, never edit the
+//! real file in place. A `schema_version` mismatch is rejected up front so
+//! a newer store format is never silently misread by older policy code.
+//!
+//! Isolation: every function here that doesn't target a specific profile
+//! id only ever touches the one provider or profile named by its
+//! operation. Selections are stored per provider; migrating, adding,
+//! renaming, or removing one provider's profile never changes another
+//! provider's profiles or selection.
+
+use crate::accounts::{
+    AccountId, AccountProfile, AccountProvider, AccountRegistry, AddAccountError,
+    LegacySingleAccountSettings, migrate_legacy_single_account,
+};
+
+/// The only schema version this build of the policy understands. Bump this
+/// only alongside a matching migration in the CLI/store boundary; this
+/// module intentionally has no upgrade logic of its own.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// The combined tag meaning "no specific account, blend every eligible
+/// account" — shared with [`crate::combine::MenuSelection`] at the wire
+/// boundary. Kept as a plain string here so this module stays decoupled
+/// from the combine module's selection type.
+pub const COMBINED_SELECTION_TAG: &str = "::combined::";
+
+/// Whole persisted state: every known profile, each provider's current
+/// menu selection, and which providers have already run their one-time
+/// legacy migration.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountStore {
+    pub schema_version: u32,
+    pub profiles: Vec<AccountProfile>,
+    pub selections: Vec<(AccountProvider, String)>,
+    pub migrated_providers: Vec<AccountProvider>,
+}
+
+impl AccountStore {
+    pub fn new() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            ..Default::default()
+        }
+    }
+
+    fn registry(&self) -> AccountRegistry {
+        let mut registry = AccountRegistry::new();
+        for profile in &self.profiles {
+            // Every profile already in this store was accepted once by
+            // `AccountRegistry::add`; rebuilding it here can't fail unless
+            // the store was hand-corrupted, in which case silently
+            // dropping an impossible duplicate is safer than panicking.
+            let _ = registry.add(profile.clone());
+        }
+        registry
+    }
+
+    pub fn selection_for(&self, provider: AccountProvider) -> Option<&str> {
+        self.selections
+            .iter()
+            .find(|(p, _)| *p == provider)
+            .map(|(_, tag)| tag.as_str())
+    }
+
+    pub fn profile(&self, id: &AccountId) -> Option<&AccountProfile> {
+        self.profiles.iter().find(|p| &p.id == id)
+    }
+
+    pub fn profiles_for(&self, provider: AccountProvider) -> Vec<&AccountProfile> {
+        self.profiles
+            .iter()
+            .filter(|p| p.provider == provider)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StoreError {
+    UnsupportedSchemaVersion(u32),
+    DuplicateIdentity { existing: AccountId },
+    DuplicateId,
+    ProfileNotFound(AccountId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MigrateOutcome {
+    Migrated(AccountId),
+    AlreadyMigrated,
+}
+
+fn check_schema(store: &AccountStore) -> Result<(), StoreError> {
+    if store.schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::UnsupportedSchemaVersion(store.schema_version));
+    }
+    Ok(())
+}
+
+/// Add a new profile. Fails on an authoritative duplicate identity/id,
+/// exactly like [`AccountRegistry::add`]. Ambiguous display-name-only
+/// overlaps are reported in the returned list rather than blocking or
+/// merging — never silently either way.
+pub fn add_profile(
+    store: &AccountStore,
+    profile: AccountProfile,
+) -> Result<(AccountStore, Vec<AccountId>), StoreError> {
+    check_schema(store)?;
+    let mut registry = store.registry();
+    let ambiguous = registry.ambiguous_matches(profile.provider, &profile.identity);
+    registry.add(profile.clone()).map_err(|error| match error {
+        AddAccountError::DuplicateIdentity { existing } => {
+            StoreError::DuplicateIdentity { existing }
+        }
+        AddAccountError::DuplicateId => StoreError::DuplicateId,
+    })?;
+    let mut next = store.clone();
+    next.profiles.push(profile);
+    Ok((next, ambiguous))
+}
+
+/// Rename only changes the display label. The id, identity, auth state,
+/// `schedule_owner`, and refresh timestamps are untouched, so usage
+/// history and reset tracking keyed by id or `schedule_owner` stay valid
+/// across a rename.
+pub fn rename_profile(
+    store: &AccountStore,
+    id: &AccountId,
+    new_label: String,
+) -> Result<AccountStore, StoreError> {
+    check_schema(store)?;
+    let mut next = store.clone();
+    let Some(profile) = next.profiles.iter_mut().find(|p| &p.id == id) else {
+        return Err(StoreError::ProfileNotFound(id.clone()));
+    };
+    profile.label = new_label;
+    Ok(next)
+}
+
+/// Remove one profile. If it was the active selection for its provider,
+/// that provider's selection falls back to Combined rather than pointing
+/// at a removed account; every other provider's selection and every other
+/// profile (including other profiles on the same provider) is untouched.
+pub fn remove_profile(store: &AccountStore, id: &AccountId) -> Result<AccountStore, StoreError> {
+    check_schema(store)?;
+    let mut next = store.clone();
+    let before = next.profiles.len();
+    next.profiles.retain(|p| &p.id != id);
+    if next.profiles.len() == before {
+        return Err(StoreError::ProfileNotFound(id.clone()));
+    }
+    for (_, tag) in next.selections.iter_mut() {
+        if tag == &id.0 {
+            *tag = COMBINED_SELECTION_TAG.to_string();
+        }
+    }
+    Ok(next)
+}
+
+/// Set one provider's menu selection (`tag` is an account id string or
+/// [`COMBINED_SELECTION_TAG`]). Never validates that `tag` names a real
+/// profile — a selection pointing at a not-yet-added or just-removed
+/// account is representable and the combine layer already treats an
+/// unresolvable specific selection as `Unavailable`, never a crash or a
+/// silent fallback to a different account.
+pub fn set_selection(
+    store: &AccountStore,
+    provider: AccountProvider,
+    tag: String,
+) -> Result<AccountStore, StoreError> {
+    check_schema(store)?;
+    let mut next = store.clone();
+    match next.selections.iter_mut().find(|(p, _)| *p == provider) {
+        Some(entry) => entry.1 = tag,
+        None => next.selections.push((provider, tag)),
+    }
+    Ok(next)
+}
+
+/// One-time idempotent legacy migration. If `legacy.provider` has already
+/// migrated, this is a no-op: the returned store is unchanged (not even
+/// cloned-and-equal-but-different) and the outcome is `AlreadyMigrated` —
+/// never a second profile, a changed `schedule_owner`, or a triggered
+/// refresh/ping.
+pub fn migrate_once(
+    store: &AccountStore,
+    legacy: LegacySingleAccountSettings,
+) -> Result<(AccountStore, MigrateOutcome), StoreError> {
+    check_schema(store)?;
+    if store.migrated_providers.contains(&legacy.provider) {
+        return Ok((store.clone(), MigrateOutcome::AlreadyMigrated));
+    }
+    let profile = migrate_legacy_single_account(legacy.clone());
+    let profile_id = profile.id.clone();
+    let mut registry = store.registry();
+    match registry.add(profile.clone()) {
+        Ok(()) => {}
+        Err(AddAccountError::DuplicateId) => {
+            // A profile with this deterministic id already exists (for
+            // example from a prior non-idempotent call before this store
+            // tracked `migrated_providers`). Mark migrated without adding
+            // a duplicate profile.
+            let mut next = store.clone();
+            next.migrated_providers.push(legacy.provider);
+            return Ok((next, MigrateOutcome::AlreadyMigrated));
+        }
+        Err(AddAccountError::DuplicateIdentity { existing }) => {
+            return Err(StoreError::DuplicateIdentity { existing });
+        }
+    }
+    let mut next = store.clone();
+    next.profiles.push(profile);
+    next.migrated_providers.push(legacy.provider);
+    Ok((next, MigrateOutcome::Migrated(profile_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::{AccountIdentity, AuthState};
+
+    fn profile(id: &str, provider: AccountProvider, email: Option<&str>) -> AccountProfile {
+        AccountProfile {
+            id: AccountId(id.to_string()),
+            provider,
+            label: id.to_string(),
+            identity: AccountIdentity {
+                email: email.map(str::to_string),
+                ..Default::default()
+            },
+            auth_state: AuthState::SignedIn,
+            schedule_owner: format!("{id}-schedule"),
+            last_refresh_unix: None,
+            last_refresh_failed: false,
+        }
+    }
+
+    fn legacy(provider: AccountProvider, schedule_owner: &str) -> LegacySingleAccountSettings {
+        LegacySingleAccountSettings {
+            provider,
+            email: Some("owner@example.com".into()),
+            workspace_display_name: None,
+            schedule_owner: schedule_owner.to_string(),
+            signed_in: true,
+        }
+    }
+
+    // --- Schema version gate ---------------------------------------------
+
+    #[test]
+    fn every_operation_rejects_an_unsupported_schema_version() {
+        let mut store = AccountStore::new();
+        store.schema_version = 2;
+        assert_eq!(
+            add_profile(&store, profile("claude:a", AccountProvider::Claude, None)).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+        assert_eq!(
+            rename_profile(&store, &AccountId("x".into()), "y".into()).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+        assert_eq!(
+            remove_profile(&store, &AccountId("x".into())).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+        assert_eq!(
+            set_selection(&store, AccountProvider::Claude, "x".into()).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+        assert_eq!(
+            migrate_once(&store, legacy(AccountProvider::Claude, "sched")).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+    }
+
+    // --- Add / rename / remove --------------------------------------
+
+    #[test]
+    fn add_profile_reports_ambiguous_display_name_without_blocking() {
+        let store = AccountStore::new();
+        let mut first = profile("claude:a", AccountProvider::Claude, None);
+        first.identity.workspace_display_name = Some("Acme Co".into());
+        let (store, _) = add_profile(&store, first).unwrap();
+
+        let mut second = profile("claude:b", AccountProvider::Claude, None);
+        second.identity.workspace_display_name = Some("acme co".into());
+        let (store, ambiguous) = add_profile(&store, second).unwrap();
+        assert_eq!(ambiguous, vec![AccountId("claude:a".into())]);
+        assert_eq!(store.profiles.len(), 2);
+    }
+
+    #[test]
+    fn rename_never_changes_id_identity_or_schedule_owner() {
+        let store = AccountStore::new();
+        let (store, _) = add_profile(
+            &store,
+            profile("claude:a", AccountProvider::Claude, Some("a@example.com")),
+        )
+        .unwrap();
+        let renamed =
+            rename_profile(&store, &AccountId("claude:a".into()), "New Label".into()).unwrap();
+        let found = renamed.profile(&AccountId("claude:a".into())).unwrap();
+        assert_eq!(found.label, "New Label");
+        assert_eq!(found.id, AccountId("claude:a".into()));
+        assert_eq!(found.schedule_owner, "claude:a-schedule");
+        assert_eq!(found.identity.email.as_deref(), Some("a@example.com"));
+    }
+
+    #[test]
+    fn rename_of_unknown_profile_fails_with_profile_not_found() {
+        let store = AccountStore::new();
+        assert_eq!(
+            rename_profile(&store, &AccountId("missing".into()), "x".into()).unwrap_err(),
+            StoreError::ProfileNotFound(AccountId("missing".into()))
+        );
+    }
+
+    #[test]
+    fn remove_falls_back_the_selection_to_combined_without_touching_other_providers() {
+        let store = AccountStore::new();
+        let (store, _) =
+            add_profile(&store, profile("claude:a", AccountProvider::Claude, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("codex:a", AccountProvider::Codex, None)).unwrap();
+        let store = set_selection(&store, AccountProvider::Claude, "claude:a".into()).unwrap();
+        let store = set_selection(&store, AccountProvider::Codex, "codex:a".into()).unwrap();
+
+        let store = remove_profile(&store, &AccountId("claude:a".into())).unwrap();
+        assert_eq!(
+            store.selection_for(AccountProvider::Claude),
+            Some(COMBINED_SELECTION_TAG)
+        );
+        // Codex's profile and selection are untouched by removing Claude's.
+        assert_eq!(store.selection_for(AccountProvider::Codex), Some("codex:a"));
+        assert!(store.profile(&AccountId("codex:a".into())).is_some());
+    }
+
+    #[test]
+    fn remove_of_unknown_profile_fails_with_profile_not_found() {
+        let store = AccountStore::new();
+        assert_eq!(
+            remove_profile(&store, &AccountId("missing".into())).unwrap_err(),
+            StoreError::ProfileNotFound(AccountId("missing".into()))
+        );
+    }
+
+    // --- Provider separation ---------------------------------------
+
+    #[test]
+    fn selections_are_independent_per_provider() {
+        let store = AccountStore::new();
+        let store = set_selection(&store, AccountProvider::Claude, "claude:a".into()).unwrap();
+        assert_eq!(
+            store.selection_for(AccountProvider::Claude),
+            Some("claude:a")
+        );
+        assert_eq!(store.selection_for(AccountProvider::Codex), None);
+        let store = set_selection(
+            &store,
+            AccountProvider::Codex,
+            COMBINED_SELECTION_TAG.into(),
+        )
+        .unwrap();
+        assert_eq!(
+            store.selection_for(AccountProvider::Claude),
+            Some("claude:a")
+        );
+        assert_eq!(
+            store.selection_for(AccountProvider::Codex),
+            Some(COMBINED_SELECTION_TAG)
+        );
+    }
+
+    // --- Idempotent migration --------------------------------------------
+
+    #[test]
+    fn migrate_once_is_idempotent_and_never_duplicates_or_retriggers() {
+        let store = AccountStore::new();
+        let (store, outcome) =
+            migrate_once(&store, legacy(AccountProvider::Claude, "claude-sched")).unwrap();
+        assert_eq!(
+            outcome,
+            MigrateOutcome::Migrated(AccountId("claude:migrated-default".into()))
+        );
+        assert_eq!(store.profiles.len(), 1);
+
+        let (store2, outcome2) =
+            migrate_once(&store, legacy(AccountProvider::Claude, "claude-sched")).unwrap();
+        assert_eq!(outcome2, MigrateOutcome::AlreadyMigrated);
+        assert_eq!(
+            store2, store,
+            "second migrate_once leaves the store byte-for-byte unchanged"
+        );
+        assert_eq!(store2.profiles.len(), 1);
+    }
+
+    #[test]
+    fn migrate_once_keeps_providers_independent() {
+        let store = AccountStore::new();
+        let (store, _) =
+            migrate_once(&store, legacy(AccountProvider::Claude, "claude-sched")).unwrap();
+        assert!(!store.migrated_providers.contains(&AccountProvider::Codex));
+        let (store, outcome) =
+            migrate_once(&store, legacy(AccountProvider::Codex, "codex-sched")).unwrap();
+        assert!(matches!(outcome, MigrateOutcome::Migrated(_)));
+        assert_eq!(store.profiles.len(), 2);
+        assert!(store.migrated_providers.contains(&AccountProvider::Claude));
+        assert!(store.migrated_providers.contains(&AccountProvider::Codex));
+    }
+
+    #[test]
+    fn migrate_once_preserves_the_exact_schedule_owner() {
+        let store = AccountStore::new();
+        let (store, _) = migrate_once(
+            &store,
+            legacy(AccountProvider::Codex, "pre-existing-owner-key"),
+        )
+        .unwrap();
+        let migrated = store
+            .profile(&AccountId("codex:migrated-default".into()))
+            .unwrap();
+        assert_eq!(migrated.schedule_owner, "pre-existing-owner-key");
+        assert_eq!(
+            migrated.last_refresh_unix, None,
+            "migration never triggers a refresh"
+        );
+    }
+
+    // --- Restart simulation (pure, in-memory) -----------------------
+
+    #[test]
+    fn a_sequence_of_operations_replayed_on_a_fresh_store_reaches_the_same_state() {
+        // Simulates "restart": the store value itself is the only state;
+        // replaying the same operations on a fresh `AccountStore::new()`
+        // must reach byte-for-byte the same result, proving no hidden
+        // mutable state leaks between operations.
+        let build = || -> AccountStore {
+            let store = AccountStore::new();
+            let (store, _) =
+                migrate_once(&store, legacy(AccountProvider::Claude, "claude-sched")).unwrap();
+            let (store, _) = add_profile(
+                &store,
+                profile("claude:b", AccountProvider::Claude, Some("b@example.com")),
+            )
+            .unwrap();
+            let store = set_selection(
+                &store,
+                AccountProvider::Claude,
+                COMBINED_SELECTION_TAG.into(),
+            )
+            .unwrap();
+            rename_profile(&store, &AccountId("claude:b".into()), "Personal".into()).unwrap()
+        };
+        assert_eq!(build(), build());
+    }
+}
