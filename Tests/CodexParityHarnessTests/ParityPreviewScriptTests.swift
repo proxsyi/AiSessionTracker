@@ -150,10 +150,19 @@ final class ParityPreviewScriptTests: XCTestCase {
 
     func testScriptIsNotReferencedByBuildTestOrReleaseScripts() throws {
         let scripts = root.appendingPathComponent("Scripts")
-        for name in try FileManager.default.contentsOfDirectory(atPath: scripts.path)
-        where name != "run_codex_parity_preview.sh" {
-            let text = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
-            XCTAssertFalse(text.contains("run_codex_parity_preview"), name)
+        let entries = try XCTUnwrap(FileManager.default.enumerator(
+            at: scripts, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+        ))
+        for case let file as URL in entries {
+            // Build-time dependencies are not project-authored scripts.
+            if file.lastPathComponent == "node_modules" {
+                entries.skipDescendants()
+                continue
+            }
+            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  file.lastPathComponent != "run_codex_parity_preview.sh" else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("run_codex_parity_preview"), file.lastPathComponent)
         }
     }
 }

@@ -12,14 +12,36 @@ enum KeychainError: LocalizedError {
     }
 }
 
+struct ClaudeKeychainConfiguration {
+    let service: String
+    let legacyServices: [String]
+
+    init(bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
+        if let bundleIdentifier,
+           bundleIdentifier.hasPrefix("com.proxsyi.sessiontracker."),
+           bundleIdentifier != "com.proxsyi.sessiontracker.appserver-candidate" {
+            let suffix = bundleIdentifier.dropFirst("com.proxsyi.sessiontracker.".count)
+            self.service = "com.proxsyi.claudesessionpinger.\(suffix)"
+            self.legacyServices = []
+        } else if bundleIdentifier == "com.proxsyi.sessiontracker.appserver-candidate" {
+            self.service = "com.proxsyi.claudesessionpinger.appserver-candidate"
+            self.legacyServices = []
+        } else {
+            self.service = "com.proxsyi.claudesessionpinger"
+            self.legacyServices = ["com.cash.claudesessionpinger"]
+        }
+    }
+}
+
 enum KeychainStore {
     struct WebSession: Codable, Equatable {
         var sessionKey: String
         var cookieHeader: String
     }
 
-    private static let service = "com.proxsyi.claudesessionpinger"
-    private static let legacyServices = ["com.cash.claudesessionpinger"]
+    private static let configuration = ClaudeKeychainConfiguration()
+    private static let service = configuration.service
+    private static let legacyServices = configuration.legacyServices
     private static let account = "webSession"
     private static let legacyAccounts = ["sessionKey", "cookieHeader"]
 

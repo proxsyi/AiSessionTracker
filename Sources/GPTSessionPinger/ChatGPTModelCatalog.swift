@@ -69,6 +69,38 @@ struct ChatGPTModelOption: Equatable, Identifiable, Sendable {
     }
 }
 
+struct CodexModelPickerOption: Equatable, Identifiable {
+    enum Availability: Equatable {
+        case discovered
+        case savedButNotDiscovered
+    }
+
+    let slug: String
+    let title: String
+    let availability: Availability
+
+    var id: String { slug }
+    var isSelectable: Bool { availability == .discovered }
+
+    static func make(from models: [ChatGPTModelOption], selectedSlug: String) -> [Self] {
+        var discoveredSlugs = Set<String>()
+        let discovered = models.compactMap { model -> Self? in
+            guard model.isWorkMode,
+                  model.discoveredViaRust,
+                  discoveredSlugs.insert(model.slug).inserted else { return nil }
+            return Self(slug: model.slug, title: model.displayTitle, availability: .discovered)
+        }
+
+        guard !selectedSlug.isEmpty, !discoveredSlugs.contains(selectedSlug) else { return discovered }
+        let saved = Self(
+            slug: selectedSlug,
+            title: ChatGPTModelCatalog.fallbackTitle(for: selectedSlug),
+            availability: .savedButNotDiscovered
+        )
+        return [saved] + discovered
+    }
+}
+
 enum ChatGPTModelCatalog {
     static let lowestUsageModelSlug = "gpt-5-3-mini"
     static let lowestUsageModelTitle = "GPT-5.3 Mini"

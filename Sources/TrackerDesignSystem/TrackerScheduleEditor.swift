@@ -26,10 +26,31 @@ public enum TrackerScheduleRules {
 public struct TrackerScheduleEditor: View {
     @Binding private var slots: [TrackerScheduleTime]
     private let accent: Color
+    private let allowsDistinctTimes: Bool
 
-    public init(slots: Binding<[TrackerScheduleTime]>, accent: Color) {
+    public init(slots: Binding<[TrackerScheduleTime]>, accent: Color, allowsDistinctTimes: Bool = false) {
         _slots = slots
         self.accent = accent
+        self.allowsDistinctTimes = allowsDistinctTimes
+    }
+
+    private var validationMessage: String? {
+        guard allowsDistinctTimes else { return TrackerScheduleRules.validationMessage(slots) }
+        guard (1...8).contains(slots.count) else { return "Choose one to eight daily times." }
+        let minutes = slots.map { $0.hour * 60 + $0.minute }
+        return Set(minutes).count == slots.count ? nil : "Choose a different time on each row."
+    }
+
+    private var nextTime: TrackerScheduleTime? {
+        guard allowsDistinctTimes else { return TrackerScheduleRules.firstAvailableTime(addingTo: slots) }
+        guard slots.count < 8 else { return nil }
+        let last = slots.last.map { $0.hour * 60 + $0.minute } ?? 540
+        let used = Set(slots.map { $0.hour * 60 + $0.minute })
+        for offset in 0..<1440 {
+            let minute = (last + 300 + offset) % 1440
+            if !used.contains(minute) { return .init(hour: minute / 60, minute: minute % 60) }
+        }
+        return nil
     }
 
     public var body: some View {
@@ -48,21 +69,24 @@ public struct TrackerScheduleEditor: View {
                 }
             }
             Button("Add time") {
-                if let next = TrackerScheduleRules.firstAvailableTime(addingTo: slots) { slots.append(next) }
+                if let nextTime { slots.append(nextTime) }
             }
             .buttonStyle(.plain).foregroundColor(accent)
-            .disabled(TrackerScheduleRules.firstAvailableTime(addingTo: slots) == nil)
-            if let message = TrackerScheduleRules.validationMessage(slots) {
+            .disabled(nextTime == nil)
+            if let message = validationMessage {
                 Text(message).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .help("Scheduled pings must be at least five hours apart, including overnight.")
+        .help(allowsDistinctTimes ? "Choose up to eight distinct daily times on this Mac." : "Scheduled pings must be at least five hours apart, including overnight.")
     }
 
     private func timeBinding(_ index: Int) -> Binding<Date> {
         Binding(get: {
             guard slots.indices.contains(index) else { return Date() }
-            return Calendar.current.date(bySettingHour: slots[index].hour, minute: slots[index].minute, second: 0, of: Date()) ?? Date()
+            // Time-only editing must not normalize away a saved time because
+            // the current day happens to have a daylight-saving gap.
+            return Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 15,
+                hour: slots[index].hour, minute: slots[index].minute)) ?? Date()
         }, set: { date in
             guard slots.indices.contains(index) else { return }
             let parts = Calendar.current.dateComponents([.hour, .minute], from: date)

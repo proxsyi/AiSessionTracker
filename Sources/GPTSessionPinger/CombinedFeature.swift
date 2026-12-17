@@ -41,11 +41,51 @@ public final class GPTFeatureState: ObservableObject {
     let settings: SettingsStore
     let history: UsageHistoryStore
     private let fixtureOnly: Bool
+    private let sideBySideOfflineMode: Bool
+    private let terminalMetadataOnly: Bool
+    private let terminalMetadataDiagnostic: Bool
+    /// Keep production app-server I/O opt-in until behavior and UI parity gates pass.
+    private let codexAppServerEnabled: Bool
+    static func codexLoginAllowed(
+        fixtureOnly: Bool,
+        sideBySideOfflineMode: Bool,
+        codexAppServerEnabled: Bool
+    ) -> Bool {
+        codexAppServerEnabled && !fixtureOnly && !sideBySideOfflineMode
+    }
+
+    public var codexDeviceLoginAllowed: Bool {
+        Self.codexLoginAllowed(
+            fixtureOnly: fixtureOnly,
+            sideBySideOfflineMode: sideBySideOfflineMode,
+            codexAppServerEnabled: codexAppServerEnabled
+        )
+    }
     private let fixtureDefaults: UserDefaults?
-    lazy var appState = AppState(settings: settings, history: history, updatesEnabled: false,
-                                 scheduleRefreshes: !fixtureOnly, fixtureOnly: fixtureOnly)
+    private let codexAppServerSource: CodexAppServerProductionSource?
+    lazy var appState = AppState(
+        settings: settings,
+        history: history,
+        updatesEnabled: false,
+        codexAppServerUsageProvider: terminalMetadataOnly ? {
+            await CodexTerminalMetadataSource.usage()
+        } : (codexAppServerEnabled && !sideBySideOfflineMode ? { [codexAppServerSource] in
+            await codexAppServerSource?.fetchUsageSnapshot()
+        } : nil),
+        codexCatalogProvider: terminalMetadataOnly ? {
+            await CodexTerminalMetadataSource.models()
+        } : (codexAppServerEnabled && !sideBySideOfflineMode ? codexAppServerSource.map { source in
+            { await source.fetchModelCatalog() }
+        } : nil),
+        scheduleRefreshes: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataDiagnostic,
+        terminalMetadataOnly: terminalMetadataOnly,
+        terminalMetadataDiagnostic: terminalMetadataDiagnostic,
+        fixtureOnly: fixtureOnly,
+        networkActionsEnabled: !sideBySideOfflineMode,
+        notificationPermissionEnabled: !sideBySideOfflineMode && !terminalMetadataOnly
+    )
     private func makeSIWCPlanPingSender() -> CodexSessionPinger.PlanPingSender? {
-        guard !fixtureOnly else { return nil }
+        guard !fixtureOnly, !sideBySideOfflineMode, !terminalMetadataOnly else { return nil }
         let sender: CodexSessionPinger.PlanPingSender = { message in
             try await SIWCOAuthFlow.shared.sendScheduledPing(message: message)
         }
@@ -54,18 +94,52 @@ public final class GPTFeatureState: ObservableObject {
 
     lazy var codexSessionPinger = CodexSessionPinger(
         settings: settings,
-        hostAllowsPinging: !fixtureOnly,
+        hostAllowsPinging: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataOnly,
         defaultsOverride: fixtureDefaults,
         refreshUsage: { [weak self] in
             await self?.appState.refreshUsageIfStale()
             return self?.appState.usage
         },
-        planPingSender: makeSIWCPlanPingSender()
+        planPingSender: makeSIWCPlanPingSender(),
+        scheduledTransportAvailable: false
     )
     private var cancellables = Set<AnyCancellable>()
 
-    public init(fixtureOnly: Bool = false) {
+    public convenience init(
+        fixtureOnly: Bool = false,
+        historyFileURL: URL? = nil,
+        sideBySideOfflineMode: Bool = false,
+        codexAppServerEnabled: Bool = false,
+        terminalMetadataOnly: Bool = false,
+        terminalMetadataDiagnostic: Bool = false
+    ) {
+        self.init(
+            fixtureOnly: fixtureOnly,
+            codexAppServerSource: codexAppServerEnabled && !fixtureOnly ? .production() : nil,
+            historyFileURL: historyFileURL,
+            sideBySideOfflineMode: sideBySideOfflineMode,
+            codexAppServerEnabled: codexAppServerEnabled,
+            terminalMetadataOnly: terminalMetadataOnly,
+            terminalMetadataDiagnostic: terminalMetadataDiagnostic
+        )
+    }
+
+    init(
+        fixtureOnly: Bool,
+        codexAppServerSource: CodexAppServerProductionSource?,
+        historyFileURL: URL? = nil,
+        sideBySideOfflineMode: Bool = false,
+        defaultsOverride: UserDefaults? = nil,
+        codexAppServerEnabled: Bool = false,
+        terminalMetadataOnly: Bool = false,
+        terminalMetadataDiagnostic: Bool = false
+    ) {
         self.fixtureOnly = fixtureOnly
+        self.sideBySideOfflineMode = sideBySideOfflineMode
+        self.terminalMetadataOnly = terminalMetadataOnly
+        self.terminalMetadataDiagnostic = terminalMetadataDiagnostic
+        self.codexAppServerEnabled = codexAppServerEnabled
+        self.codexAppServerSource = codexAppServerSource
         let defaults: UserDefaults?
         if fixtureOnly {
             do {
@@ -74,15 +148,19 @@ public final class GPTFeatureState: ObservableObject {
                 preconditionFailure("Unable to create isolated GPT preview defaults: \\(error)")
             }
         } else {
-            defaults = nil
+            defaults = defaultsOverride
         }
         self.fixtureDefaults = defaults
-        self.settings = SettingsStore(defaultsOverride: defaults, usesKeychain: !fixtureOnly, fixtureOnly: fixtureOnly)
-        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : nil)
+        self.settings = SettingsStore(
+            defaultsOverride: defaults,
+            usesKeychain: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataOnly,
+            fixtureOnly: fixtureOnly
+        )
+        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : historyFileURL)
         _ = appState
-        if fixtureOnly { appState.usage = Self.fixtureUsage() }
+        if fixtureOnly || sideBySideOfflineMode { appState.usage = Self.fixtureUsage() }
         _ = codexSessionPinger
-        if fixtureOnly { codexSessionPinger.updateUsage(appState.usage) }
+        if fixtureOnly || sideBySideOfflineMode { codexSessionPinger.updateUsage(appState.usage) }
         appState.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -108,10 +186,9 @@ public final class GPTFeatureState: ObservableObject {
         return folder.appendingPathComponent("gpt-usage-history.json")
     }
 
-    private static func fixtureUsage() -> GPTUsage {
-        let fetchedAt = Date(timeIntervalSince1970: 1_797_000_000)
-        let sessionReset = fetchedAt.addingTimeInterval(7_200)
-        let weeklyReset = fetchedAt.addingTimeInterval(86_400 * 3)
+    private static func fixtureUsage(observedAt: Date = Date()) -> GPTUsage {
+        let sessionReset = observedAt.addingTimeInterval(7_200)
+        let weeklyReset = observedAt.addingTimeInterval(86_400 * 3)
         return GPTUsage(
             tracks: [
                 GPTUsageTrack(id: "codex-session", scope: .codex, title: "Session (5h)",
@@ -124,7 +201,7 @@ public final class GPTFeatureState: ObservableObject {
                               usedPercent: 22, remaining: nil, limit: nil, resetsAt: nil,
                               windowSeconds: nil, isBlocked: false, modelSlug: nil)
             ],
-            blockedFeatures: [], planType: "plus", fetchedAt: fetchedAt
+            blockedFeatures: [], planType: "plus", fetchedAt: observedAt
         )
     }
 
@@ -170,7 +247,9 @@ public final class GPTFeatureState: ObservableObject {
     }
 
     public func modelCatalogReport() async -> String {
+        if terminalMetadataOnly { return "Use the local Codex model picker for terminal-only builds." }
         if fixtureOnly { return "Fixture-only preview: live model catalog reads are disabled." }
+        if sideBySideOfflineMode { return "Offline side-by-side test: live model catalog reads are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -186,6 +265,7 @@ public final class GPTFeatureState: ObservableObject {
 
     public func verifyLowestModelPings() async -> String {
         if fixtureOnly { return "Fixture-only preview: live model lookups and pings are disabled." }
+        if sideBySideOfflineMode { return "Offline side-by-side test: live model lookups and pings are disabled." }
         do {
             let auth = try await ChatGPTWebSession.resolve(savedCredential: settings.sessionKey,
                 accountID: settings.organizationID, cookieHeader: settings.effectiveCookieHeader)
@@ -229,6 +309,41 @@ public final class GPTFeatureState: ObservableObject {
         } catch { return "Verification failed: \(error.localizedDescription)" }
     }
 
+    public var terminalUsageSample: (observedAt: Date?, fiveHourPercent: Int?, weeklyPercent: Int?) {
+        guard terminalMetadataOnly, let usage = appState.usage else { return (nil, nil, nil) }
+        func observedPercent(_ track: GPTUsageTrack?) -> Int? {
+            guard let track else { return nil }
+            return track.isBlocked ? 100 : track.usedPercent
+        }
+        return (usage.fetchedAt, observedPercent(usage.rollingFiveHourTrack), observedPercent(usage.weeklyTrack))
+    }
+
+    public var terminalCLIInstalled: Bool { CodexExecutableLocator.locate() != nil }
+
+    public var terminalMetadataConnected: Bool { appState.usage?.tracks.isEmpty == false }
+    public var terminalMetadataRefreshing: Bool { appState.isRefreshingUsage }
+    public var terminalMetadataError: String? { appState.usageError }
+    public var terminalModelChoices: [(id: String, title: String)] {
+        settings.availablePingModels
+            .filter { $0.isWorkMode && $0.discoveredViaRust }
+            .map { ($0.slug, $0.title) }
+    }
+    public var terminalModelCount: Int { terminalModelChoices.count }
+
+    /// Use only the exact model's reported CLI efforts. The web catalog's
+    /// synthesized defaults/rankings are not evidence of CLI support.
+    public func terminalModelEfforts(for model: String) -> [(id: String, title: String)] {
+        Self.terminalEffortChoices(for: model, in: settings.availablePingModels)
+            .map { ($0.id, $0.title) }
+    }
+
+    nonisolated static func terminalEffortChoices(for model: String, in options: [ChatGPTModelOption]) -> [ChatGPTThinkingEffort] {
+        guard let exact = options.first(where: { $0.slug == model && $0.isWorkMode && $0.discoveredViaRust }) else { return [] }
+        let reported = Set(exact.thinkingEfforts.map { $0.id })
+        return TrackerCLIReasoningEffort.order.filter { $0 != "max" && reported.contains($0) }
+            .map { ChatGPTThinkingEffort(id: $0, title: TrackerCLIReasoningEffort.label($0)) }
+    }
+
     public func sessionTimingSnapshot(now: Date) -> [String: Any] {
         let pinger = codexSessionPinger
         return ["scheduleEnabled": pinger.enabled,
@@ -245,6 +360,7 @@ public final class GPTFeatureState: ObservableObject {
     /// reports only identifiers and results, never account credentials.
     public func verifyCodexChatReuse() async -> String {
         if fixtureOnly { return "{\"passed\":false,\"error\":\"Fixture-only preview disables live pings\"}" }
+        if sideBySideOfflineMode { return "{\"passed\":false,\"error\":\"Offline side-by-side test disables live pings\"}" }
         let originalID = codexSessionPinger.conversationID
         let originalChatGPTID = settings.pingConversationID
         guard !originalID.isEmpty, originalID != originalChatGPTID else {
@@ -290,6 +406,21 @@ public final class GPTFeatureState: ObservableObject {
         appState.requestTogglePopover = togglePopover
     }
 
+    public func configureTerminalSessionAvailability() {
+        guard terminalMetadataOnly && !terminalMetadataDiagnostic else { return }
+        appState.shouldNotifyTerminalSessionAvailable = { [weak self] in
+            self?.codexSessionPinger.notifySessionAvailable == true
+        }
+    }
+
+    public func terminalPingNotificationEnabled(result: TrackerTerminalPingSchedule.Result, automatic: Bool) -> Bool {
+        switch result {
+        case .sent: automatic ? codexSessionPinger.notifySessionStarted : codexSessionPinger.notifyOnSuccess
+        case .blocked, .deliveryUnknown: codexSessionPinger.notifyOnFailure
+        case .quietSkip: false
+        }
+    }
+
     public func saveAndCloseSettings() {
         appState.requestSaveAndCloseSettings?()
     }
@@ -300,13 +431,16 @@ public struct GPTCombinedMenuContent: View {
     @ObservedObject private var feature: GPTFeatureState
     private let tab: GPTCombinedTab
 
-    public init(feature: GPTFeatureState, tab: GPTCombinedTab) {
+    private let terminalSchedule: (() -> Date?)?
+
+    public init(feature: GPTFeatureState, tab: GPTCombinedTab, terminalSchedule: (() -> Date?)? = nil) {
         self.feature = feature
         self.tab = tab
+        self.terminalSchedule = terminalSchedule
     }
 
     public var body: some View {
-        MenuBarContentView(embeddedTab: tab == .codex ? .codex : .chatGPT)
+        MenuBarContentView(embeddedTab: tab == .codex ? .codex : .chatGPT, terminalSchedule: terminalSchedule)
             .environmentObject(feature.settings)
             .environmentObject(feature.history)
             .environmentObject(feature.appState)
@@ -323,6 +457,7 @@ public struct GPTCombinedSettingsContent: View {
     private let isActive: Bool
     private let onOpenSystemSettings: (() -> Void)?
     private let selectedTab: Binding<TrackerSettingsTab>?
+    private let terminalGeneral: AnyView?
 
     public init(
         feature: GPTFeatureState,
@@ -331,7 +466,8 @@ public struct GPTCombinedSettingsContent: View {
         serviceVisibility: Binding<Bool>? = nil,
         isActive: Bool = true,
         onOpenSystemSettings: (() -> Void)? = nil,
-        selectedTab: Binding<TrackerSettingsTab>? = nil
+        selectedTab: Binding<TrackerSettingsTab>? = nil,
+        terminalGeneral: AnyView? = nil
     ) {
         self.feature = feature
         self.tab = tab
@@ -340,6 +476,7 @@ public struct GPTCombinedSettingsContent: View {
         self.isActive = isActive
         self.onOpenSystemSettings = onOpenSystemSettings
         self.selectedTab = selectedTab
+        self.terminalGeneral = terminalGeneral
     }
 
     public var body: some View {
@@ -348,11 +485,13 @@ public struct GPTCombinedSettingsContent: View {
             saveOnDisappear: true,
             showsUpdateControls: false,
             combinedMode: true,
+            codexDeviceLoginAllowed: feature.codexDeviceLoginAllowed,
             settingsScope: tab == .codex ? .codex : .chatGPT,
             serviceVisibility: serviceVisibility,
             isActive: isActive,
             onOpenSystemSettings: onOpenSystemSettings,
-            selectedTab: selectedTab
+            selectedTab: selectedTab,
+            terminalGeneral: terminalGeneral
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

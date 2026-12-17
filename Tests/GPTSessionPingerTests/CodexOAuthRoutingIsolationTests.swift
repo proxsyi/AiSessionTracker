@@ -121,6 +121,7 @@ final class CodexOAuthRoutingIsolationTests: XCTestCase {
             refreshUsage: { usage },
             legacyPingSender: sender,
             notificationHandler: { identifier, _, _ in notifications.identifiers.append(identifier) },
+            scheduledTransportAvailable: true,
             systemActionsAllowed: false
         )
     }
@@ -211,6 +212,7 @@ final class CodexOAuthRoutingIsolationTests: XCTestCase {
                 XCTAssertEqual(message, "Say 1")
                 return .completed(model: "catalog-selected-model")
             },
+            scheduledTransportAvailable: true,
             systemActionsAllowed: false
         )
 
@@ -246,6 +248,7 @@ final class CodexOAuthRoutingIsolationTests: XCTestCase {
                 return .completed(model: "catalog-selected-model")
             },
             notificationHandler: { _, _, _ in notificationCalls += 1 },
+            scheduledTransportAvailable: true,
             systemActionsAllowed: false
         )
         var draft = pinger.preferences
@@ -295,6 +298,7 @@ final class CodexOAuthRoutingIsolationTests: XCTestCase {
                 return .quotaExhausted
             },
             notificationHandler: { identifier, _, _ in notifications.append(identifier) },
+            scheduledTransportAvailable: true,
             systemActionsAllowed: false
         )
 

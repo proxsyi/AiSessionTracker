@@ -23,6 +23,7 @@ struct WakeTestResult {
 enum WakeSupportError: LocalizedError {
     case bundledHelperMissing
     case helperNotInstalled
+    case sharedHelperUnavailableForCandidate
     case installationFailed(String)
     case helperFailed(String)
 
@@ -32,6 +33,8 @@ enum WakeSupportError: LocalizedError {
             return "The wake helper is missing from this app build."
         case .helperNotInstalled:
             return "Wake support needs its one-time administrator installation."
+        case .sharedHelperUnavailableForCandidate:
+            return "System wake scheduling is disabled in this side-by-side build to protect the installed app."
         case .installationFailed(let message):
             return "Wake support installation failed: \(message)"
         case .helperFailed(let message):
@@ -86,6 +89,7 @@ enum WakeSupport {
     }
 
     static var isInstalled: Bool {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else { return false }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: installedHelperURL.path),
               let owner = attributes[.ownerAccountID] as? NSNumber,
               let permissions = attributes[.posixPermissions] as? NSNumber,
@@ -99,6 +103,9 @@ enum WakeSupport {
     }
 
     static func installBundledHelper() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw WakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard let source = bundledHelperURL else { throw WakeSupportError.bundledHelperMissing }
 
         let script = """
@@ -134,6 +141,10 @@ enum WakeSupport {
     }
 
     static func syncSchedule(enabled: Bool, slots: [ScheduleSlot], now: Date = Date()) throws -> WakeScheduleSummary {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            if enabled { throw WakeSupportError.sharedHelperUnavailableForCandidate }
+            return WakeScheduleSummary(eventCount: 0, nextWake: nil)
+        }
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: scheduledWakeEpochsKey)
         defaults.removeObject(forKey: scheduledPingEpochsKey)
@@ -141,7 +152,7 @@ enum WakeSupport {
             if enabled { throw WakeSupportError.helperNotInstalled }
             return WakeScheduleSummary(eventCount: 0, nextWake: nil)
         }
-        let pairs = try TrackerWakeSchedule.synchronize(provider: "claude", enabled: enabled,
+        let pairs = try TrackerWakeSchedule.synchronize(provider: "claude", bundleIdentifier: Bundle.main.bundleIdentifier, enabled: enabled,
             slots: slots.map { .init(hour: $0.hour, minute: $0.minute) },
             testEpoch: defaults.double(forKey: testWakeEpochKey), now: now,
             run: { _ = try runHelper($0) })
@@ -151,6 +162,9 @@ enum WakeSupport {
     }
 
     static func scheduleTestWake(after delay: TimeInterval = 120) throws -> Date {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw WakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw WakeSupportError.helperNotInstalled }
         let defaults = UserDefaults.standard
         let previousEpoch = defaults.double(forKey: testWakeEpochKey)
@@ -233,6 +247,9 @@ enum WakeSupport {
     }
 
     static func requestSystemSleep() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw WakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw WakeSupportError.helperNotInstalled }
         try runHelper(["sleep"])
     }
@@ -241,6 +258,9 @@ enum WakeSupport {
     /// assertion. Returning immediately is important because the native
     /// clamshell wake window lasts only about ten seconds.
     static func beginWakeHold() throws {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            throw WakeSupportError.sharedHelperUnavailableForCandidate
+        }
         guard isInstalled else { throw WakeSupportError.helperNotInstalled }
         let process = Process()
         process.executableURL = installedHelperURL
@@ -257,7 +277,10 @@ enum WakeSupport {
     static func appendDiagnostic(_ message: String) {
         let manager = FileManager.default
         guard let appSupport = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let folder = appSupport.appendingPathComponent("SessionTracker", isDirectory: true)
+        let folderName = TrackerWakeHelperIsolation.diagnosticsDirectoryName(
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        )
+        let folder = appSupport.appendingPathComponent(folderName, isDirectory: true)
         let file = folder.appendingPathComponent("wake-events.log")
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         let formatter = ISO8601DateFormatter()

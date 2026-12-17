@@ -421,6 +421,58 @@ final class ClaudeScheduledPingTests: XCTestCase {
         XCTAssertFalse(AppState.fixtureSystemActionsAllowed(isOfflineFixture: state.isOfflineFixture))
     }
 
+    func testOfflineCandidateCompositionBlocksClaudeRefreshAndManualConnection() async throws {
+        let suiteName = "ais-claude-candidate-offline-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ais-claude-candidate-offline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            UserDefaults().removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let settings = SettingsStore(defaultsOverride: defaults, usesKeychain: false)
+        let stats = StatsStore(fileURL: tempDir.appendingPathComponent("history.json"))
+        let weeklyHistory = TrackerWeeklyHistoryStore(
+            storageFolder: "SessionTrackerCandidates",
+            fileURL: tempDir.appendingPathComponent("usage-history.json")
+        )
+        let displayedUsage = CombinedAppRuntime.sideBySideClaudeUsage()
+        var usageRefreshCalls = 0
+        var notifications = 0
+        let state = AppState(
+            settings: settings,
+            stats: stats,
+            updatesEnabled: false,
+            weeklyHistory: weeklyHistory,
+            notificationHandler: { _, _, _ in notifications += 1 },
+            usageRefreshOverride: {
+                usageRefreshCalls += 1
+                return displayedUsage
+            }
+        )
+
+        XCTAssertTrue(state.isOfflineFixture)
+        XCTAssertFalse(state.wakeHelperInstalled)
+        await state.refreshUsage()
+        XCTAssertEqual(state.usage, displayedUsage, "side-by-side test must use synthetic usage")
+        XCTAssertNil(state.serviceStatus, "side-by-side startup must not fetch Claude service status")
+        XCTAssertEqual(usageRefreshCalls, 1)
+        XCTAssertTrue(stats.records.isEmpty)
+
+        let result = await state.testConnection(configuration: AppState.PingConfiguration(
+            sessionKey: "offline-test-only",
+            organizationID: "offline-test-only",
+            cookieHeader: "offline-test-only",
+            model: "offline-test-only",
+            message: "offline test"
+        ))
+        XCTAssertEqual(result, "Claude scheduled ping fixture is not configured for this attempt.")
+        XCTAssertTrue(stats.records.isEmpty)
+        XCTAssertTrue(weeklyHistory.samples.isEmpty)
+        XCTAssertEqual(notifications, 0)
+    }
+
     func testPaidOnlyPinCannotSendWithoutFallbackAndAlerts() async throws {
         guard helperAvailable else { throw XCTSkip("Rust helper not built") }
         let spy = Spy()

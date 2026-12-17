@@ -11,13 +11,17 @@ enum CombinedServiceTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private enum CombinedSettingsSection: String, CaseIterable, Identifiable {
+enum CombinedSettingsSection: String, CaseIterable, Identifiable {
     case system = "System"
     case claude = "Claude"
     case codex = "Codex"
     case chatGPT = "ChatGPT"
 
     var id: String { rawValue }
+
+    static func available(terminalMetadataOnly: Bool) -> [Self] {
+        terminalMetadataOnly ? [.system, .claude, .codex] : allCases
+    }
 }
 
 enum ClaudeMenuBarMeterSource: String, CaseIterable, Identifiable {
@@ -64,7 +68,10 @@ final class CombinedSelectionStore: ObservableObject {
         didSet { UserDefaults.standard.set(gptMeterSourceID, forKey: Self.gptMeterSourceKey) }
     }
 
-    init() {
+    let terminalMetadataOnly: Bool
+
+    init(terminalMetadataOnly: Bool = false) {
+        self.terminalMetadataOnly = terminalMetadataOnly
         let defaults = UserDefaults.standard
         selectedTab = CombinedServiceTab(
             rawValue: defaults.string(forKey: Self.selectedTabKey) ?? ""
@@ -79,6 +86,7 @@ final class CombinedSelectionStore: ObservableObject {
             rawValue: defaults.string(forKey: Self.claudeMeterSourceKey) ?? ""
         ) ?? .session
         gptMeterSourceID = defaults.string(forKey: Self.gptMeterSourceKey) ?? "codex-weekly"
+        if terminalMetadataOnly && !claudeVisible && !codexVisible { claudeVisible = true }
         ensureSelectedTabIsVisible()
         ensureMenuBarItemIsReachable()
     }
@@ -91,13 +99,13 @@ final class CombinedSelectionStore: ObservableObject {
         switch tab {
         case .claude: return claudeVisible
         case .codex: return codexVisible
-        case .chatGPT: return chatGPTVisible
+        case .chatGPT: return !terminalMetadataOnly && chatGPTVisible
         }
     }
 
     private func saveVisibility() {
         // A tracker with no visible dashboard cannot be opened or configured.
-        if !claudeVisible && !codexVisible && !chatGPTVisible { claudeVisible = true }
+        if visibleTabs.isEmpty { claudeVisible = true }
         let defaults = UserDefaults.standard
         defaults.set(claudeVisible, forKey: Self.claudeVisibleKey)
         defaults.set(codexVisible, forKey: Self.codexVisibleKey)
@@ -130,7 +138,7 @@ final class CombinedSelectionStore: ObservableObject {
         if gptMeterSourceID.hasPrefix("model-")
             || gptMeterSourceID.hasPrefix("feature-")
             || gptMeterSourceID.hasPrefix("chatgpt-") {
-            return chatGPTVisible
+            return isVisible(.chatGPT)
         }
         return codexVisible
     }
@@ -147,6 +155,7 @@ struct CombinedMenuBarContentView: View {
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var selection: CombinedSelectionStore
     @ObservedObject var gptFeature: GPTFeatureState
+    var terminalPings: CombinedTerminalPingController? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -219,9 +228,11 @@ struct CombinedMenuBarContentView: View {
     private var selectedContent: some View {
         switch selection.selectedTab {
         case .claude:
-            MenuBarContentView(embedded: true)
+            MenuBarContentView(embedded: true, terminalSchedule: selection.terminalMetadataOnly
+                ? { terminalPings?.nextFireDate(for: .claude) } : nil)
         case .codex:
-            GPTCombinedMenuContent(feature: gptFeature, tab: .codex)
+            GPTCombinedMenuContent(feature: gptFeature, tab: .codex, terminalSchedule: selection.terminalMetadataOnly
+                ? { terminalPings?.nextFireDate(for: .codex) } : nil)
         case .chatGPT:
             GPTCombinedMenuContent(feature: gptFeature, tab: .chatGPT)
         }
@@ -231,7 +242,6 @@ struct CombinedMenuBarContentView: View {
         HStack {
             Button("Settings") {
                 appState.requestShowSettings?()
-                appState.requestClosePopover?()
             }
             .claudeGhostButton()
             Spacer()
@@ -245,14 +255,143 @@ struct CombinedSettingsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var selection: CombinedSelectionStore
+    @EnvironmentObject private var terminalPings: CombinedTerminalPingController
     @ObservedObject var gptFeature: GPTFeatureState
     @State private var showingMenuBarSettings = false
     @State private var selectedSection: CombinedSettingsSection = .claude
     @State private var selectedSettingsTab: TrackerSettingsTab = .general
     @State private var initializedSelection = false
     @State private var launchAtLogin = false
+    @State private var showingConnections = false
 
-    var body: some View {
+    var body: some View { ordinarySettings }
+
+    @AppStorage("terminalClaudeModel") private var terminalClaudeModel = ""
+    @AppStorage("terminalCodexModel") private var terminalCodexModel = ""
+
+    @ViewBuilder
+    private func terminalSettings(for provider: CombinedTerminalPingController.Provider) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if provider == .claude {
+                terminalCard(
+                    name: "Claude Code", signIn: "claude auth login",
+                    install: URL(string: "https://code.claude.com/docs/en/setup")!,
+                    cliInstalled: ClaudeTerminalMetadataSource.locatedCLI() != nil,
+                    connected: appState.usage != nil, models: appState.observedModels.count,
+                    refreshing: appState.isRefreshingUsage, error: appState.usageError,
+                    refresh: { await appState.refreshUsage() }
+                )
+            } else {
+                terminalCard(
+                    name: "Codex", signIn: "codex login",
+                    install: URL(string: "https://developers.openai.com/codex/cli")!,
+                    cliInstalled: gptFeature.terminalCLIInstalled,
+                    connected: gptFeature.terminalMetadataConnected, models: gptFeature.terminalModelCount,
+                    refreshing: gptFeature.terminalMetadataRefreshing, error: gptFeature.terminalMetadataError,
+                    refresh: { await gptFeature.refresh() }
+                )
+            }
+            TrackerSettingsCaption("Models are sorted by expected usage class, lighter first. Actual usage varies by request. Choose a model and message to enable a schedule.")
+            if terminalPings.available {
+                TerminalPingScheduleCard(provider: provider,
+                    selectedModel: provider == .claude ? claudePingSelection
+                        : gptFeature.terminalModelChoices.first { $0.id == terminalCodexModel }?.id,
+                    modelPicker: AnyView(terminalModelControls(provider)),
+                    effortOptions: terminalEfforts(provider),
+                    onRestoreModel: { model in
+                        if provider == .claude {
+                            terminalClaudeModel = appState.observedModels.first {
+                                ($0.resolvedModel ?? $0.slug) == model && $0.slug != "default"
+                            }?.slug ?? model
+                        } else {
+                            terminalCodexModel = model
+                        }
+                    },
+                    refreshModels: {
+                        Task {
+                            if provider == .claude { await appState.refreshUsage() }
+                            else { await gptFeature.refresh() }
+                        }
+                    },
+                    refreshingModels: provider == .claude ? appState.isRefreshingUsage : gptFeature.terminalMetadataRefreshing)
+            } else {
+                TrackerSettingsCaption("CLI scheduling is unavailable in this build's current mode.")
+            }
+        }
+        .accessibilityIdentifier(provider == .claude ? "claude-terminal-settings" : "codex-terminal-settings")
+    }
+
+    private func terminalModelControls(_ provider: CombinedTerminalPingController.Provider) -> some View {
+        let family: TerminalModelClassOrder.Provider = provider == .claude ? .claude : .codex
+        let selection = provider == .claude ? $terminalClaudeModel : $terminalCodexModel
+        let choices: [TerminalModelClassOrder.Choice]
+        if provider == .claude {
+            choices = appState.observedModels.compactMap {
+                let id = $0.resolvedModel ?? $0.slug
+                guard ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix) else { return nil }
+                return .init(id: $0.slug, title: $0.title, canonicalID: id)
+            }
+        } else {
+            choices = gptFeature.terminalModelChoices.map { .init(id: $0.id, title: $0.title) }
+        }
+        return terminalModelPicker("Ping model", provider: family, choices: choices, selected: selection)
+    }
+
+    private func terminalEfforts(_ provider: CombinedTerminalPingController.Provider) -> [(id: String, title: String)] {
+        if provider == .codex { return gptFeature.terminalModelEfforts(for: terminalCodexModel) }
+        guard let model = appState.observedModels.first(where: { $0.slug == terminalClaudeModel }) else { return [] }
+        return TrackerCLIReasoningEffort.order.filter(model.effortIDs.contains).map { ($0, TrackerCLIReasoningEffort.label($0)) }
+    }
+
+    private var claudePingSelection: String? {
+        guard !terminalClaudeModel.isEmpty,
+              let match = appState.observedModels.first(where: { $0.slug == terminalClaudeModel }) else { return nil }
+        let resolved = match.resolvedModel ?? match.slug
+        return ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: resolved.hasPrefix) ? resolved : nil
+    }
+
+    private func terminalModelPicker(_ label: String, provider: TerminalModelClassOrder.Provider,
+                                     choices: [TerminalModelClassOrder.Choice],
+                                     selected: Binding<String>) -> some View {
+        let groups = TerminalModelClassOrder.pickerGroups(choices, provider: provider)
+        return Picker(label, selection: selected) {
+            Text("Select a model").tag("")
+            if !selected.wrappedValue.isEmpty && !groups.contains(where: { $0.choices.contains(where: { $0.id == selected.wrappedValue }) }) {
+                Text("Saved model unavailable").tag(selected.wrappedValue)
+            }
+            ForEach(groups) { group in
+                Section(group.title) {
+                    ForEach(group.choices) { option in
+                        Text(option.title).tag(option.id)
+                    }
+                }
+            }
+        }
+        .disabled(groups.isEmpty)
+    }
+
+    private func terminalCard(name: String, signIn: String, install: URL, cliInstalled: Bool, connected: Bool,
+                              models: Int, refreshing: Bool, error: String?,
+                              refresh: @escaping () async -> Void) -> some View {
+        GroupBox(name) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(connected ? "Usage connected · \(models) detected models" : (error ?? "Not connected"))
+                HStack(spacing: 14) {
+                    if !cliInstalled {
+                        Link("Install CLI", destination: install)
+                    } else if !connected {
+                        Text(signIn).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button(refreshing ? "Refreshing…" : "Refresh") { Task { await refresh() } }
+                        .disabled(refreshing)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private var ordinarySettings: some View {
         ZStack(alignment: .topLeading) {
             ZStack {
                 systemSettings
@@ -268,7 +407,8 @@ struct CombinedSettingsView: View {
                     serviceDisplayName: "Claude",
                     isActive: selectedSection == .claude,
                     onOpenSystemSettings: { selectedSection = .system },
-                    selectedTab: $selectedSettingsTab
+                    selectedTab: $selectedSettingsTab,
+                    terminalGeneral: selection.terminalMetadataOnly ? AnyView(terminalSettings(for: .claude)) : nil
                 )
                 .settingsLayer(isActive: selectedSection == .claude)
 
@@ -279,25 +419,29 @@ struct CombinedSettingsView: View {
                     serviceVisibility: $selection.codexVisible,
                     isActive: selectedSection == .codex,
                     onOpenSystemSettings: { selectedSection = .system },
-                    selectedTab: $selectedSettingsTab
+                    selectedTab: $selectedSettingsTab,
+                    terminalGeneral: selection.terminalMetadataOnly ? AnyView(terminalSettings(for: .codex)) : nil
                 )
                 .settingsLayer(isActive: selectedSection == .codex)
 
-                GPTCombinedSettingsContent(
-                    feature: gptFeature,
-                    tab: .chatGPT,
-                    topLeadingInset: 0,
-                    serviceVisibility: $selection.chatGPTVisible,
-                    isActive: selectedSection == .chatGPT,
-                    selectedTab: $selectedSettingsTab
-                )
-                .settingsLayer(isActive: selectedSection == .chatGPT)
+                if !selection.terminalMetadataOnly {
+                    GPTCombinedSettingsContent(
+                        feature: gptFeature,
+                        tab: .chatGPT,
+                        topLeadingInset: 0,
+                        serviceVisibility: $selection.chatGPTVisible,
+                        isActive: selectedSection == .chatGPT,
+                        onOpenSystemSettings: { selectedSection = .system },
+                        selectedTab: $selectedSettingsTab
+                    )
+                    .settingsLayer(isActive: selectedSection == .chatGPT)
+                }
             }
             .padding(.top, 52)
 
             HStack(spacing: 8) {
                 Picker("Settings service", selection: $selectedSection) {
-                    ForEach(CombinedSettingsSection.allCases) { section in
+                    ForEach(CombinedSettingsSection.available(terminalMetadataOnly: selection.terminalMetadataOnly)) { section in
                         Text(section.rawValue).tag(section)
                     }
                 }
@@ -358,29 +502,41 @@ struct CombinedSettingsView: View {
                 TrackerSettingsCard(clearGlass: true) {
                     VStack(alignment: .leading, spacing: 12) {
                         SectionHeader(text: "Wake support")
-                        Label(
-                            appState.wakeHelperInstalled ? "Ready for Claude and Codex" : "Setup required",
-                            systemImage: appState.wakeHelperInstalled ? "checkmark.circle.fill" : "exclamationmark.circle"
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(appState.wakeHelperInstalled ? ClaudeTheme.accent : .orange)
-
-                        if !appState.wakeHelperInstalled {
-                            Button(appState.isInstallingWakeSupport ? "Installing…" : "Install wake support") {
-                                appState.installWakeSupport()
+                        if selection.terminalMetadataOnly {
+                            TerminalWakeSettingsCard()
+                            if terminalPings.available {
+                                Divider()
+                                SectionHeader(text: "Connections")
+                                DisclosureGroup("Manage ping accounts", isExpanded: $showingConnections) {
+                                    CodexTerminalProfileConnectView { terminalPings.disable(.codex) }
+                                        .padding(.top, 8)
+                                }
                             }
-                            .claudePrimaryButton()
-                            .disabled(appState.isInstallingWakeSupport)
-                            .help("Installs one restricted helper used by both Claude and Codex schedules. Each provider is enabled separately in its App settings.")
-                        }
+                        } else {
+                            Label(
+                                appState.wakeHelperInstalled ? "Ready for Claude and Codex" : "Setup required",
+                                systemImage: appState.wakeHelperInstalled ? "checkmark.circle.fill" : "exclamationmark.circle"
+                            )
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(appState.wakeHelperInstalled ? ClaudeTheme.accent : .orange)
 
-                        if appState.isInstallingWakeSupport {
-                            Text(appState.wakeSupportStatus)
-                                .font(.system(size: 10))
-                                .foregroundColor(ClaudeTheme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                            if !appState.wakeHelperInstalled {
+                                Button(appState.isInstallingWakeSupport ? "Installing…" : "Install wake support") {
+                                    appState.installWakeSupport()
+                                }
+                                .claudePrimaryButton()
+                                .disabled(appState.isInstallingWakeSupport)
+                                .help("Installs one restricted helper used by both Claude and Codex schedules. Each provider is enabled separately in its App settings.")
+                            }
 
+                            if appState.isInstallingWakeSupport {
+                                Text(appState.wakeSupportStatus)
+                                    .font(.system(size: 10))
+                                    .foregroundColor(ClaudeTheme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                        }
                         Divider()
                         HStack {
                             Text("Launch at login")
@@ -399,54 +555,58 @@ struct CombinedSettingsView: View {
                             .font(.system(size: 11))
                             .foregroundColor(ClaudeTheme.textSecondary)
 
-                        HStack {
-                            Text("Install updates automatically")
-                                .font(.system(size: 12, weight: .medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { settings.autoUpdateEnabled },
-                                set: { settings.autoUpdateEnabled = $0 }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(TrackerGlassToggleStyle(accent: ClaudeTheme.accent, clearGlass: true))
-                        }
-                        .help("When enabled, a daily check installs a new version automatically. Turn this off to review and install updates yourself.")
+                        if selection.terminalMetadataOnly {
+                            TrackerSettingsCaption("Automatic updates are disabled for this local CLI build.")
+                        } else {
+                            HStack {
+                                Text("Install updates automatically")
+                                    .font(.system(size: 12, weight: .medium))
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { settings.autoUpdateEnabled },
+                                    set: { settings.autoUpdateEnabled = $0 }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(TrackerGlassToggleStyle(accent: ClaudeTheme.accent, clearGlass: true))
+                            }
+                            .help("When enabled, a daily check installs a new version automatically. Turn this off to review and install updates yourself.")
 
-                        Text("Checks once a day while Session Tracker is running.")
-                            .font(.system(size: 10))
-                            .foregroundColor(ClaudeTheme.textSecondary)
+                            Text("Checks once a day while Session Tracker is running.")
+                                .font(.system(size: 10))
+                                .foregroundColor(ClaudeTheme.textSecondary)
 
-                        if let update = appState.availableUpdate {
-                            Text("Version \(update.version) is available.")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(ClaudeTheme.accent)
-                            if let error = appState.installUpdateError {
+                            if let update = appState.availableUpdate {
+                                Text("Version \(update.version) is available.")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(ClaudeTheme.accent)
+                                if let error = appState.installUpdateError {
+                                    Text(error)
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.red)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Button(appState.isInstallingUpdate ? "Installing…" : "Update & Restart") {
+                                    appState.installUpdate()
+                                }
+                                .claudePrimaryButton()
+                                .disabled(appState.isInstallingUpdate)
+                            } else if let error = appState.updateCheckError {
                                 Text(error)
                                     .font(.system(size: 10))
                                     .foregroundColor(.red)
                                     .fixedSize(horizontal: false, vertical: true)
+                            } else if appState.hasCheckedForUpdates {
+                                Text("You're up to date.")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(ClaudeTheme.textSecondary)
                             }
-                            Button(appState.isInstallingUpdate ? "Installing…" : "Update & Restart") {
-                                appState.installUpdate()
-                            }
-                            .claudePrimaryButton()
-                            .disabled(appState.isInstallingUpdate)
-                        } else if let error = appState.updateCheckError {
-                            Text(error)
-                                .font(.system(size: 10))
-                                .foregroundColor(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else if appState.hasCheckedForUpdates {
-                            Text("You're up to date.")
-                                .font(.system(size: 10))
-                                .foregroundColor(ClaudeTheme.textSecondary)
-                        }
 
-                        Button(appState.isCheckingForUpdates ? "Checking…" : "Check for Updates") {
-                            Task { await appState.checkForUpdates() }
+                            Button(appState.isCheckingForUpdates ? "Checking…" : "Check for Updates") {
+                                Task { await appState.checkForUpdates() }
+                            }
+                            .claudeGhostButton()
+                            .disabled(appState.isCheckingForUpdates || appState.isInstallingUpdate)
                         }
-                        .claudeGhostButton()
-                        .disabled(appState.isCheckingForUpdates || appState.isInstallingUpdate)
                     }
                 }
                 .padding(20)
@@ -474,6 +634,7 @@ struct CombinedSettingsView: View {
     }
 
     private func refreshWakeSetupState() {
+        guard !selection.terminalMetadataOnly else { return }
         appState.refreshWakeTestResult()
         gptFeature.refreshWakeSupportState()
     }
@@ -524,13 +685,13 @@ struct CombinedSettingsView: View {
 
                 Divider()
 
-                Toggle("Show GPT percentage", isOn: $selection.gptPercentVisible)
+                Toggle(selection.terminalMetadataOnly ? "Show Codex percentage" : "Show GPT percentage", isOn: $selection.gptPercentVisible)
                 if gptMenuBarMeterOptions.isEmpty {
-                    Text("No visible GPT percentage counters are currently reported.")
+                    Text("No visible \(selection.terminalMetadataOnly ? "Codex" : "GPT") percentage counters are currently reported.")
                         .font(.system(size: 11))
                         .foregroundColor(ClaudeTheme.textSecondary)
                 } else {
-                    Picker("GPT percentage source", selection: $selection.gptMeterSourceID) {
+                    Picker(selection.terminalMetadataOnly ? "Codex percentage source" : "GPT percentage source", selection: $selection.gptMeterSourceID) {
                         ForEach(gptMenuBarMeterOptions) { option in
                             Text(option.title).tag(option.id)
                         }

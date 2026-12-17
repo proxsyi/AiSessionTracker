@@ -2,6 +2,16 @@ import Foundation
 
 /// A snapshot of claude.ai plan usage, mirroring what claude.ai/settings/usage
 /// shows: the rolling 5-hour session window and the 7-day weekly window.
+struct ClaudeAdditionalLimit: Equatable, Identifiable {
+    enum Family: String, Codable, CaseIterable {
+        case haiku, sonnet, opus
+        var title: String { rawValue.capitalized + " weekly" }
+    }
+    let family: Family
+    let percent: Int
+    var id: Family { family }
+}
+
 struct ClaudeUsage: Equatable {
     var planType: String?
     var sessionPercent: Int?
@@ -9,6 +19,7 @@ struct ClaudeUsage: Equatable {
     var weeklyPercent: Int?
     var weeklyResetsAt: Date?
     var fetchedAt: Date
+    var additionalWeekly: [ClaudeAdditionalLimit] = []
 }
 
 /// Claude service health, read from the public Claude status page.

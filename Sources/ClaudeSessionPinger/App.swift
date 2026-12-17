@@ -16,20 +16,60 @@ private extension KeyboardShortcuts.Name {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static var launchArguments: [String] {
+        CombinedAppRuntime.effectiveArguments(bundleIdentifier: Bundle.main.bundleIdentifier,
+            installedTerminalCandidate: Bundle.main.object(forInfoDictionaryKey: "TrackerInstalledTerminalCandidate") as? Bool == true,
+            arguments: ProcessInfo.processInfo.arguments)
+    }
+
     private let isFixturePreview = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
+    private let isOfflineSideBySideTest = CombinedAppRuntime.isOfflineSideBySideTest(
+        bundleIdentifier: Bundle.main.bundleIdentifier,
+        arguments: AppDelegate.launchArguments
+    )
     let settings: SettingsStore = {
         let fixtureOnly = CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
         return SettingsStore(
             defaultsOverride: fixtureOnly ? CombinedAppRuntime.claudeDefaults() : nil,
-            usesKeychain: !fixtureOnly,
+            usesKeychain: CombinedAppRuntime.shouldReadStoredCredentials(
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                arguments: AppDelegate.launchArguments
+            ),
             fixtureOnly: fixtureOnly
         )
     }()
-    let stats = StatsStore(fileURL: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier)
-        ? CombinedAppRuntime.historyURL(named: "claude-ping-history.json") : nil)
-    let selection = CombinedSelectionStore()
-    let gptFeature = GPTFeatureState(fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier))
+    let stats = StatsStore(fileURL: CombinedAppRuntime.selectedHistoryURL(
+        named: "claude-ping-history.json",
+        bundleIdentifier: Bundle.main.bundleIdentifier
+    ))
+    private static var terminalMetadataOnly: Bool {
+        CombinedAppRuntime.usesTerminalMetadata(bundleIdentifier: Bundle.main.bundleIdentifier,
+                                                arguments: AppDelegate.launchArguments)
+    }
+    private static var terminalMetadataDiagnostic: Bool {
+        terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-terminal-metadata")
+    }
+    let selection = CombinedSelectionStore(terminalMetadataOnly: AppDelegate.terminalMetadataOnly)
+    let gptFeature = GPTFeatureState(
+        fixtureOnly: CombinedAppRuntime.isFixturePreview(bundleIdentifier: Bundle.main.bundleIdentifier),
+        historyFileURL: CombinedAppRuntime.selectedHistoryURL(
+            named: "gpt-usage-history.json",
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        ),
+        sideBySideOfflineMode: CombinedAppRuntime.isOfflineSideBySideTest(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            arguments: AppDelegate.launchArguments
+        ),
+        codexAppServerEnabled: CombinedAppRuntime.usesCodexAppServer(
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        ) && !AppDelegate.terminalMetadataOnly,
+        terminalMetadataOnly: AppDelegate.terminalMetadataOnly,
+        terminalMetadataDiagnostic: AppDelegate.terminalMetadataDiagnostic
+    )
     lazy var appState = makeAppState()
+    lazy var terminalPings = CombinedTerminalPingController(available: CombinedAppRuntime.usesTerminalSchedules(
+        bundleIdentifier: Bundle.main.bundleIdentifier, arguments: AppDelegate.launchArguments
+    ))
     private var statusBarController: StatusBarController?
     private var settingsWindowController: SettingsWindowController?
     private var settingsShortcutMonitor: Any?
@@ -42,27 +82,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuTestWindow: NSWindow?
 
     private func makeAppState() -> AppState {
-        guard isFixturePreview else {
-            return AppState(settings: settings, stats: stats, updatesEnabled: true)
+        guard !isFixturePreview else {
+            let fixtureUsage = Self.fixtureClaudeUsage()
+            let weeklyHistory = TrackerWeeklyHistoryStore(
+                storageFolder: CombinedAppRuntime.previewStorageFolderName,
+                fileURL: CombinedAppRuntime.historyURL(named: "claude-weekly-history.json")
+            )
+            let state = AppState(
+                settings: settings,
+                stats: stats,
+                updatesEnabled: false,
+                weeklyHistory: weeklyHistory,
+                scheduledDecisionProvider: { _, _, _ in .skipQuotaExhausted },
+                fixturePingSender: { _, _, _, conversationID in
+                    AppState.FixtureSendOutcome(conversationID: conversationID, matchedExpected: true)
+                },
+                notificationHandler: { _, _, _ in },
+                usageRefreshOverride: { fixtureUsage }
+            )
+            state.usage = fixtureUsage
+            return state
         }
-        let fixtureUsage = Self.fixtureClaudeUsage()
-        let weeklyHistory = TrackerWeeklyHistoryStore(
-            storageFolder: CombinedAppRuntime.previewStorageFolderName,
-            fileURL: CombinedAppRuntime.historyURL(named: "claude-weekly-history.json")
+
+        let candidateWeeklyHistoryURL = CombinedAppRuntime.selectedHistoryURL(
+            named: "claude-weekly-history.json",
+            bundleIdentifier: Bundle.main.bundleIdentifier
         )
+        let candidateWeeklyHistory = candidateWeeklyHistoryURL.map {
+            TrackerWeeklyHistoryStore(storageFolder: "SessionTrackerCandidates", fileURL: $0)
+        }
         let state = AppState(
             settings: settings,
             stats: stats,
-            updatesEnabled: false,
-            weeklyHistory: weeklyHistory,
-            scheduledDecisionProvider: { _, _, _ in .skipQuotaExhausted },
-            fixturePingSender: { _, _, _, conversationID in
-                AppState.FixtureSendOutcome(conversationID: conversationID, matchedExpected: true)
-            },
-            notificationHandler: { _, _, _ in },
-            usageRefreshOverride: { fixtureUsage }
+            updatesEnabled: !isOfflineSideBySideTest && !Self.terminalMetadataOnly,
+            weeklyHistory: candidateWeeklyHistory,
+            notificationHandler: isOfflineSideBySideTest ? { _, _, _ in } : nil,
+            usageRefreshOverride: isOfflineSideBySideTest
+                ? { CombinedAppRuntime.sideBySideClaudeUsage() }
+                : nil,
+            terminalMetadataOnly: Self.terminalMetadataOnly,
+            terminalMetadataDiagnostic: Self.terminalMetadataDiagnostic
         )
-        state.usage = fixtureUsage
+        if isOfflineSideBySideTest {
+            state.usage = CombinedAppRuntime.sideBySideClaudeUsage()
+        }
         return state
     }
 
@@ -80,22 +143,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        TrackerNotifications.shared.configure()
-        if ProcessInfo.processInfo.arguments.contains("--verify-lowest-model-pings") {
+        CombinedAppRuntime.configureNotificationsIfAllowed(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            arguments: AppDelegate.launchArguments
+        ) {
+            TrackerNotifications.shared.configure()
+        }
+        if Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-terminal-metadata") {
+            Task {
+                await appState.refreshUsage()
+                await gptFeature.refresh()
+                let claudePingReadiness = try? await ClaudeTerminalMetadataSource.pingReadiness()
+                let report: [String: Any] = [
+                    "terminalSchedulingEnabled": terminalPings.available,
+                    "claudeToolIsolationVerified": claudePingReadiness != nil,
+                    "claudeWeeklyExhausted": claudePingReadiness?.usage.weeklyPercent == 100,
+                    "claudeUsageAvailable": appState.usage != nil,
+                    "claudeError": appState.usageError as Any? ?? NSNull(),
+                    "codexError": gptFeature.terminalMetadataError as Any? ?? NSNull(),
+                    "bothLiveReadsPassed": appState.usage != nil && gptFeature.terminalMetadataConnected,
+                    "claudeModelCount": appState.observedModels.count,
+                    "codexModelCount": gptFeature.terminalModelCount,
+                    "codex": gptFeature.sessionTimingSnapshot(now: Date()),
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
+                   let text = String(data: data, encoding: .utf8) { print(text) }
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-lowest-model-pings") {
             Task {
                 print(await gptFeature.verifyLowestModelPings())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-model-catalog") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-model-catalog") {
             Task {
                 print(await gptFeature.modelCatalogReport())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-session-timing") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-session-timing") {
             Task {
                 await appState.refreshUsage()
                 await gptFeature.refresh()
@@ -120,10 +211,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-notifications") {
+        if AppDelegate.launchArguments.contains("--verify-notifications") {
             Task {
-                guard CombinedAppRuntime.allowsNotificationVerification(bundleIdentifier: Bundle.main.bundleIdentifier) else {
-                    print("Notification verification is disabled in the fixture-only preview.")
+                guard CombinedAppRuntime.allowsNotificationVerification(
+                    bundleIdentifier: Bundle.main.bundleIdentifier,
+                    arguments: AppDelegate.launchArguments
+                ) else {
+                    print("Notification verification is disabled in offline candidate and fixture modes.")
                     NSApp.terminate(nil)
                     return
                 }
@@ -132,14 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-codex-chat-reuse") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-codex-chat-reuse") {
             Task {
                 print(await gptFeature.verifyCodexChatReuse())
                 NSApp.terminate(nil)
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-provider-pings") {
+        if !Self.terminalMetadataOnly && AppDelegate.launchArguments.contains("--verify-provider-pings") {
             Task {
                 let claude = await appState.testConnection(configuration: .init(
                     sessionKey: settings.sessionKey, organizationID: settings.organizationID,
@@ -160,30 +254,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stats: stats,
             appState: appState,
             gptFeature: gptFeature,
-            selection: selection
+            selection: selection,
+            terminalPings: terminalPings
         )
         statusBarController = StatusBarController(
             settings: settings,
             stats: stats,
             appState: appState,
             gptFeature: gptFeature,
-            selection: selection
+            selection: selection,
+            terminalPings: terminalPings
         )
+        gptFeature.configureTerminalSessionAvailability()
+        terminalPings.onPingResult = { [weak self] provider, result, automatic in
+            guard let self else { return }
+            let channel: TrackerNotificationProvider = provider == .claude ? .claude : .codex
+            guard TrackerTerminalPreferences.alertsEnabled(for: channel) else { return }
+            let enabled: Bool
+            if provider == .claude {
+                switch result {
+                case .sent: enabled = automatic ? settings.notifySessionStarted : settings.notifyOnSuccess
+                case .blocked, .deliveryUnknown: enabled = settings.notifyOnFailure
+                case .quietSkip: enabled = false
+                }
+            } else {
+                enabled = gptFeature.terminalPingNotificationEnabled(result: result, automatic: automatic)
+            }
+            guard enabled else { return }
+            let title: String
+            let body: String
+            switch result {
+            case .sent:
+                title = "Session ping sent"
+                body = automatic ? "The opted-in auto-start sent a ping." : "Your scheduled ping was sent."
+            case .blocked:
+                title = "Session ping blocked"
+                body = "A safety check blocked this ping. View Settings for status."
+            case .deliveryUnknown:
+                title = "Session ping delivery unverified"
+                body = "Delivery could not be confirmed. This attempt will not be retried."
+            case .quietSkip: return
+            }
+            TrackerNotifications.shared.send(provider: channel, event: "terminal-ping-result", title: title, body: body)
+        }
+        terminalPings.observeAutoStart { [weak self] provider in
+            guard let self else { return (nil, nil, nil) }
+            if provider == .codex { return self.gptFeature.terminalUsageSample }
+            let usage = self.appState.usage
+            return (usage?.fetchedAt, usage?.sessionPercent, usage?.weeklyPercent)
+        }
         installSettingsShortcut()
         observeMenuShortcutSetting()
         updateMenuShortcutListener()
         updateGPTShortcutListener()
         closeStraySwiftUIWindows()
-        if ProcessInfo.processInfo.arguments.contains("--show-menu-window-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-menu-window-for-testing") {
             showMenuTestWindow()
         }
-        if ProcessInfo.processInfo.arguments.contains("--show-settings-window-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-settings-window-for-testing") {
             NSApp.setActivationPolicy(.regular)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.settingsWindowController?.show()
             }
         }
-        if ProcessInfo.processInfo.arguments.contains("--show-popover-for-testing") {
+        if AppDelegate.launchArguments.contains("--show-popover-for-testing") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.appState.requestTogglePopoverFromShortcut?()
                 self?.appState.completePopoverShortcutPress?()
@@ -199,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // to macOS accessibility tools. Production launches remain accessory
         // menu-bar apps because this method only runs with the test argument.
         NSApp.setActivationPolicy(.regular)
-        let root = CombinedMenuBarContentView(gptFeature: gptFeature)
+        let root = CombinedMenuBarContentView(gptFeature: gptFeature, terminalPings: terminalPings)
             .environmentObject(settings)
             .environmentObject(stats)
             .environmentObject(appState)
@@ -234,6 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        terminalPings.stopObservingAutoStart()
         if let settingsShortcutMonitor {
             NSEvent.removeMonitor(settingsShortcutMonitor)
         }
