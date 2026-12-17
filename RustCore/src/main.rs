@@ -14,16 +14,20 @@
 //!    or `ais-codex-transport --observe-account <executable> [args...]`
 //!       (stdin: {timeoutSecs}; prints the live account id plus its
 //!        human-readable identity labeled UNCONFIRMED — never a scope)
+//!    or `ais-codex-transport --device-code-login <executable> <timeout_secs> [args...]`
+//!       (persistent event stream; requires explicit isolated CODEX_HOME;
+//!        retains one session through login completion and verifies the account)
 //!    or `ais-codex-transport --confirm-pin` (stdin: every shown
 //!        field plus humanConfirmed:true; pure, no child process;
 //!        prints the confirmed pin to use as expectedAccountScope)
 //!    or `ais-codex-transport --plan` (plan JSON on stdin, plan JSON
 //!    on stdout; no child process, no provider contact).
 //!
-//! Prints the `account/rateLimits/read` result JSON on stdout and
-//! exits 0. Any failure prints a redacted one-line error to stderr
-//! and exits 1. The child app-server is spawned with a cleared
-//! environment (see `process` module) — no API-key billing fallback.
+//! One-shot reads print their result on stdout and exit 0. The
+//! interactive login mode emits one JSON event per line, then exits 0
+//! after verified completion. Failures print a redacted one-line error
+//! to stderr and exit nonzero. The child app-server is spawned with a
+//! cleared environment (see `process` module) — no API-key billing fallback.
 //!
 //! This helper is the real build boundary between the Swift shell
 //! and the Rust transport: the app build copies it into
@@ -38,7 +42,8 @@ use ai_session_tracker_core::picker::{
 };
 use ai_session_tracker_core::ping::{PingPlan, plan_ping_for_provider};
 use ai_session_tracker_core::process::{
-    fetch_codex_allowance, fetch_model_catalog_json, fetch_rate_limits_json, observe_codex_account,
+    fetch_codex_allowance, fetch_codex_allowance_with_codex_home, fetch_model_catalog_json,
+    fetch_rate_limits_json, observe_codex_account,
 };
 use ai_session_tracker_core::{Provenance, Provider, Quota, Window};
 use serde::Deserialize;
@@ -350,21 +355,38 @@ fn main() {
         }
         let executable = PathBuf::from(&args[2]);
         let child_args = &args[3..];
-        match fetch_codex_allowance(
-            &executable,
-            child_args,
-            Duration::from_secs(input.timeout_secs),
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION"),
-            expected_account_scope,
-            || {
-                // Evaluated at reply receipt inside the read.
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-            },
-        ) {
+        let clock = || {
+            // Evaluated at reply receipt inside the read.
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        };
+        let result = if let Some(codex_home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
+            fetch_codex_allowance_with_codex_home(
+                &executable,
+                child_args,
+                Duration::from_secs(input.timeout_secs),
+                ai_session_tracker_core::process::AllowanceClientIdentity {
+                    name: env!("CARGO_PKG_NAME"),
+                    version: env!("CARGO_PKG_VERSION"),
+                },
+                expected_account_scope,
+                clock,
+                &codex_home,
+            )
+        } else {
+            fetch_codex_allowance(
+                &executable,
+                child_args,
+                Duration::from_secs(input.timeout_secs),
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                expected_account_scope,
+                clock,
+            )
+        };
+        match result {
             Ok(read) => println!("{}", read.envelope()),
             Err(error) => {
                 eprintln!("{error}");
@@ -439,6 +461,131 @@ fn main() {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--device-code-login") {
+        // Interactive, persistent login: this process emits the validated
+        // user code immediately, retains the same app-server session until
+        // account/login/completed, then verifies the resulting account.
+        // CODEX_HOME is mandatory so this route never touches the host profile.
+        use std::io::Write;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if args.len() < 4 {
+            eprintln!(
+                "usage: ais-codex-transport --device-code-login <executable> <timeout_secs> [args...]"
+            );
+            std::process::exit(2);
+        }
+        let Some(codex_home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) else {
+            eprintln!("isolated Codex profile required");
+            std::process::exit(2);
+        };
+        let timeout_secs = args[3]
+            .parse::<u64>()
+            .ok()
+            .filter(|value| (1..=900).contains(value));
+        let Some(timeout_secs) = timeout_secs else {
+            eprintln!("invalid device-code login timeout");
+            std::process::exit(2);
+        };
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let input_cancellation = Arc::clone(&cancellation);
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut command = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut command);
+            // The helper's stdin is a one-command control channel. Any
+            // input or EOF cancels; it is never forwarded to the provider.
+            input_cancellation.store(true, Ordering::SeqCst);
+        });
+
+        let executable = PathBuf::from(&args[2]);
+        let (mut session, login_id) =
+            match ai_session_tracker_core::process::begin_codex_device_code_login_with_codex_home_and_cancel(
+                &executable,
+                &args[4..],
+                Duration::from_secs(timeout_secs),
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                &codex_home,
+                Some(Arc::clone(&cancellation)),
+            ) {
+                Ok((session, login)) => {
+                    let event = serde_json::json!({
+                        "event": "loginStarted",
+                        "userCode": login.user_code,
+                        "verificationUrl": login.verification_url,
+                    });
+                    let mut stdout = std::io::stdout().lock();
+                    let encoded = serde_json::to_vec(&event).expect("event is serializable");
+                    if stdout.write_all(&encoded).is_err()
+                        || stdout.write_all(b"\n").is_err()
+                        || stdout.flush().is_err()
+                    {
+                        drop(session);
+                        return;
+                    }
+                    (session, login.login_id)
+                }
+                Err(_) if cancellation.load(Ordering::SeqCst) => return,
+                Err(_) => {
+                    eprintln!("device-code login could not be started");
+                    std::process::exit(1);
+                }
+            };
+        if session
+            .wait_for_device_code_login_completion(&login_id)
+            .is_err()
+        {
+            let cancelled = cancellation.load(Ordering::SeqCst);
+            drop(session);
+            if cancelled {
+                return;
+            }
+            eprintln!("device-code login did not complete");
+            std::process::exit(1);
+        }
+        let account_json = match session.account_json() {
+            Ok(account) => account,
+            Err(_) => {
+                let cancelled = cancellation.load(Ordering::SeqCst);
+                drop(session);
+                if cancelled {
+                    return;
+                }
+                eprintln!("account verification failed");
+                std::process::exit(1);
+            }
+        };
+        let account =
+            match ai_session_tracker_core::codex::verified_chatgpt_subscription(&account_json) {
+                Ok(account) => account,
+                Err(_) => {
+                    drop(session);
+                    eprintln!("account verification failed");
+                    std::process::exit(1);
+                }
+            };
+        if cancellation.load(Ordering::SeqCst) {
+            drop(session);
+            return;
+        }
+        let event = serde_json::json!({
+            "event": "loginCompleted",
+            "planType": account.plan_type,
+            "usageBasedBilling": account.usage_based_billing,
+        });
+        let mut stdout = std::io::stdout().lock();
+        let encoded = serde_json::to_vec(&event).expect("event is serializable");
+        if stdout.write_all(&encoded).is_err()
+            || stdout.write_all(b"\n").is_err()
+            || stdout.flush().is_err()
+        {
+            drop(session);
+            std::process::exit(1);
         }
         return;
     }

@@ -1,10 +1,26 @@
 import Foundation
 
 /// Shared scheduling transaction. Tests inject a helper so no power settings are changed.
+public enum TrackerWakeHelperIsolation {
+    public static let installedAppBundleIdentifier = "com.proxsyi.sessiontracker"
+
+    public static func canUseSharedHelper(bundleIdentifier: String?) -> Bool {
+        bundleIdentifier == installedAppBundleIdentifier
+    }
+
+    public static func diagnosticsDirectoryName(bundleIdentifier: String?) -> String {
+        guard !canUseSharedHelper(bundleIdentifier: bundleIdentifier) else { return "SessionTracker" }
+        let identity = (bundleIdentifier ?? "unknown")
+            .replacingOccurrences(of: #"[^A-Za-z0-9.-]"#, with: "_", options: .regularExpression)
+        return "SessionTracker-\(identity.isEmpty ? "unknown" : identity)"
+    }
+}
+
 public enum TrackerWakeSchedule {
-    public static func synchronize(provider: String, enabled: Bool, slots: [TrackerScheduleTime],
+    public static func synchronize(provider: String, bundleIdentifier: String?, enabled: Bool, slots: [TrackerScheduleTime],
                                    testEpoch: Double, now: Date, calendar: Calendar = .autoupdatingCurrent,
                                    run: ([String]) throws -> Void) throws -> [(wake: Date, ping: Date)] {
+        guard TrackerWakeHelperIsolation.canUseSharedHelper(bundleIdentifier: bundleIdentifier) else { return [] }
         precondition(provider == "claude" || provider == "codex")
         try run(["purge", provider])
         try run(["purge", "legacy"])

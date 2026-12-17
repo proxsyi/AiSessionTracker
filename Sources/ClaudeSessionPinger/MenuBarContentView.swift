@@ -8,11 +8,14 @@ struct MenuBarContentView: View {
     @EnvironmentObject var settings: SettingsStore
     @State private var now = Date()
     let embedded: Bool
+    let terminalSchedule: (() -> Date?)?
+    @AppStorage(TrackerTerminalPreferences.claudeHistory) private var terminalHistory = false
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    init(embedded: Bool = false) {
+    init(embedded: Bool = false, terminalSchedule: (() -> Date?)? = nil) {
         self.embedded = embedded
+        self.terminalSchedule = terminalSchedule
     }
 
     @ViewBuilder
@@ -23,7 +26,7 @@ struct MenuBarContentView: View {
                     menuCard { updateBanner(update) }
                 }
                 menuCard { usageSection }
-                menuCard { serviceStatusSection }
+                if terminalSchedule == nil || appState.serviceStatus != nil { menuCard { serviceStatusSection } }
                 if settings.showNextPossibleCountdown || settings.showScheduledCountdown {
                     menuCard { countdownSection }
                 }
@@ -153,6 +156,12 @@ struct MenuBarContentView: View {
                 )
             }
 
+            ForEach(appState.usage?.additionalWeekly ?? []) { limit in
+                if settings.showAdditionalLimit(limit.family) {
+                    usageRow(title: limit.family.title, percent: limit.percent, resetText: nil)
+                }
+            }
+
             if let error = appState.usageError {
                 Text(error)
                     .font(.system(size: 11))
@@ -244,8 +253,9 @@ struct MenuBarContentView: View {
     }
 
     private var sessionResetText: String? {
-        guard let date = appState.usage?.sessionResetsAt else { return nil }
-        return "Resets at \(date.formatted(date: .omitted, time: .shortened))"
+        TrackerUsageResetText.detail(for: appState.usage?.sessionResetsAt, now: now,
+            missing: terminalSchedule != nil && appState.usage?.sessionPercent != nil
+                ? "Reset time not reported" : nil)
     }
 
     private var weeklyResetText: String? {
@@ -266,16 +276,17 @@ struct MenuBarContentView: View {
             countdown: primaryCountdownText,
             secondary: secondaryCountdownText
         ) {
-            Button(appState.status == .sending ? "Sending\u{2026}" : "Ping now") {
-                appState.pingNow()
-            }
-            .claudePrimaryButton()
-            .disabled(appState.status == .sending)
         }
     }
 
     private var nextPossibleSessionDate: Date? {
-        appState.nextPossibleSessionDate(now: now)
+        if terminalSchedule != nil {
+            guard let usage = appState.usage,
+                  let session = usage.sessionPercent, let weekly = usage.weeklyPercent else { return nil }
+            if weekly >= 100 { return usage.weeklyResetsAt }
+            return session >= 100 ? usage.sessionResetsAt : now
+        }
+        return appState.nextPossibleSessionDate(now: now)
     }
 
     private var effectiveCountdownFocus: CountdownFocus {
@@ -294,12 +305,17 @@ struct MenuBarContentView: View {
             : "Next scheduled session in"
     }
 
+    private var nextScheduledSessionDate: Date? {
+        if let terminalSchedule { return terminalSchedule() }
+        return appState.nextFireDate
+    }
+
     private var primaryCountdownText: String {
         guard settings.showNextPossibleCountdown || settings.showScheduledCountdown else { return "Hidden" }
         let date = effectiveCountdownFocus == .nextPossible
             ? nextPossibleSessionDate
-            : appState.nextFireDate
-        guard let date else { return effectiveCountdownFocus == .scheduled ? "Off" : "Now" }
+            : nextScheduledSessionDate
+        guard let date else { return effectiveCountdownFocus == .scheduled ? "Off" : (terminalSchedule != nil ? "Unknown" : "Now") }
         if date.timeIntervalSince(now) <= 1 { return "Now" }
         return durationText(until: date)
     }
@@ -307,7 +323,7 @@ struct MenuBarContentView: View {
     private var secondaryCountdownText: String? {
         if effectiveCountdownFocus == .nextPossible,
            settings.showScheduledCountdown,
-           let scheduled = appState.nextFireDate {
+           let scheduled = nextScheduledSessionDate {
             let time = scheduled.formatted(date: .omitted, time: .shortened)
             return "Scheduled session in \(durationText(until: scheduled)) · \(time)"
         }
@@ -335,7 +351,6 @@ struct MenuBarContentView: View {
         HStack {
             Button("Settings") {
                 appState.requestShowSettings?()
-                appState.requestClosePopover?()
             }
             .claudeGhostButton()
             Spacer()

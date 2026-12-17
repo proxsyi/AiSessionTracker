@@ -3,6 +3,79 @@ import XCTest
 @testable import GPTTrackerFeature
 
 final class UsageCheckerTests: XCTestCase {
+    func testConfiguredCodexAppServerReplacesWebCodexWithoutDroppingChatGPTTracks() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        func track(_ id: String, scope: GPTUsageScope, percent: Int, seconds: Int? = nil) -> GPTUsageTrack {
+            GPTUsageTrack(id: id, scope: scope, title: id, usedPercent: percent, remaining: nil,
+                          limit: nil, resetsAt: nil, windowSeconds: seconds, isBlocked: false, modelSlug: nil)
+        }
+        let web = GPTUsage(
+            tracks: [
+                track("codex-web-session", scope: .codex, percent: 91, seconds: 18_000),
+                track("chatgpt-message-usage", scope: .chatGPTModel, percent: 14),
+            ], blockedFeatures: ["web-search"], planType: "web-plan", fetchedAt: now,
+            sourceWarnings: ["ChatGPT feature source warning."]
+        )
+        let appServer = GPTUsage(
+            tracks: [
+                track("codex-primary-18000", scope: .codex, percent: 23, seconds: 18_000),
+                track("codex-secondary-604800", scope: .codex, percent: 42, seconds: 604_800),
+            ], blockedFeatures: [], planType: "plus", fetchedAt: now.addingTimeInterval(5),
+            sourceWarnings: []
+        )
+
+        let merged = try XCTUnwrap(AppState.mergeUsage(
+            webUsage: web,
+            codexAppServerUsage: appServer,
+            codexAppServerConfigured: true
+        ))
+
+        XCTAssertEqual(merged.tracks.map(\.id), [
+            "codex-primary-18000", "codex-secondary-604800", "chatgpt-message-usage"
+        ])
+        XCTAssertEqual(merged.planType, "plus")
+        XCTAssertEqual(merged.blockedFeatures, ["web-search"])
+        XCTAssertEqual(merged.sourceWarnings, ["ChatGPT feature source warning."])
+        XCTAssertEqual(merged.fetchedAt, now.addingTimeInterval(5))
+    }
+
+    func testConfiguredCodexAppServerNeverFallsBackToWebCodexRows() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let web = GPTUsage(
+            tracks: [
+                GPTUsageTrack(id: "codex-web-session", scope: .codex, title: "Web Codex", usedPercent: 10,
+                              remaining: nil, limit: nil, resetsAt: nil, windowSeconds: 18_000,
+                              isBlocked: false, modelSlug: nil),
+                GPTUsageTrack(id: "chatgpt-message-usage", scope: .chatGPTModel, title: "ChatGPT", usedPercent: 7,
+                              remaining: nil, limit: nil, resetsAt: nil, windowSeconds: nil,
+                              isBlocked: false, modelSlug: nil),
+            ], blockedFeatures: [], planType: nil, fetchedAt: now
+        )
+
+        let merged = try XCTUnwrap(AppState.mergeUsage(
+            webUsage: web,
+            codexAppServerUsage: nil,
+            codexAppServerConfigured: true
+        ))
+
+        XCTAssertEqual(merged.tracks.map(\.id), ["chatgpt-message-usage"])
+        XCTAssertEqual(merged.sourceWarnings, ["Codex app-server usage is unavailable; web Codex values were withheld."])
+    }
+
+    func testUnconfiguredCodexAppServerPreservesExistingWebUsage() throws {
+        let web = GPTUsage(tracks: [
+            GPTUsageTrack(id: "codex-web-session", scope: .codex, title: "Web Codex", usedPercent: 10,
+                          remaining: nil, limit: nil, resetsAt: nil, windowSeconds: 18_000,
+                          isBlocked: false, modelSlug: nil)
+        ], blockedFeatures: [], planType: nil, fetchedAt: Date())
+
+        XCTAssertEqual(AppState.mergeUsage(
+            webUsage: web,
+            codexAppServerUsage: nil,
+            codexAppServerConfigured: false
+        ), web)
+    }
+
     func testPingLimitChecksStayWithinTheirAIAndModel() {
         func track(_ id: String, scope: GPTUsageScope, percent: Int, seconds: Int? = nil, model: String? = nil) -> GPTUsageTrack {
             GPTUsageTrack(id: id, scope: scope, title: id, usedPercent: percent, remaining: nil,

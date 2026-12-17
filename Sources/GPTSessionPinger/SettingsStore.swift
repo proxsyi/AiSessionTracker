@@ -17,8 +17,15 @@ final class SettingsStore: ObservableObject {
         return UserDefaults(suiteName: suiteName) ?? .standard
     }()
 
+    nonisolated static let appServerCandidateBundleIdentifier =
+        "com.proxsyi.sessiontracker.appserver-candidate"
+
     nonisolated static func defaultsSuiteName(for bundleIdentifier: String?) -> String? {
-        bundleIdentifier == serviceDomain ? nil : serviceDomain
+        if bundleIdentifier == serviceDomain { return nil }
+        if bundleIdentifier == appServerCandidateBundleIdentifier {
+            return "\(appServerCandidateBundleIdentifier).gpt"
+        }
+        return serviceDomain
     }
 
     static let availableThresholds = [25, 50, 75, 90, 95, 100]

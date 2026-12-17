@@ -176,7 +176,7 @@ fn effort_rank(id: &str) -> usize {
 }
 
 /// The lowest supported effort id with a recognized rank. New unranked IDs remain available for explicit pins.
-pub fn lowest_effort<'a>(efforts: &'a [String]) -> Option<&'a str> {
+pub fn lowest_effort(efforts: &[String]) -> Option<&str> {
     efforts
         .iter()
         .filter(|id| effort_rank(id) < 99)

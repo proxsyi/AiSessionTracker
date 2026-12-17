@@ -35,8 +35,8 @@
 //! - Lines over [`MAX_LINE_BYTES`] are rejected before parsing.
 //! - Duplicate or unknown top-level keys are rejected (manual visitor;
 //!   derived structs would also catch duplicates, but the explicit
-//!   visitor keeps the rule obvious and total). Only `id`, `method`,
-//!   `params`, `result`, `error` may appear.
+//!   visitor keeps the rule obvious and total). A notification may also
+//!   carry the CLI's optional unsigned `emittedAtMs` timestamp.
 //! - `id` must be an integer (this crate issues integer ids only):
 //!   string/float/null ids are malformed.
 //! - Exactly one outcome per line: `id` requires exactly one of
@@ -86,12 +86,83 @@ pub fn initialized_notification() -> String {
         .expect("serializing a constructed Value cannot fail")
 }
 
-/// `account/read` request. `params` omitted (schema-valid:
-/// `GetAccountParams` has only the optional `refreshToken`, which
-/// this route never requests — no token refresh side effects).
+/// `account/read` requires a params object on the installed CLI.
+/// Explicitly disable token refresh for the read-only probe.
 pub fn account_read_request(id: i64) -> String {
-    serde_json::to_string(&json!({"id": id, "method": "account/read"}))
-        .expect("serializing a constructed Value cannot fail")
+    serde_json::to_string(&json!({
+        "id": id, "method": "account/read", "params": {"refreshToken": false},
+    }))
+    .expect("serializing a constructed Value cannot fail")
+}
+
+/// `account/login/start` request for the supported ChatGPT device-code flow.
+pub fn device_code_login_start_request(id: i64) -> String {
+    serde_json::to_string(&json!({
+        "id": id,
+        "method": "account/login/start",
+        "params": {"type": "chatgptDeviceCode"},
+    }))
+    .expect("serializing a constructed Value cannot fail")
+}
+
+/// Validated, displayable details returned by the device-code login flow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceCodeLoginStart {
+    pub login_id: String,
+    pub user_code: String,
+    pub verification_url: String,
+}
+
+impl DeviceCodeLoginStart {
+    fn from_result(result: &Value) -> Result<Self, SessionError> {
+        let login_id = result.get("loginId").and_then(Value::as_str);
+        let user_code = result.get("userCode").and_then(Value::as_str);
+        let verification_url = result.get("verificationUrl").and_then(Value::as_str);
+        let valid_url = verification_url.filter(|url| supported_verification_url(url));
+
+        if result.get("type").and_then(Value::as_str) != Some("chatgptDeviceCode") {
+            return Err(SessionError::Malformed(
+                "invalid device-code login response".to_string(),
+            ));
+        }
+        let (Some(login_id), Some(user_code), Some(verification_url)) = (
+            valid_login_text(login_id, 256),
+            valid_login_text(user_code, 128),
+            valid_url,
+        ) else {
+            return Err(SessionError::Malformed(
+                "invalid device-code login response".to_string(),
+            ));
+        };
+
+        Ok(Self {
+            login_id: login_id.to_string(),
+            user_code: user_code.to_string(),
+            verification_url: verification_url.to_string(),
+        })
+    }
+}
+
+fn valid_login_text(value: Option<&str>, max_bytes: usize) -> Option<&str> {
+    value.filter(|text| {
+        !text.is_empty()
+            && text.len() <= max_bytes
+            && text.trim() == *text
+            && !text.chars().any(char::is_control)
+    })
+}
+
+fn supported_verification_url(url: &str) -> bool {
+    let Some(remainder) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+    let authority = &remainder[..authority_end];
+    authority.eq_ignore_ascii_case("auth.openai.com")
+        && remainder.as_bytes().get(authority_end) == Some(&b'/')
+        && !remainder[authority_end..]
+            .chars()
+            .any(|character| character.is_whitespace() || character == '\\')
 }
 
 /// `account/rateLimits/read` request. `params` omitted (schema-valid:
@@ -214,6 +285,7 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                 let mut seen_id = false;
                 let mut seen_method = false;
                 let mut seen_params = false;
+                let mut seen_emitted_at_ms = false;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "id" => {
@@ -237,6 +309,13 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                             seen_params = true;
                             probe.params = map.next_value::<Option<Value>>()?;
                         }
+                        "emittedAtMs" => {
+                            if seen_emitted_at_ms {
+                                return Err(de::Error::custom("duplicate notification timestamp"));
+                            }
+                            seen_emitted_at_ms = true;
+                            map.next_value::<u64>()?;
+                        }
                         "result" => {
                             if probe.result.is_some() {
                                 return Err(de::Error::custom("duplicate envelope key `result`"));
@@ -251,6 +330,17 @@ impl<'de> Deserialize<'de> for EnvelopeProbe {
                         }
                         _ => return Err(de::Error::custom("unknown envelope key")),
                     }
+                }
+                if seen_id && probe.id.is_none() {
+                    return Err(de::Error::custom("null envelope id"));
+                }
+                if seen_emitted_at_ms
+                    && (seen_id
+                        || probe.method.is_none()
+                        || probe.result.is_some()
+                        || probe.error.is_some())
+                {
+                    return Err(de::Error::custom("timestamp outside notification"));
                 }
                 Ok(probe)
             }
@@ -311,9 +401,12 @@ fn parse_with_limit(line: &str, limit: usize) -> Result<ParsedLine, ParseLineErr
             }
         }
         None => {
-            if probe.method.is_some() && probe.result.is_none() && probe.error.is_none() {
+            if let Some(method) = probe.method
+                && probe.result.is_none()
+                && probe.error.is_none()
+            {
                 Ok(ParsedLine::Notification {
-                    method: probe.method.expect("method present by shape check"),
+                    method,
                     params: probe.params,
                 })
             } else {
@@ -385,6 +478,9 @@ pub enum SessionError {
     IdExhausted,
     /// `model/list` pagination exceeded [`MAX_MODEL_LIST_PAGES`].
     PaginationLimit,
+    /// The device-code login completed unsuccessfully. Provider error
+    /// text is intentionally discarded because it may contain private data.
+    DeviceCodeLoginFailed,
 }
 
 impl std::fmt::Display for SessionError {
@@ -414,6 +510,7 @@ impl std::fmt::Display for SessionError {
             }
             Self::IdExhausted => write!(f, "request id space exhausted"),
             Self::PaginationLimit => write!(f, "model/list pagination limit exceeded"),
+            Self::DeviceCodeLoginFailed => write!(f, "device-code login was not completed"),
         }
     }
 }
@@ -445,6 +542,8 @@ pub struct Session<T: LineTransport> {
     transport: T,
     next_id: i64,
     failure: Option<SessionError>,
+    device_code_login_id: Option<String>,
+    device_code_login_completed: bool,
 }
 
 impl<T: LineTransport> Session<T> {
@@ -453,6 +552,8 @@ impl<T: LineTransport> Session<T> {
             transport,
             next_id: first_id,
             failure: None,
+            device_code_login_id: None,
+            device_code_login_completed: false,
         }
     }
 
@@ -544,6 +645,123 @@ impl<T: LineTransport> Session<T> {
         Ok(self.call(account_read_request)?.to_string())
     }
 
+    /// Begin ChatGPT device-code authorization. The returned URL is
+    /// restricted to OpenAI's HTTPS auth host before it can reach UI code.
+    /// A session owns at most one login flow so optional completion IDs
+    /// remain unambiguous on this dedicated app-server connection.
+    pub fn begin_device_code_login(&mut self) -> Result<DeviceCodeLoginStart, SessionError> {
+        if self.device_code_login_id.is_some() {
+            let error = SessionError::Malformed("device-code login already started".to_string());
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
+        let result = self.call(device_code_login_start_request)?;
+        match DeviceCodeLoginStart::from_result(&result) {
+            Ok(login) => {
+                self.device_code_login_id = Some(login.login_id.clone());
+                Ok(login)
+            }
+            Err(error) => {
+                self.failure = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Wait for the completion notification belonging to the single
+    /// device-code login started on this session. Only a completion that
+    /// echoes the explicit start-response ID is accepted; uncorrelated
+    /// completions are ignored under the notification bound. Server error
+    /// text is redacted.
+    pub fn wait_for_device_code_login_completion(
+        &mut self,
+        expected_login_id: &str,
+    ) -> Result<(), SessionError> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        let result = self.wait_for_device_code_login_completion_inner(expected_login_id);
+        if let Err(error) = &result {
+            self.failure = Some(error.clone());
+        }
+        result
+    }
+
+    fn wait_for_device_code_login_completion_inner(
+        &mut self,
+        expected_login_id: &str,
+    ) -> Result<(), SessionError> {
+        if valid_login_text(Some(expected_login_id), 256).is_none() {
+            return Err(SessionError::Malformed(
+                "invalid device-code login id".to_string(),
+            ));
+        }
+        if self.device_code_login_id.as_deref() != Some(expected_login_id)
+            || self.device_code_login_completed
+        {
+            return Err(SessionError::Malformed(
+                "device-code login completion did not match active login".to_string(),
+            ));
+        }
+
+        let mut notices = 0usize;
+        loop {
+            let line = self.transport.recv_line().ok_or(SessionError::Closed)?;
+            match parse_line(&line)? {
+                ParsedLine::Notification { method, params } => {
+                    if method != "account/login/completed" {
+                        notices += 1;
+                        if notices > MAX_NOTICES_PER_RESPONSE {
+                            return Err(SessionError::TooManyNotices {
+                                limit: MAX_NOTICES_PER_RESPONSE,
+                            });
+                        }
+                        continue;
+                    }
+
+                    let correlated = params
+                        .as_ref()
+                        .and_then(|params| params.get("loginId"))
+                        .and_then(Value::as_str)
+                        == Some(expected_login_id);
+                    if !correlated {
+                        notices += 1;
+                        if notices > MAX_NOTICES_PER_RESPONSE {
+                            return Err(SessionError::TooManyNotices {
+                                limit: MAX_NOTICES_PER_RESPONSE,
+                            });
+                        }
+                        continue;
+                    }
+
+                    let Some(params) = params else {
+                        return Err(SessionError::Malformed(
+                            "invalid device-code login completion".to_string(),
+                        ));
+                    };
+                    let Some(success) = params.get("success").and_then(Value::as_bool) else {
+                        return Err(SessionError::Malformed(
+                            "invalid device-code login completion".to_string(),
+                        ));
+                    };
+                    if success {
+                        self.device_code_login_completed = true;
+                        return Ok(());
+                    }
+                    return Err(SessionError::DeviceCodeLoginFailed);
+                }
+                ParsedLine::ServerRequest { id, .. } => {
+                    return Err(SessionError::UnsupportedCallback { id });
+                }
+                ParsedLine::Result { .. } | ParsedLine::Error { .. } => {
+                    return Err(SessionError::Malformed(
+                        "unexpected response while awaiting device-code login".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
     /// `account/rateLimits/read`; returns the `result` payload as JSON
     /// for `codex::GetAccountRateLimitsResponse::from_json`.
     pub fn rate_limits_json(&mut self) -> Result<String, SessionError> {
@@ -622,10 +840,166 @@ mod tests {
     }
 
     #[test]
-    fn account_read_request_omits_optional_params() {
+    fn device_code_login_start_uses_subscription_flow_and_returns_validated_details() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        let login = session.begin_device_code_login().unwrap();
+
+        assert_eq!(login.login_id, "login-7");
+        assert_eq!(login.user_code, "ABCD-EFGH");
+        assert_eq!(
+            login.verification_url,
+            "https://auth.openai.com/codex/device"
+        );
+        assert_eq!(
+            session.transport().sent,
+            vec!["{\"id\":7,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}".to_string()]
+        );
+    }
+
+    #[test]
+    fn device_code_login_waits_for_matching_completion_after_unrelated_notice() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+            "{\"method\":\"account/updated\",\"params\":{}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap();
+
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_rejects_a_second_start_on_the_same_session() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        session.begin_device_code_login().unwrap();
+
+        let error = session.begin_device_code_login().unwrap_err();
+
+        assert_eq!(
+            error,
+            SessionError::Malformed("device-code login already started".to_string())
+        );
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_ignores_uncorrelated_completion_variants_until_matching() {
+        const START: &str = "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}";
+        let uncorrelated = [
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":null}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":7}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":\"another-login\"}}",
+        ];
+        const MATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}";
+        let mut lines = vec![START];
+        lines.extend(uncorrelated);
+        lines.push(MATCHED);
+
+        let fake = FakeTransport::raw(&lines);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap();
+
+        assert!(session.transport().raw.is_empty());
+        assert_eq!(session.transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn device_code_login_failure_does_not_expose_server_error_text() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+            "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"loginId\":\"login-7\",\"error\":\"private-provider-error-marker\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+        let login = session.begin_device_code_login().unwrap();
+
+        let error = session
+            .wait_for_device_code_login_completion(&login.login_id)
+            .unwrap_err();
+
+        assert_eq!(error, SessionError::DeviceCodeLoginFailed);
+        assert!(!error.to_string().contains("private-provider-error-marker"));
+    }
+
+    #[test]
+    fn device_code_login_bounds_uncorrelated_completion_notifications() {
+        const START: &str = "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}";
+        const UNMATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"another-login\"}}";
+        const MATCHED: &str = "{\"method\":\"account/login/completed\",\"params\":{\"success\":true,\"loginId\":\"login-7\"}}";
+
+        for (count, should_exceed_limit) in [
+            (MAX_NOTICES_PER_RESPONSE, false),
+            (MAX_NOTICES_PER_RESPONSE + 1, true),
+        ] {
+            let mut lines = vec![START];
+            lines.extend(vec![UNMATCHED; count]);
+            lines.push(MATCHED);
+            let fake = FakeTransport::raw(&lines);
+            let mut session = Session::new(fake, 7);
+            let login = session.begin_device_code_login().unwrap();
+            let result = session.wait_for_device_code_login_completion(&login.login_id);
+
+            if should_exceed_limit {
+                let expected = SessionError::TooManyNotices {
+                    limit: MAX_NOTICES_PER_RESPONSE,
+                };
+                assert_eq!(result, Err(expected.clone()));
+                assert_eq!(session.rate_limits_json(), Err(expected));
+                assert_eq!(session.transport().sent.len(), 1);
+            } else {
+                result.unwrap();
+                assert!(session.transport().raw.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn device_code_login_start_rejects_untrusted_verification_urls() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com.evil.example/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        assert!(matches!(
+            session.begin_device_code_login(),
+            Err(SessionError::Malformed(message)) if message == "invalid device-code login response"
+        ));
+    }
+
+    #[test]
+    fn device_code_login_start_rejects_mismatched_response_type() {
+        let fake = FakeTransport::raw(&[
+            "{\"id\":7,\"result\":{\"type\":\"chatgpt\",\"loginId\":\"login-7\",\"userCode\":\"ABCD-EFGH\",\"verificationUrl\":\"https://auth.openai.com/codex/device\"}}",
+        ]);
+        let mut session = Session::new(fake, 7);
+
+        assert!(matches!(
+            session.begin_device_code_login(),
+            Err(SessionError::Malformed(message)) if message == "invalid device-code login response"
+        ));
+    }
+
+    #[test]
+    fn account_read_request_requires_params_and_disables_token_refresh() {
         assert_eq!(
             account_read_request(5),
-            "{\"id\":5,\"method\":\"account/read\"}"
+            "{\"id\":5,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}"
         );
     }
 
@@ -715,6 +1089,29 @@ mod tests {
                 result: json!({"id": 999, "s": "{\"id\":5}"}),
             }
         );
+    }
+
+    #[test]
+    fn accepts_only_one_unsigned_timestamp_and_only_on_a_notification() {
+        assert!(matches!(
+            parse_line(
+                r#"{"method":"remoteControl/status/changed","params":{},"emittedAtMs":1760000000000}"#
+            ),
+            Ok(ParsedLine::Notification { .. })
+        ));
+        for line in [
+            r#"{"id":2,"method":"callback","emittedAtMs":1}"#,
+            r#"{"id":2,"result":{},"emittedAtMs":1}"#,
+            r#"{"method":"notice","emittedAtMs":1,"emittedAtMs":2}"#,
+            r#"{"method":"notice","emittedAtMs":-1}"#,
+            r#"{"method":"notice","emittedAtMs":"1"}"#,
+            r#"{"id":null,"method":"notice","emittedAtMs":1}"#,
+        ] {
+            assert!(
+                matches!(parse_line(line), Err(ParseLineError::Malformed(_))),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -819,12 +1216,11 @@ mod tests {
                 self.templates.push_back(template.clone());
             }
             self.last_template = Some(template.clone());
-            if let Some(last_sent) = self.sent.last() {
-                if let Ok(request) = serde_json::from_str::<Value>(last_sent) {
-                    if let (Some(id), Some(slot)) = (request.get("id"), template.get_mut("id")) {
-                        *slot = id.clone();
-                    }
-                }
+            if let Some(last_sent) = self.sent.last()
+                && let Ok(request) = serde_json::from_str::<Value>(last_sent)
+                && let (Some(id), Some(slot)) = (request.get("id"), template.get_mut("id"))
+            {
+                *slot = id.clone();
             }
             Some(template.to_string())
         }

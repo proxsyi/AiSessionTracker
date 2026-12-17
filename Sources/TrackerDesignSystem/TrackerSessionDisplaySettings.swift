@@ -7,14 +7,16 @@ public struct TrackerSessionDisplaySettings: View {
     @Binding var autoStart: Bool
     let accent: Color
     let clearGlass: Bool
+    let supportsAutoStart: Bool
 
-    public init(nextPossible: Binding<Bool>, scheduled: Binding<Bool>, focusScheduled: Binding<Bool>, autoStart: Binding<Bool>, accent: Color, clearGlass: Bool) {
+    public init(nextPossible: Binding<Bool>, scheduled: Binding<Bool>, focusScheduled: Binding<Bool>, autoStart: Binding<Bool>, accent: Color, clearGlass: Bool, supportsAutoStart: Bool = true) {
         _nextPossible = nextPossible
         _scheduled = scheduled
         _focusScheduled = focusScheduled
         _autoStart = autoStart
         self.accent = accent
         self.clearGlass = clearGlass
+        self.supportsAutoStart = supportsAutoStart
     }
 
     public var body: some View {
@@ -34,8 +36,12 @@ public struct TrackerSessionDisplaySettings: View {
                     .help("The other enabled countdown appears underneath in gray.")
                 }
             }
-            TrackerSettingsToggleRow("Start sessions when available", isOn: $autoStart, accent: accent, clearGlass: clearGlass,
-                helpText: "Starts an available session unless a scheduled ping is due within five hours.")
+            if supportsAutoStart {
+                TrackerSettingsToggleRow("Start sessions when available", isOn: $autoStart, accent: accent, clearGlass: clearGlass,
+                    helpText: "Starts an available session unless a scheduled ping is due within five hours.")
+            } else {
+                TrackerSettingsCaption("Auto-start is available in General after enabling a verified CLI schedule.")
+            }
         }
     }
 }

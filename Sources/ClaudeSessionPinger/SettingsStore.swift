@@ -25,8 +25,15 @@ final class SettingsStore: ObservableObject {
         return UserDefaults(suiteName: suiteName) ?? .standard
     }()
 
+    nonisolated private static let appServerCandidateBundleIdentifier =
+        "com.proxsyi.sessiontracker.appserver-candidate"
+
     nonisolated static func defaultsSuiteName(for bundleIdentifier: String?) -> String? {
-        bundleIdentifier == serviceDomain ? nil : serviceDomain
+        if bundleIdentifier == serviceDomain { return nil }
+        if bundleIdentifier == appServerCandidateBundleIdentifier {
+            return "\(appServerCandidateBundleIdentifier).claude"
+        }
+        return serviceDomain
     }
 
     /// Usage-alert percentages the user can pick from in Settings.
@@ -47,6 +54,8 @@ final class SettingsStore: ObservableObject {
         static let message = "message"
         static let conversationID = "conversationID"
         static let showSessionBar = "showSessionBar"
+        static let automaticallyShowNewLimits = "claudeAutomaticallyShowNewLimits"
+        static let additionalLimitVisibility = "claudeAdditionalLimitVisibility"
         static let showWeeklyBar = "showWeeklyBar"
         static let showHistoryChart = "showHistoryChart"
         static let notifySessionAvailable = "notifySessionAvailable"
@@ -85,6 +94,27 @@ final class SettingsStore: ObservableObject {
     @Published var conversationID: String {
         didSet { serviceDefaults.set(conversationID, forKey: Keys.conversationID) }
     }
+    @Published var automaticallyShowNewLimits: Bool {
+        didSet { serviceDefaults.set(automaticallyShowNewLimits, forKey: Keys.automaticallyShowNewLimits) }
+    }
+    @Published private(set) var additionalLimitVisibility: [String: Bool] {
+        didSet { serviceDefaults.set(additionalLimitVisibility, forKey: Keys.additionalLimitVisibility) }
+    }
+
+    func registerAdditionalLimits(_ limits: [ClaudeAdditionalLimit]) {
+        for limit in limits where additionalLimitVisibility[limit.family.rawValue] == nil {
+            additionalLimitVisibility[limit.family.rawValue] = automaticallyShowNewLimits
+        }
+    }
+
+    func showAdditionalLimit(_ family: ClaudeAdditionalLimit.Family) -> Bool {
+        additionalLimitVisibility[family.rawValue] ?? automaticallyShowNewLimits
+    }
+
+    func setAdditionalLimit(_ family: ClaudeAdditionalLimit.Family, visible: Bool) {
+        additionalLimitVisibility[family.rawValue] = visible
+    }
+
     @Published var showSessionBar: Bool {
         didSet { serviceDefaults.set(showSessionBar, forKey: Keys.showSessionBar) }
     }
@@ -196,6 +226,9 @@ final class SettingsStore: ObservableObject {
         model = storedModel.isEmpty ? "claude-haiku-4-5-20251001" : storedModel
         message = defaults.string(forKey: Keys.message) ?? "Say 1"
         conversationID = defaults.string(forKey: Keys.conversationID) ?? ""
+        automaticallyShowNewLimits = defaults.object(forKey: Keys.automaticallyShowNewLimits) as? Bool ?? true
+        let savedLimitVisibility = defaults.dictionary(forKey: Keys.additionalLimitVisibility) as? [String: Bool] ?? [:]
+        additionalLimitVisibility = savedLimitVisibility.filter { ClaudeAdditionalLimit.Family(rawValue: $0.key) != nil }
         showSessionBar = defaults.object(forKey: Keys.showSessionBar) == nil ? true : defaults.bool(forKey: Keys.showSessionBar)
         showWeeklyBar = defaults.object(forKey: Keys.showWeeklyBar) == nil ? true : defaults.bool(forKey: Keys.showWeeklyBar)
         showHistoryChart = defaults.bool(forKey: Keys.showHistoryChart)

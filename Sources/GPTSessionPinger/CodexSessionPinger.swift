@@ -168,9 +168,22 @@ final class CodexSessionPinger: ObservableObject {
         static let workComposerMigrationVersion = "codexSessionPingerWorkComposerMigrationVersion"
     }
 
+    nonisolated private static let appServerCandidateBundleIdentifier =
+        "com.proxsyi.sessiontracker.appserver-candidate"
+
+    nonisolated static func defaultsSuiteName(for bundleIdentifier: String?) -> String? {
+        if bundleIdentifier == "com.proxsyi.sessiontracker" { return nil }
+        if bundleIdentifier == appServerCandidateBundleIdentifier {
+            return "\(appServerCandidateBundleIdentifier).codex"
+        }
+        return "com.proxsyi.sessiontracker"
+    }
+
     private static let defaultDefaults: UserDefaults = {
-        if Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker" { return .standard }
-        return UserDefaults(suiteName: "com.proxsyi.sessiontracker") ?? .standard
+        guard let suiteName = defaultsSuiteName(for: Bundle.main.bundleIdentifier) else {
+            return .standard
+        }
+        return UserDefaults(suiteName: suiteName) ?? .standard
     }()
     private static let minimumSpacing: TimeInterval = 5 * 60 * 60
     private static let autoStartFailureCooldown: TimeInterval = 30 * 60
@@ -207,6 +220,10 @@ final class CodexSessionPinger: ObservableObject {
     private let settings: SettingsStore
     private let hostAllowsPinging: Bool
     private let systemActionsAllowed: Bool
+    /// Scheduled pings stay unavailable until the approved app-server sender
+    /// is wired in by the production composition root. No legacy/direct sender
+    /// may be used as a substitute while this is false.
+    private let scheduledTransportAvailable: Bool
     private let refreshUsage: (() async -> GPTUsage?)?
     /// Offline fixture seams (nil in production — route stays off):
     /// planner decision for scheduled attempts, fixture sender, and
@@ -243,11 +260,13 @@ final class CodexSessionPinger: ObservableObject {
          legacyPingSender: LegacyPingSender? = nil,
          planPingSender: PlanPingSender? = nil,
          notificationHandler: PingNotificationHandler? = nil,
+         scheduledTransportAvailable: Bool = false,
          systemActionsAllowed: Bool = true) {
         self.defaults = defaultsOverride ?? Self.defaultDefaults
         self.settings = settings
         self.hostAllowsPinging = hostAllowsPinging
         self.systemActionsAllowed = systemActionsAllowed
+        self.scheduledTransportAvailable = scheduledTransportAvailable
         self.refreshUsage = refreshUsage
         self.scheduledDecisionProvider = scheduledDecisionProvider
         self.fixturePingSender = fixturePingSender
@@ -325,12 +344,17 @@ final class CodexSessionPinger: ObservableObject {
             defaults.removeObject(forKey: Keys.parentMessageID)
         }
         if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) {
-            let installed = CodexWakeSupport.isInstalled
-            wakeHelperInstalled = installed
-            wakeSupportStatus = installed
-                ? "Wake support is installed."
-                : "One-time administrator installation required."
-            wakeTestResult = CodexWakeSupport.lastTestResult
+            if scheduledTransportAvailable {
+                let installed = CodexWakeSupport.isInstalled
+                wakeHelperInstalled = installed
+                wakeSupportStatus = installed
+                    ? "Wake support is installed."
+                    : "One-time administrator installation required."
+                wakeTestResult = CodexWakeSupport.lastTestResult
+            } else {
+                wakeSupportStatus = "Scheduled Codex wake is paused until the approved app-server transport is available."
+                status = "Scheduled Codex pings are paused until the approved app-server transport is available."
+            }
         } else {
             wakeSupportStatus = "Codex wake actions are disabled in this fixture-only preview."
         }
@@ -368,11 +392,6 @@ final class CodexSessionPinger: ObservableObject {
 
     static func validationMessage(for slots: [ScheduleSlot]) -> String? {
         TrackerScheduleRules.validationMessage(slots.map { .init(hour: $0.hour, minute: $0.minute) })
-    }
-
-    func pingNow() {
-        guard hostAllowsPinging else { return }
-        Task { _ = await sendPing(manual: true) }
     }
 
     /// Test seam: drive one scheduled attempt through the same
@@ -459,6 +478,13 @@ final class CodexSessionPinger: ObservableObject {
 
     func reschedule() {
         scheduler.stop()
+        guard scheduledTransportAvailable else {
+            nextFireDate = nil
+            if Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) {
+                synchronizeWakeSchedule()
+            }
+            return
+        }
         guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else {
             nextFireDate = nil
             return
@@ -479,6 +505,10 @@ final class CodexSessionPinger: ObservableObject {
     @discardableResult
     private func sendPing(manual: Bool, preferences: Preferences? = nil) async -> Bool {
         guard hostAllowsPinging else { return false }
+        guard manual || scheduledTransportAvailable else {
+            status = "Scheduled Codex pings are paused until the approved app-server transport is available."
+            return false
+        }
         guard !isPinging else { return false }
         guard manual || TrackerSessionTiming.allowsAutomaticPing(now: Date(), lastSuccess: lastSuccess) else { return false }
         isPinging = true
@@ -931,7 +961,7 @@ final class CodexSessionPinger: ObservableObject {
         guard Self.systemWakeActionsAllowed(hostAllowsPinging: hostAllowsPinging, systemActionsAllowed: systemActionsAllowed) else { return }
         wakeSyncGeneration += 1
         let generation = wakeSyncGeneration
-        let wakeEnabled = enabled && enableScheduledWake
+        let wakeEnabled = scheduledTransportAvailable && enabled && enableScheduledWake
         if !wakeEnabled && !pendingAutomaticWakeIsTest {
             automaticWakeTask?.cancel()
             automaticWakeTask = nil
@@ -957,7 +987,9 @@ final class CodexSessionPinger: ObservableObject {
                         "\(summary.eventCount) Codex wakes scheduled. Next: \($0.formatted(date: .abbreviated, time: .shortened))."
                     } ?? "Codex wake support is on; no future schedule is available yet."
                 } else {
-                    self.wakeSupportStatus = "Scheduled Codex wake is off."
+                    self.wakeSupportStatus = self.scheduledTransportAvailable
+                        ? "Scheduled Codex wake is off."
+                        : "Scheduled Codex wake is paused until the approved app-server transport is available."
                 }
             } catch {
                 guard generation == self.wakeSyncGeneration else { return }

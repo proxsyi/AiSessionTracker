@@ -88,6 +88,9 @@ final class SharedDesignContractTests: XCTestCase {
         let wake = try String(contentsOf: repositoryRoot.appendingPathComponent(
             "Sources/GPTSessionPinger/CodexWakeSupport.swift"
         ))
+        let sharedActivity = try String(contentsOf: repositoryRoot.appendingPathComponent(
+            "Sources/TrackerDesignSystem/TrackerProviderSettings.swift"
+        ))
 
         for feature in [
             "conversationID", "parentMessageID", "PingRecord", "successRateText",
@@ -97,8 +100,12 @@ final class SharedDesignContractTests: XCTestCase {
         ] {
             XCTAssertTrue(pinger.contains(feature), feature)
         }
-        XCTAssertTrue(settings.contains("Open pinger chat"))
-        XCTAssertTrue(settings.contains("Start fresh chat"))
+        XCTAssertTrue(settings.contains("TrackerActivitySettings("))
+        XCTAssertTrue(settings.contains("onOpen: { openPingerChat() }"))
+        XCTAssertTrue(settings.contains("settings.pingConversationID = \"\""))
+        XCTAssertTrue(settings.contains("settings.pingParentMessageID = \"\""))
+        XCTAssertTrue(sharedActivity.contains("Button(\"Open pinger chat\", action: onOpen)"))
+        XCTAssertTrue(sharedActivity.contains("Button(\"Start fresh chat\", action: onStartFresh)"))
         XCTAssertTrue(settings.contains("TrackerWakeSettings("))
         XCTAssertTrue(wake.contains("codexWakeSupportScheduledWakeEpochs"))
         XCTAssertFalse(wake.contains("wakeSupportScheduledWakeEpochs\""))

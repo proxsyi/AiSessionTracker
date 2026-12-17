@@ -7,6 +7,16 @@ cd "$SCRIPT_DIR"
 
 BUILD_DIR=".build/release"
 DIST_DIR="${DIST_DIR:-dist}"
+BUNDLE_IDENTIFIER_OVERRIDE="${BUNDLE_IDENTIFIER_OVERRIDE:-}"
+if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" && ! "${BUNDLE_IDENTIFIER_OVERRIDE}" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+    echo "ERROR: BUNDLE_IDENTIFIER_OVERRIDE must be a reverse-DNS identifier." >&2
+    exit 1
+fi
+if [[ "${INSTALLABLE_TERMINAL_CANDIDATE:-0}" == "1" ]] &&
+   [[ "${BUNDLE_TERMINAL_METADATA:-0}" != "1" || "${BUNDLE_IDENTIFIER_OVERRIDE}" != "com.proxsyi.sessiontracker.appserver-candidate" || "${DISTRIBUTION:-0}" == "1" ]]; then
+    echo "ERROR: a local terminal install requires the isolated development build and terminal helpers." >&2
+    exit 1
+fi
 DIST_APP_DIR="${DIST_DIR}/${APP_NAME}.app"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/session-pinger-build.XXXXXX")"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
@@ -38,7 +48,34 @@ cp "RustCore/target/release/ais-codex-transport" "${APP_DIR}/Contents/Resources/
 chmod 755 "${APP_DIR}/Contents/Resources/ais-codex-transport"
 cp "RustCore/target/release/ais-claude-statusline" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
 chmod 755 "${APP_DIR}/Contents/Resources/ais-claude-statusline"
+if [[ "${BUNDLE_TERMINAL_METADATA:-0}" == "1" ]]; then
+    if [[ "${BUNDLE_IDENTIFIER_OVERRIDE}" != "com.proxsyi.sessiontracker.appserver-candidate" || "${DISTRIBUTION:-0}" == "1" ]]; then
+        echo "ERROR: CLI metadata packaging is restricted to the isolated candidate." >&2
+        exit 1
+    fi
+    xcrun clang -DTRACKER_CLI_WAKE -O2 -framework CoreFoundation -framework IOKit \
+        Sources/SessionPingerWakeHelper/main.c -o "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
+    command -v npm >/dev/null 2>&1 && command -v bun >/dev/null 2>&1 || { echo "ERROR: npm and Bun are required on the build machine." >&2; exit 1; }
+    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-claude-cli-ping --bin ais-codex-cli-ping)
+    for helper in ais-claude-usage ais-claude-cli-ping ais-codex-cli-ping; do
+        cp "RustCore/target/release/${helper}" "${APP_DIR}/Contents/Resources/${helper}"
+        chmod 755 "${APP_DIR}/Contents/Resources/${helper}"
+    done
+    mkdir "${WORK_DIR}/claude-cli-build"
+    cp Scripts/claude-cli/{package.json,package-lock.json,read.mjs} "${WORK_DIR}/claude-cli-build/"
+    (cd "${WORK_DIR}/claude-cli-build" && npm ci --omit=optional --ignore-scripts --no-fund --no-audit &&
+        bun build ./read.mjs --compile --outfile "${APP_DIR}/Contents/Resources/ais-claude-cli")
+    chmod 755 "${APP_DIR}/Contents/Resources/ais-claude-cli"
+fi
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
+if [[ -n "${BUNDLE_IDENTIFIER_OVERRIDE}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${BUNDLE_IDENTIFIER_OVERRIDE}" "${APP_DIR}/Contents/Info.plist"
+fi
+if [[ "${INSTALLABLE_TERMINAL_CANDIDATE:-0}" == "1" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :TrackerInstalledTerminalCandidate bool true" "${APP_DIR}/Contents/Info.plist"
+    REVISION="$(git rev-parse HEAD)"
+    /usr/libexec/PlistBuddy -c "Add :TrackerSourceRevision string ${REVISION}" "${APP_DIR}/Contents/Info.plist"
+fi
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
 # Strip Finder metadata / extended attributes before signing. codesign
@@ -70,11 +107,26 @@ if printf '%s\n' "${AVAILABLE_IDENTITIES}" | grep -Fq "${SIGN_IDENTITY}"; then
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
+        if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
+            codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
+            codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
+            codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli"
+        fi
         codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     else
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-transport"
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-statusline"
+        if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/ais-claude-cli"
+        fi
+        if [[ -x "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper" ]]; then
+            codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
+        fi
         codesign --force --sign "${SIGN_IDENTITY}" "${APP_DIR}"
     fi
 else
@@ -83,6 +135,15 @@ else
     codesign --force --sign - "${APP_DIR}/Contents/Resources/SessionPingerWakeHelper"
     codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-transport"
     codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-statusline"
+        if [[ -x "${APP_DIR}/Contents/Resources/ais-claude-usage" ]]; then
+            codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-usage"
+            codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-cli-ping"
+            codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-codex-cli-ping"
+            codesign --force --sign - "${APP_DIR}/Contents/Resources/ais-claude-cli"
+        fi
+    if [[ -x "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper" ]]; then
+        codesign --force --sign - "${APP_DIR}/Contents/Resources/SessionTrackerCLIWakeHelper"
+    fi
     codesign --force --sign - "${APP_DIR}"
 fi
 

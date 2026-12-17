@@ -1,13 +1,36 @@
 # Changelog
 
+## CLI Preview 0.2.0 beta 1 (2026-12-15)
+
+Source-only prerelease. Session Tracker 0.1.7 remains the current signed and notarized download.
+
+- Remove the redundant unavailable suffix from blocked Codex percentage rows, keeping their reset and red percentage.
+
+- Show the Claude five-hour reset alongside usage when the CLI reports it. Remove manual Ping now controls without changing scheduled pings.
+
+- Match Claude and Codex usage labels and refresh actions. Retire Claude Code status-line setup from Settings without changing existing terminal configuration.
+
+- Restore the Settings layout and place terminal sign-in, model and schedule controls under each provider. Show next scheduled times from the CLI timers without enabling legacy ping routes.
+- Read Claude Code and Codex usage windows and model catalogs through their installed CLIs without sending prompts.
+- Add separate opt-in daily schedules, account-bound credit confirmation, and an isolated Codex sign-in for the dedicated ping conversation.
+- Reserve each scheduled slot before dispatch. Skip exhausted limits quietly and never retry an uncertain delivery automatically.
+- Package a Finder-launchable local candidate that keeps the published app's settings and update identity separate.
+- Share the bounded subprocess runner for both provider pings and keep captured helper output out of application logs.
+
+- Add default-off CLI alerts, local weekly history, custom messages, and a separate auto-start opt-in.
+- Offer optional isolated CLI wake alarms after administrator installation and a separate enable step.
+- Limit the CLI build to Claude and Codex; preserve the legacy ChatGPT-web product.
+- Offer dedicated Codex browser sign-in without a device code, group models by usage class, and edit active daily ping times in place.
+- Restore the native Ping editor for both providers, use only reported model efforts, remove the separate credits checkbox, and add opt-in visibility control for newly discovered Claude limits.
+
+Add a verified installed state for the optional CLI wake helper and accept elapsed-time reset labels reported by Claude Code. Live scheduled sends, physical wake, and public distribution of this CLI build remain unverified.
+
 ## v0.1.7
 
 - Skip Claude, Codex, and ChatGPT pings when that provider's reported allowance is exhausted; refresh usage limits before sending.
 - Reduce background usage refreshes to every 20 minutes and model-catalog refreshes to hourly.
 - Release idle ChatGPT WebKit renderers promptly and clean up the login webview when its sheet closes.
 - Validate ChatGPT login inside its embedded browser and avoid copying auth-domain cookies onto chatgpt.com.
-
-## Unreleased
 
 ## v0.1.6
 

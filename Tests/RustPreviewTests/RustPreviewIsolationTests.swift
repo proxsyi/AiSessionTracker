@@ -1,5 +1,5 @@
 import XCTest
-import CombinedSessionTracker
+@testable import CombinedSessionTracker
 @testable import GPTTrackerFeature
 @testable import CombinedSessionTrackerRustPreview
 
@@ -25,10 +25,6 @@ final class RustPreviewIsolationTests: XCTestCase {
         return String(text[range.upperBound...].prefix { $0 != "\"" })
     }
 
-    private func keychainService(_ path: String) throws -> String {
-        try stringConstant("private static let service = \"", in: path)
-    }
-
     private func defaultsServiceDomain(_ path: String) throws -> String {
         try stringConstant("private static let serviceDomain = \"", in: path)
     }
@@ -52,12 +48,26 @@ final class RustPreviewIsolationTests: XCTestCase {
     }
 
     func testPreviewKeychainServiceDiffersFromEveryProductionService() throws {
-        let gpt = try keychainService("Sources/GPTSessionPinger/KeychainStore.swift")
-        let claude = try keychainService("Sources/ClaudeSessionPinger/KeychainStore.swift")
-        XCTAssertFalse(gpt.isEmpty)
-        XCTAssertFalse(claude.isEmpty)
-        for service in [gpt, claude, try productionBundleID()] {
-            XCTAssertNotEqual(RustPreviewIdentity.keychainService, service)
+        let productionBundle = try productionBundleID()
+        let previewBundle = RustPreviewIdentity.bundleIdentifier
+        let production: Set<String> = [
+            GPTKeychainService.serviceName(bundleIdentifier: productionBundle),
+            ClaudeKeychainConfiguration(bundleIdentifier: productionBundle).service,
+            SIWCKeychainService.serviceName(bundleIdentifier: productionBundle)
+        ]
+        let candidateClaude = ClaudeKeychainConfiguration(bundleIdentifier: previewBundle)
+        let candidateServices = [
+            RustPreviewIdentity.keychainService,
+            GPTKeychainService.serviceName(bundleIdentifier: previewBundle),
+            candidateClaude.service,
+            SIWCKeychainService.serviceName(bundleIdentifier: previewBundle)
+        ]
+
+        XCTAssertEqual(production.count, 3)
+        XCTAssertTrue(candidateClaude.legacyServices.isEmpty, "the isolated preview must not inspect or migrate legacy credentials")
+        for service in candidateServices {
+            XCTAssertFalse(service.isEmpty)
+            XCTAssertFalse(production.contains(service), "preview credential service collided with a production service")
         }
     }
 
