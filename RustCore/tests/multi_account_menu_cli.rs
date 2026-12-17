@@ -76,6 +76,55 @@ fn process_entry_point_combines_two_accounts_and_keeps_resets_independent() {
     assert_eq!(result["weekly"]["value"]["total"], 2);
 }
 
+/// A failed-refresh reading is excluded the same way a stale one is:
+/// partial coverage with a named reason, never silently folded into
+/// zero, and never blocking the other account's own fresh reading.
+#[test]
+fn process_entry_point_excludes_a_failed_account_refresh_with_partial_coverage() {
+    let input = serde_json::json!({
+        "schemaVersion": 1,
+        "provider": "codex",
+        "selection": {"kind": "combined"},
+        "accounts": [
+            {"id": "codex:a", "label": "Work", "authState": "signedIn"},
+            {"id": "codex:b", "label": "Personal", "authState": "signedIn"}
+        ],
+        "readings": [
+            {"accountId": "codex:a", "window": "fiveHour", "scope": "codex:five_hour:v1",
+             "usedPercent": 30.0, "totalCapacity": null, "resetsAtUnix": 1000,
+             "freshness": "fresh", "refreshFailed": false},
+            {"accountId": "codex:b", "window": "fiveHour", "scope": "codex:five_hour:v1",
+             "usedPercent": 999.0, "totalCapacity": null, "resetsAtUnix": 2000,
+             "freshness": "fresh", "refreshFailed": true}
+        ]
+    })
+    .to_string();
+
+    let (code, stdout, stderr) = run(&input);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let result: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+
+    assert_eq!(result["fiveHour"]["value"]["state"], "partial");
+    assert_eq!(result["fiveHour"]["value"]["usedPercent"], 30.0);
+    assert_eq!(result["fiveHour"]["value"]["covered"], 1);
+    assert_eq!(result["fiveHour"]["value"]["total"], 2);
+    assert!(
+        result["fiveHour"]["excluded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["accountId"] == "codex:b" && e["reason"] == "refreshFailed"),
+        "the failed account must be named with reason refreshFailed, not silently dropped: {:?}",
+        result["fiveHour"]["excluded"]
+    );
+    // codex:a's own reset time must still be reported independently of
+    // codex:b's failure.
+    assert_eq!(
+        result["fiveHour"]["accountResetTimes"][0]["resetsAtUnix"],
+        1000
+    );
+}
+
 #[test]
 fn process_entry_point_fails_closed_on_malformed_input_without_panicking() {
     let (code, stdout, stderr) = run("{not valid json");
