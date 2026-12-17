@@ -30,10 +30,12 @@ struct RustPreviewRootView: View {
             }
             .pickerStyle(.segmented).labelsHidden()
             content
+            Divider()
+            MultiAccountMenuSection()
             Spacer(minLength: 0)
         }
         .padding(16)
-        .frame(width: 360, height: 420)
+        .frame(width: 360, height: 620)
         .onChange(of: provider) { newValue in defaults.set(newValue.rawValue, forKey: "selectedProvider") }
     }
 

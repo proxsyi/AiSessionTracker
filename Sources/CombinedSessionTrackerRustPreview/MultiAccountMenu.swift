@@ -1,0 +1,816 @@
+import Foundation
+import SwiftUI
+import TrackerDesignSystem
+
+/// Multi-account identity, persistence, and menu-bar selection for Claude
+/// and Codex.
+///
+/// This file is the Swift side of the multi-account addition. It never
+/// recomputes identity, duplicate-detection, migration, or combination
+/// policy itself — every number, duplicate rejection, migration result,
+/// and exclusion reason shown here comes from the Rust
+/// `ai_session_tracker_core::accounts` / `combine` / `store` modules via
+/// the `ais-multi-account-menu` fixture CLI
+/// (`RustCore/src/bin/ais-multi-account-menu.rs`), invoked as a
+/// short-lived, bounded (timeout + output cap), off-main-thread child
+/// process on stdin/stdout. No account, network, Keychain, or production
+/// settings store is touched here. Persistence is this preview's own
+/// isolated file under Application Support — never a production path —
+/// and every write is atomic (see [`MultiAccountStoreFile`]).
+
+// MARK: - Models
+
+enum MultiAccountProvider: String, CaseIterable, Identifiable, Codable {
+    case claude, codex
+
+    var id: String { rawValue }
+    var displayName: String { self == .claude ? "Claude" : "Codex" }
+}
+
+enum MultiAccountAuthState: String, Codable {
+    case stub, signedOut, signedIn, failed
+
+    var displayName: String {
+        switch self {
+        case .stub: return "Stub"
+        case .signedOut: return "Signed out"
+        case .signedIn: return "Signed in"
+        case .failed: return "Sign-in failed"
+        }
+    }
+}
+
+/// One account profile. `workspaceId` is authoritative (provider-issued)
+/// and participates in duplicate detection like `email`;
+/// `workspaceDisplayName` is a human label only, shown to the user but
+/// never trusted to merge two accounts — matching
+/// `ai_session_tracker_core::accounts::AccountIdentity`.
+struct MultiAccountProfile: Identifiable, Equatable, Codable {
+    var id: String
+    var provider: MultiAccountProvider
+    var label: String
+    var email: String?
+    var workspaceId: String?
+    var workspaceDisplayName: String?
+    var authState: MultiAccountAuthState
+    var scheduleOwner: String
+    var lastRefreshUnix: Int64?
+    var lastRefreshFailed: Bool = false
+}
+
+/// The per-provider menu-bar choice. Independent per provider: selecting
+/// Combined for Claude never changes Codex's selection, and vice versa.
+enum MultiAccountMenuSelection: Equatable, Hashable {
+    case specific(String)
+    case combined
+
+    static let combinedTag = "::combined::"
+
+    var tag: String {
+        switch self {
+        case .specific(let id): return id
+        case .combined: return Self.combinedTag
+        }
+    }
+
+    init(tag: String) {
+        self = tag == Self.combinedTag ? .combined : .specific(tag)
+    }
+}
+
+enum MultiAccountWindow: String {
+    case fiveHour, weekly
+
+    var displayName: String { self == .fiveHour ? "Five-hour" : "Weekly" }
+}
+
+struct MultiAccountReading {
+    var accountId: String
+    var window: MultiAccountWindow
+    var scope: String
+    var usedPercent: Double?
+    var totalCapacity: Double?
+    var resetsAtUnix: Int64?
+    var freshness: Freshness
+    var refreshFailed: Bool
+
+    enum Freshness: String { case fresh, stale, unknown }
+}
+
+struct MultiAccountWindowValue: Equatable {
+    enum State: String { case unavailable, partial, full }
+
+    var state: State
+    var usedPercent: Double?
+    var method: String?
+    var covered: Int?
+    var total: Int?
+
+    /// Honest display label: never shows a bare `0%` for an unavailable or
+    /// partially covered window, and marks an averaged value as such
+    /// rather than implying a weighted true total.
+    var displayLabel: String {
+        switch state {
+        case .unavailable:
+            return "Unavailable"
+        case .partial:
+            let percentText = usedPercent.map { String(format: "%.0f%%", $0) } ?? "—"
+            let coverageText = covered.flatMap { covered in total.map { "\(covered)/\($0) accounts" } }
+            let methodText = method == "average" ? "average" : "weighted"
+            return [percentText, "partial coverage", coverageText, "(\(methodText))"]
+                .compactMap { $0 }.joined(separator: " · ")
+        case .full:
+            let percentText = usedPercent.map { String(format: "%.0f%%", $0) } ?? "—"
+            return method == "average" ? "\(percentText) (average across eligible accounts)" : percentText
+        }
+    }
+
+    var percentForBar: Int? {
+        guard state != .unavailable else { return nil }
+        return usedPercent.map { Int($0.rounded()) }
+    }
+}
+
+struct MultiAccountExclusion: Equatable {
+    var accountId: String
+    var reason: String
+
+    var displayReason: String {
+        switch reason {
+        case "stale": return "stale reading"
+        case "unknown": return "freshness unknown"
+        case "refreshFailed": return "refresh failed"
+        case "differentScope": return "different quota scope"
+        case "duplicateAccount": return "duplicate account reading"
+        case "invalidValue": return "invalid value"
+        default: return reason
+        }
+    }
+}
+
+struct MultiAccountWindowResult: Equatable {
+    var window: MultiAccountWindow
+    var value: MultiAccountWindowValue
+    var accountResetTimes: [String: Int64?]
+    var excluded: [MultiAccountExclusion]
+}
+
+// MARK: - Versioned persisted store
+
+struct MultiAccountSelectionEntry: Equatable, Codable {
+    var provider: String
+    var tag: String
+}
+
+/// Whole versioned persisted state. Mirrors
+/// `ai_session_tracker_core::store::AccountStore`'s wire shape exactly, so
+/// round-tripping through the Rust `--fixture-store` CLI never needs a
+/// translation layer beyond `Codable`.
+struct MultiAccountStore: Equatable, Codable {
+    var schemaVersion: Int
+    var profiles: [MultiAccountProfile]
+    var selections: [MultiAccountSelectionEntry]
+    var migratedProviders: [String]
+
+    static let currentSchemaVersion = 1
+    static let empty = MultiAccountStore(schemaVersion: currentSchemaVersion, profiles: [], selections: [], migratedProviders: [])
+
+    func profiles(for provider: MultiAccountProvider) -> [MultiAccountProfile] {
+        profiles.filter { $0.provider == provider }
+    }
+
+    func selection(for provider: MultiAccountProvider) -> MultiAccountMenuSelection {
+        guard let tag = selections.first(where: { $0.provider == provider.rawValue })?.tag else { return .combined }
+        return MultiAccountMenuSelection(tag: tag)
+    }
+
+    func hasMigrated(_ provider: MultiAccountProvider) -> Bool {
+        migratedProviders.contains(provider.rawValue)
+    }
+}
+
+/// Versioned, atomic, preview-only persistence for [`MultiAccountStore`].
+/// Lives under its own isolated Application Support folder, distinct from
+/// every production defaults/Keychain/history path. Every save writes the
+/// *whole* next value in one atomic replace (`Data.write(options:
+/// [.atomic])`, which writes to a temp file beside the target and renames
+/// it into place) — there is no partial/in-place field update, so a crash
+/// or kill mid-write can never leave a half-written store.
+struct MultiAccountStoreFile {
+    var fileURL: URL
+
+    enum FileError: Error { case applicationSupportUnavailable }
+
+    /// The real, isolated preview location. Never the production app's
+    /// Application Support folder or file name.
+    static func defaultFileURL() throws -> URL {
+        guard
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else {
+            throw FileError.applicationSupportUnavailable
+        }
+        let folder = base.appendingPathComponent("SessionTrackerRustPreviewMultiAccount", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("multi-account-store.v1.json")
+    }
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
+    /// A fresh empty store if the file is missing, unreadable, or fails to
+    /// decode, or carries an unsupported `schemaVersion` — never crashes,
+    /// never silently invents an account, and never half-applies a
+    /// corrupt file.
+    func load() -> MultiAccountStore {
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode(MultiAccountStore.self, from: data),
+              decoded.schemaVersion == MultiAccountStore.currentSchemaVersion else {
+            return .empty
+        }
+        return decoded
+    }
+
+    /// Atomically replace the file's whole contents with `store`.
+    func save(_ store: MultiAccountStore) throws {
+        let data = try JSONEncoder().encode(store)
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: [.atomic])
+    }
+
+    func delete() {
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+}
+
+// MARK: - Bridge errors
+
+enum MultiAccountBridgeError: Error, Equatable {
+    case helperMissing(String)
+    case processFailed(Int32, String)
+    case invalidOutput
+    case outputTooLarge
+    /// The helper did not exit within the bounded deadline and was
+    /// terminated. Never hangs the caller indefinitely.
+    case timedOut
+}
+
+// MARK: - Store operation outcomes
+
+struct MultiAccountStoreOutcome: Equatable {
+    var kind: String
+    var accountId: String?
+    var ambiguousDisplayNameMatches: [String]
+}
+
+struct MultiAccountStoreOperationError: Equatable {
+    var kind: String
+    var existingId: String?
+    var accountId: String?
+    var schemaVersion: Int?
+}
+
+/// Result of one `--fixture-store` call. `ok == false` is an expected,
+/// displayable outcome (a rejected duplicate, an unknown profile, a
+/// schema mismatch) — not a process failure; only a genuine process/IO
+/// problem throws [`MultiAccountBridgeError`].
+struct MultiAccountStoreApplyResult: Equatable {
+    var ok: Bool
+    var store: MultiAccountStore?
+    var outcome: MultiAccountStoreOutcome?
+    var error: MultiAccountStoreOperationError?
+}
+
+enum MultiAccountStoreOperation {
+    case addProfile(MultiAccountProfile)
+    case renameProfile(id: String, newLabel: String)
+    case removeProfile(id: String)
+    case setSelection(provider: MultiAccountProvider, tag: String)
+    case migrateOnce(provider: MultiAccountProvider, email: String?, workspaceDisplayName: String?, scheduleOwner: String, signedIn: Bool)
+
+    var json: [String: Any] {
+        switch self {
+        case .addProfile(let profile):
+            return ["kind": "addProfile", "profile": MultiAccountStoreOperation.profileJSON(profile)]
+        case .renameProfile(let id, let newLabel):
+            return ["kind": "renameProfile", "accountId": id, "newLabel": newLabel]
+        case .removeProfile(let id):
+            return ["kind": "removeProfile", "accountId": id]
+        case .setSelection(let provider, let tag):
+            return ["kind": "setSelection", "provider": provider.rawValue, "tag": tag]
+        case .migrateOnce(let provider, let email, let workspaceDisplayName, let scheduleOwner, let signedIn):
+            return [
+                "kind": "migrateOnce", "provider": provider.rawValue,
+                "email": email as Any, "workspaceDisplayName": workspaceDisplayName as Any,
+                "scheduleOwner": scheduleOwner, "signedIn": signedIn
+            ]
+        }
+    }
+
+    static func profileJSON(_ profile: MultiAccountProfile) -> [String: Any] {
+        [
+            "id": profile.id, "provider": profile.provider.rawValue, "label": profile.label,
+            "email": profile.email as Any, "workspaceId": profile.workspaceId as Any,
+            "workspaceDisplayName": profile.workspaceDisplayName as Any,
+            "authState": profile.authState.rawValue, "scheduleOwner": profile.scheduleOwner,
+            "lastRefreshUnix": profile.lastRefreshUnix as Any, "lastRefreshFailed": profile.lastRefreshFailed
+        ]
+    }
+}
+
+// MARK: - Bridge (process boundary to the Rust CLI)
+
+/// Thin process boundary. Every method is pure given its inputs: no
+/// caching, no singleton state, nothing persisted (persistence is
+/// [`MultiAccountStoreFile`]'s job, one layer up). Every call is bounded
+/// by a wall-clock timeout and runs off whatever actor/thread the caller
+/// is on via `Task.detached`, so the UI never blocks waiting on it. Tests
+/// inject a fake `helperURL` to exercise the missing-helper failure path
+/// without depending on a build having happened.
+struct MultiAccountMenuBridge {
+    var helperURL: URL
+    var timeout: TimeInterval
+
+    private static let maxOutputBytes = 256 * 1024
+    static let defaultTimeout: TimeInterval = 5
+
+    /// Locate the repository root by walking up from a source file path
+    /// until `Package.swift` is found, then the debug build of the named
+    /// Rust binary. Dev-only: this preview never ships, so the binary is
+    /// never bundled or signed.
+    static func defaultHelperURL(name: String = "ais-multi-account-menu", from filePath: String = #filePath) -> URL {
+        var url = URL(fileURLWithPath: filePath)
+        while url.pathComponents.count > 1 {
+            url.deleteLastPathComponent()
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent("Package.swift").path) {
+                return url.appendingPathComponent("RustCore/target/debug/\(name)")
+            }
+        }
+        return URL(fileURLWithPath: filePath)
+    }
+
+    init(helperURL: URL = MultiAccountMenuBridge.defaultHelperURL(), timeout: TimeInterval = MultiAccountMenuBridge.defaultTimeout) {
+        self.helperURL = helperURL
+        self.timeout = timeout
+    }
+
+    /// Synchronous process call: spawn, write bounded input, read bounded
+    /// output, enforce the wall-clock deadline by terminating the child if
+    /// it runs over. Never called directly from the UI; always through
+    /// `run(mode:input:)` below, which hops off-thread first.
+    private func runSync(mode: String, input: [String: Any]) throws -> [String: Any] {
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            throw MultiAccountBridgeError.helperMissing(helperURL.path)
+        }
+        let inputData = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
+
+        let process = Process()
+        process.executableURL = helperURL
+        process.arguments = [mode]
+        let stdin = Pipe()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        var timedOut = false
+        let watchdog = DispatchWorkItem {
+            if process.isRunning {
+                timedOut = true
+                process.terminate()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+
+        try process.run()
+        stdin.fileHandleForWriting.write(inputData)
+        try stdin.fileHandleForWriting.close()
+
+        let outData = readBounded(stdout.fileHandleForReading)
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        watchdog.cancel()
+
+        if timedOut {
+            throw MultiAccountBridgeError.timedOut
+        }
+        guard outData.count <= Self.maxOutputBytes else { throw MultiAccountBridgeError.outputTooLarge }
+        guard process.terminationStatus == 0 else {
+            let message = String(data: errData, encoding: .utf8) ?? ""
+            throw MultiAccountBridgeError.processFailed(process.terminationStatus, message)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] else {
+            throw MultiAccountBridgeError.invalidOutput
+        }
+        return json
+    }
+
+    /// Async, bounded, nonblocking entry point every public method uses.
+    /// Hops to a detached background task so a caller on the main actor
+    /// (SwiftUI's `.task`) never blocks on `Process.waitUntilExit()`.
+    private func run(mode: String, input: [String: Any]) async throws -> [String: Any] {
+        try await Task.detached(priority: .utility) {
+            try runSync(mode: mode, input: input)
+        }.value
+    }
+
+    private func readBounded(_ handle: FileHandle) -> Data {
+        var data = Data()
+        while data.count <= Self.maxOutputBytes {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            data.append(chunk)
+        }
+        return data
+    }
+
+    /// Resolve both windows for one provider under one selection. Always
+    /// returns both five-hour and weekly results, independent of which
+    /// window the caller cares about right now.
+    func resolveWindows(
+        provider: MultiAccountProvider,
+        accounts: [MultiAccountProfile],
+        selection: MultiAccountMenuSelection,
+        readings: [MultiAccountReading]
+    ) async throws -> (fiveHour: MultiAccountWindowResult, weekly: MultiAccountWindowResult) {
+        let selectionJSON: [String: Any]
+        switch selection {
+        case .specific(let id): selectionJSON = ["kind": "specific", "accountId": id]
+        case .combined: selectionJSON = ["kind": "combined"]
+        }
+        let input: [String: Any] = [
+            "schemaVersion": 1,
+            "provider": provider.rawValue,
+            "selection": selectionJSON,
+            "accounts": accounts.map { ["id": $0.id, "label": $0.label, "authState": $0.authState.rawValue] },
+            "readings": readings.map { reading -> [String: Any] in
+                [
+                    "accountId": reading.accountId,
+                    "window": reading.window.rawValue,
+                    "scope": reading.scope,
+                    "usedPercent": reading.usedPercent as Any,
+                    "totalCapacity": reading.totalCapacity as Any,
+                    "resetsAtUnix": reading.resetsAtUnix as Any,
+                    "freshness": reading.freshness.rawValue,
+                    "refreshFailed": reading.refreshFailed
+                ]
+            }
+        ]
+        let json = try await run(mode: "--fixture-menu", input: input)
+        guard let fiveHourJSON = json["fiveHour"] as? [String: Any],
+              let weeklyJSON = json["weekly"] as? [String: Any] else {
+            throw MultiAccountBridgeError.invalidOutput
+        }
+        return (
+            try Self.decodeWindow(.fiveHour, fiveHourJSON),
+            try Self.decodeWindow(.weekly, weeklyJSON)
+        )
+    }
+
+    private static func decodeWindow(_ window: MultiAccountWindow, _ json: [String: Any]) throws -> MultiAccountWindowResult {
+        guard let valueJSON = json["value"] as? [String: Any],
+              let stateRaw = valueJSON["state"] as? String,
+              let state = MultiAccountWindowValue.State(rawValue: stateRaw) else {
+            throw MultiAccountBridgeError.invalidOutput
+        }
+        let value = MultiAccountWindowValue(
+            state: state,
+            usedPercent: valueJSON["usedPercent"] as? Double,
+            method: valueJSON["method"] as? String,
+            covered: valueJSON["covered"] as? Int,
+            total: valueJSON["total"] as? Int
+        )
+        var resetTimes: [String: Int64?] = [:]
+        for entry in (json["accountResetTimes"] as? [[String: Any]]) ?? [] {
+            guard let id = entry["accountId"] as? String else { continue }
+            if let reset = entry["resetsAtUnix"] as? NSNumber {
+                resetTimes[id] = reset.int64Value
+            } else {
+                resetTimes[id] = Int64?.none
+            }
+        }
+        let excluded = ((json["excluded"] as? [[String: Any]]) ?? []).compactMap { entry -> MultiAccountExclusion? in
+            guard let id = entry["accountId"] as? String, let reason = entry["reason"] as? String else { return nil }
+            return MultiAccountExclusion(accountId: id, reason: reason)
+        }
+        return MultiAccountWindowResult(window: window, value: value, accountResetTimes: resetTimes, excluded: excluded)
+    }
+
+    /// Account add result for duplicate-identity / duplicate-id checks.
+    struct AddResult: Equatable {
+        var id: String
+        var accepted: Bool
+        var reason: String?
+        var existingId: String?
+        var ambiguousDisplayNameMatches: [String]
+    }
+
+    /// Run the real [`ai_session_tracker_core::accounts::AccountRegistry`]
+    /// duplicate check over a batch of candidate profiles, in order.
+    func checkAccounts(_ candidates: [MultiAccountProfile]) async throws -> [AddResult] {
+        let input: [String: Any] = [
+            "schemaVersion": 1,
+            "accounts": candidates.map { profile -> [String: Any] in
+                [
+                    "id": profile.id, "provider": profile.provider.rawValue, "label": profile.label,
+                    "email": profile.email as Any, "workspaceId": profile.workspaceId as Any,
+                    "workspaceDisplayName": profile.workspaceDisplayName as Any,
+                    "authState": profile.authState.rawValue, "scheduleOwner": profile.scheduleOwner
+                ]
+            }
+        ]
+        let json = try await run(mode: "--fixture-accounts", input: input)
+        guard let results = json["results"] as? [[String: Any]] else { throw MultiAccountBridgeError.invalidOutput }
+        return results.compactMap { entry in
+            guard let id = entry["id"] as? String, let accepted = entry["accepted"] as? Bool else { return nil }
+            return AddResult(
+                id: id, accepted: accepted,
+                reason: entry["reason"] as? String,
+                existingId: entry["existingId"] as? String,
+                ambiguousDisplayNameMatches: (entry["ambiguousDisplayNameMatches"] as? [String]) ?? []
+            )
+        }
+    }
+
+    /// Migrate one legacy single-account provider setting without
+    /// persisting or tracking idempotency. Prefer `applyStoreOperation`
+    /// with `.migrateOnce` for the real one-time, persisted flow; this
+    /// recomputes the migration fresh every call.
+    func migrateLegacySingleAccount(
+        provider: MultiAccountProvider, email: String?, workspaceDisplayName: String?, scheduleOwner: String, signedIn: Bool
+    ) async throws -> MultiAccountProfile {
+        let input: [String: Any] = [
+            "schemaVersion": 1,
+            "provider": provider.rawValue,
+            "email": email as Any,
+            "workspaceDisplayName": workspaceDisplayName as Any,
+            "scheduleOwner": scheduleOwner,
+            "signedIn": signedIn
+        ]
+        let json = try await run(mode: "--fixture-migrate", input: input)
+        guard let id = json["id"] as? String,
+              let label = json["label"] as? String,
+              let authStateRaw = json["authState"] as? String,
+              let authState = MultiAccountAuthState(rawValue: authStateRaw),
+              let resolvedScheduleOwner = json["scheduleOwner"] as? String else {
+            throw MultiAccountBridgeError.invalidOutput
+        }
+        return MultiAccountProfile(
+            id: id, provider: provider, label: label,
+            email: json["email"] as? String, workspaceId: nil,
+            workspaceDisplayName: json["workspaceDisplayName"] as? String,
+            authState: authState, scheduleOwner: resolvedScheduleOwner,
+            lastRefreshUnix: nil, lastRefreshFailed: false
+        )
+    }
+
+    /// Apply one versioned store operation (add/rename/remove/select/
+    /// migrate-once) to `store` and return the whole next value. This
+    /// function never writes a file; the caller persists the returned
+    /// `store` with [`MultiAccountStoreFile.save`].
+    func applyStoreOperation(_ operation: MultiAccountStoreOperation, to store: MultiAccountStore) async throws -> MultiAccountStoreApplyResult {
+        let storeData = try JSONEncoder().encode(store)
+        guard let storeJSON = try JSONSerialization.jsonObject(with: storeData) as? [String: Any] else {
+            throw MultiAccountBridgeError.invalidOutput
+        }
+        let input: [String: Any] = ["schemaVersion": 1, "store": storeJSON, "operation": operation.json]
+        let json = try await run(mode: "--fixture-store", input: input)
+        guard let ok = json["ok"] as? Bool else { throw MultiAccountBridgeError.invalidOutput }
+
+        var decodedStore: MultiAccountStore?
+        if let storeField = json["store"] {
+            let data = try JSONSerialization.data(withJSONObject: storeField)
+            decodedStore = try? JSONDecoder().decode(MultiAccountStore.self, from: data)
+        }
+        var outcome: MultiAccountStoreOutcome?
+        if let outcomeJSON = json["outcome"] as? [String: Any], let kind = outcomeJSON["kind"] as? String {
+            outcome = MultiAccountStoreOutcome(
+                kind: kind, accountId: outcomeJSON["accountId"] as? String,
+                ambiguousDisplayNameMatches: (outcomeJSON["ambiguousDisplayNameMatches"] as? [String]) ?? []
+            )
+        }
+        var error: MultiAccountStoreOperationError?
+        if let errorJSON = json["error"] as? [String: Any], let kind = errorJSON["kind"] as? String {
+            error = MultiAccountStoreOperationError(
+                kind: kind, existingId: errorJSON["existingId"] as? String,
+                accountId: errorJSON["accountId"] as? String, schemaVersion: errorJSON["schemaVersion"] as? Int
+            )
+        }
+        return MultiAccountStoreApplyResult(ok: ok, store: decodedStore, outcome: outcome, error: error)
+    }
+}
+
+// MARK: - Fixture usage readings for the preview
+
+/// Caller-supplied fixture usage readings only — accounts themselves now
+/// come from the persisted [`MultiAccountStore`], not a fixture list, so
+/// adding a profile through the UI is real profile management, not a
+/// relabeled fixture. A profile with no matching reading here is shown
+/// honestly as Unavailable, never a false 0%.
+enum MultiAccountFixtures {
+    static func readings(for provider: MultiAccountProvider) -> [MultiAccountReading] {
+        let prefix = provider.rawValue
+        return [
+            MultiAccountReading(
+                accountId: "\(prefix):migrated-default", window: .fiveHour, scope: "\(prefix):five_hour:v1",
+                usedPercent: 24, totalCapacity: nil, resetsAtUnix: 1_797_009_000,
+                freshness: .fresh, refreshFailed: false
+            ),
+            MultiAccountReading(
+                accountId: "\(prefix):migrated-default", window: .weekly, scope: "\(prefix):weekly:v1",
+                usedPercent: 40, totalCapacity: nil, resetsAtUnix: 1_797_600_000,
+                freshness: .fresh, refreshFailed: false
+            )
+        ]
+    }
+}
+
+// MARK: - View
+
+/// Self-contained multi-account section. Added beneath the existing
+/// single-provider usage card; it never reads or writes the existing
+/// `provider`/`scenario` picker state above it. Owns its own persisted
+/// store file, loaded once and updated atomically after every mutation.
+struct MultiAccountMenuSection: View {
+    @State private var provider: MultiAccountProvider = .claude
+    @State private var store: MultiAccountStore = .empty
+    @State private var fiveHour: [MultiAccountProvider: MultiAccountWindowResult] = [:]
+    @State private var weekly: [MultiAccountProvider: MultiAccountWindowResult] = [:]
+    @State private var loadError: String?
+    @State private var newProfileLabel: String = ""
+    @State private var newProfileEmail: String = ""
+    let bridge: MultiAccountMenuBridge
+    let storeFile: MultiAccountStoreFile
+
+    init(
+        bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
+        storeFile: MultiAccountStoreFile = (try? MultiAccountStoreFile(fileURL: MultiAccountStoreFile.defaultFileURL()))
+            ?? MultiAccountStoreFile(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-account-store-fallback.json"))
+    ) {
+        self.bridge = bridge
+        self.storeFile = storeFile
+    }
+
+    private var accounts: [MultiAccountProfile] { store.profiles(for: provider) }
+    private var selection: MultiAccountMenuSelection { store.selection(for: provider) }
+
+    var body: some View {
+        TrackerMenuStack {
+            TrackerMenuCard(clearGlass: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TrackerSectionHeader(text: "Multi-account")
+                    Picker("Provider", selection: $provider) {
+                        ForEach(MultiAccountProvider.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+
+                    accountPicker
+                    migrationRow
+                    addProfileRow
+
+                    if let loadError {
+                        Text("Fixture failed to load: \(loadError)").foregroundColor(.red).font(.system(size: 11))
+                    } else {
+                        row(for: .fiveHour)
+                        row(for: .weekly)
+                    }
+                }
+            }
+        }
+        .task { store = storeFile.load() }
+        .task(id: "\(provider.rawValue)-\(selection.tag)-\(accounts.count)") { await loadUsage() }
+    }
+
+    private var accountPicker: some View {
+        Picker("Account", selection: Binding(
+            get: { selection.tag },
+            set: { newTag in Task { await setSelection(newTag) } }
+        )) {
+            ForEach(accounts) { Text($0.label).tag($0.id) }
+            Text("Combined").tag(MultiAccountMenuSelection.combinedTag)
+        }
+        .pickerStyle(.segmented).labelsHidden()
+    }
+
+    @ViewBuilder
+    private var migrationRow: some View {
+        if store.hasMigrated(provider) {
+            Text("Legacy single-account settings already migrated.")
+                .font(.system(size: 10)).foregroundColor(.secondary)
+        } else {
+            Button("Migrate legacy single-account settings") {
+                Task { await migrateLegacy() }
+            }
+            .font(.system(size: 11))
+        }
+    }
+
+    private var addProfileRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField("Label", text: $newProfileLabel).textFieldStyle(.roundedBorder).font(.system(size: 11))
+                TextField("Email (optional)", text: $newProfileEmail).textFieldStyle(.roundedBorder).font(.system(size: 11))
+                Button("Add") { Task { await addProfile(signedIn: true) } }.font(.system(size: 11))
+                    .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Add stub") { Task { await addProfile(signedIn: false) } }.font(.system(size: 11))
+                    .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            ForEach(accounts) { profile in
+                HStack(spacing: 6) {
+                    Text("\(profile.label) · \(profile.authState.displayName)").font(.system(size: 10))
+                    Spacer()
+                    Button("Remove") { Task { await removeProfile(profile.id) } }
+                        .font(.system(size: 10)).foregroundColor(.red)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(for window: MultiAccountWindow) -> some View {
+        let result = window == .fiveHour ? fiveHour[provider] : weekly[provider]
+        if let result {
+            VStack(alignment: .leading, spacing: 2) {
+                TrackerMenuUsageRow(
+                    title: window.displayName,
+                    value: result.value.displayLabel,
+                    percent: result.value.percentForBar,
+                    detail: nil, missingDetail: nil,
+                    valueColor: color(result.value.percentForBar),
+                    clearGlass: true
+                )
+                ForEach(result.excluded, id: \.accountId) { exclusion in
+                    Text("\(exclusion.accountId): \(exclusion.displayReason)")
+                        .font(.system(size: 10)).foregroundColor(.secondary)
+                }
+            }
+        } else {
+            ProgressView().controlSize(.small)
+        }
+    }
+
+    private func color(_ percent: Int?) -> Color {
+        guard let percent else { return .secondary }
+        return percent >= 90 ? .red : percent >= 70 ? .orange : .green
+    }
+
+    private func loadUsage() async {
+        loadError = nil
+        do {
+            let result = try await bridge.resolveWindows(
+                provider: provider, accounts: accounts, selection: selection,
+                readings: MultiAccountFixtures.readings(for: provider)
+            )
+            fiveHour[provider] = result.fiveHour
+            weekly[provider] = result.weekly
+        } catch {
+            loadError = "\(error)"
+        }
+    }
+
+    private func persist(_ nextStore: MultiAccountStore) {
+        store = nextStore
+        try? storeFile.save(nextStore)
+    }
+
+    private func setSelection(_ tag: String) async {
+        guard let result = try? await bridge.applyStoreOperation(.setSelection(provider: provider, tag: tag), to: store),
+              result.ok, let nextStore = result.store else { return }
+        persist(nextStore)
+    }
+
+    private func migrateLegacy() async {
+        let op = MultiAccountStoreOperation.migrateOnce(
+            provider: provider, email: "owner@example.com", workspaceDisplayName: nil,
+            scheduleOwner: "\(provider.rawValue)-legacy-schedule", signedIn: true
+        )
+        guard let result = try? await bridge.applyStoreOperation(op, to: store), result.ok, let nextStore = result.store else { return }
+        persist(nextStore)
+    }
+
+    private func addProfile(signedIn: Bool) async {
+        let label = newProfileLabel.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty else { return }
+        let id = "\(provider.rawValue):\(UUID().uuidString.prefix(8))"
+        let profile = MultiAccountProfile(
+            id: id, provider: provider, label: label,
+            email: newProfileEmail.isEmpty ? nil : newProfileEmail,
+            workspaceId: nil, workspaceDisplayName: nil,
+            authState: signedIn ? .signedIn : .signedOut,
+            scheduleOwner: "\(id)-schedule", lastRefreshUnix: nil, lastRefreshFailed: false
+        )
+        guard let result = try? await bridge.applyStoreOperation(.addProfile(profile), to: store) else { return }
+        guard result.ok, let nextStore = result.store else { return }
+        persist(nextStore)
+        newProfileLabel = ""
+        newProfileEmail = ""
+    }
+
+    private func removeProfile(_ id: String) async {
+        guard let result = try? await bridge.applyStoreOperation(.removeProfile(id: id), to: store),
+              result.ok, let nextStore = result.store else { return }
+        persist(nextStore)
+    }
+}
