@@ -226,6 +226,42 @@ final class MultiAccountMenuTests: XCTestCase {
         XCTAssertEqual(MultiAccountMenuSelection(tag: "claude:work"), .specific("claude:work"))
     }
 
+    // MARK: - Mutation failure categories (what MultiAccountMenuSection now surfaces instead of swallowing)
+
+    /// Process-boundary failure on a store mutation: the bridge throws
+    /// rather than returning any result, so the caller has a real error
+    /// to show — this is the category `MultiAccountMenuSection.
+    /// applyMutation` catches and puts in `mutationError`.
+    func testApplyStoreOperationThrowsOnAProcessBoundaryFailureRatherThanReturningAFalseResult() async {
+        let bogus = MultiAccountMenuBridge(helperURL: URL(fileURLWithPath: "/nonexistent/ais-multi-account-menu"))
+        do {
+            _ = try await bogus.applyStoreOperation(.removeProfile(id: "claude:a"), to: .empty)
+            XCTFail("expected helperMissing")
+        } catch {
+            XCTAssertEqual(error as? MultiAccountBridgeError, .helperMissing(bogus.helperURL.path))
+        }
+    }
+
+    /// Expected domain rejection on a store mutation: `ok == false`
+    /// with a named reason, not a thrown error and not a silently
+    /// discarded attempt — the other category `applyMutation` surfaces.
+    func testApplyStoreOperationReturnsOkFalseWithANamedReasonOnADuplicateIdRatherThanThrowing() async throws {
+        try requireHelperBuilt()
+        var storeWithOneProfile = MultiAccountStore.empty
+        storeWithOneProfile.profiles.append(MultiAccountProfile(
+            id: "claude:dup", provider: .claude, label: "Existing", email: "existing@example.com",
+            workspaceId: nil, workspaceDisplayName: nil, authState: .signedIn, scheduleOwner: "existing-sched"
+        ))
+        let duplicateIdProfile = MultiAccountProfile(
+            id: "claude:dup", provider: .claude, label: "Different label, same id", email: "other@example.com",
+            workspaceId: nil, workspaceDisplayName: nil, authState: .signedIn, scheduleOwner: "other-sched"
+        )
+        let result = try await bridge.applyStoreOperation(.addProfile(duplicateIdProfile), to: storeWithOneProfile)
+        XCTAssertFalse(result.ok)
+        XCTAssertNotNil(result.error?.kind, "a rejected mutation must carry a reason the UI can show")
+        XCTAssertEqual(storeWithOneProfile.profiles.count, 1, "a rejected add must never have been persisted by the caller")
+    }
+
     // MARK: - Versioned atomic persistence
 
     func testStoreFileRoundTripsThroughSaveAndLoad() throws {
