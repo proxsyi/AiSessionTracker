@@ -20,21 +20,28 @@ struct RustPreviewRootView: View {
     @State private var provider: PreviewProvider
     @State private var scenario: PreviewScenario = .freshRust
     private let defaults: UserDefaults
-    @State private var multiAccountStore: MultiAccountStore = .empty
-    let multiAccountBridge: MultiAccountMenuBridge
-    let multiAccountStoreFile: MultiAccountStoreFile
+    @StateObject private var appModel: RustPreviewAppModel
+
+    private var multiAccountStore: MultiAccountStore { appModel.multiAccountStore }
+    private var multiAccountBridge: MultiAccountMenuBridge { appModel.multiAccountBridge }
+    private var multiAccountStoreFile: MultiAccountStoreFile { appModel.multiAccountStoreFile }
 
     init(
         source: PreviewUsageSource = FixtureUsageSource(),
         defaults: UserDefaults = RustPreviewIdentity.defaults(),
-        multiAccountBridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
-        multiAccountStoreFile: MultiAccountStoreFile = (try? MultiAccountStoreFile(fileURL: MultiAccountStoreFile.defaultFileURL()))
-            ?? MultiAccountStoreFile(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-account-store-fallback.json"))
+        appModel: RustPreviewAppModel? = nil,
+        multiAccountBridge: MultiAccountMenuBridge? = nil,
+        multiAccountStoreFile: MultiAccountStoreFile? = nil
     ) {
         self.source = source
         self.defaults = defaults
-        self.multiAccountBridge = multiAccountBridge
-        self.multiAccountStoreFile = multiAccountStoreFile
+        let modelFactory = {
+            appModel ?? RustPreviewAppModel(
+                multiAccountBridge: multiAccountBridge ?? MultiAccountMenuBridge(),
+                multiAccountStoreFile: multiAccountStoreFile
+            )
+        }
+        _appModel = StateObject(wrappedValue: modelFactory())
         _provider = State(initialValue: PreviewProvider(rawValue: defaults.string(forKey: "selectedProvider") ?? "") ?? .claude)
     }
 
@@ -52,13 +59,17 @@ struct RustPreviewRootView: View {
             .pickerStyle(.segmented).labelsHidden()
             content
             Divider()
-            MultiAccountMenuSection(bridge: multiAccountBridge, storeFile: multiAccountStoreFile, store: $multiAccountStore)
+            MultiAccountMenuSection(
+                bridge: multiAccountBridge,
+                storeFile: multiAccountStoreFile,
+                store: $appModel.multiAccountStore
+            )
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(width: 360, height: 620)
         .onChange(of: provider) { newValue in defaults.set(newValue.rawValue, forKey: "selectedProvider") }
-        .task { multiAccountStore = multiAccountStoreFile.load() }
+        .task { appModel.reloadMultiAccountStore() }
     }
 
     @ViewBuilder

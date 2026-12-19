@@ -403,6 +403,12 @@ enum WireOperation {
         #[serde(rename = "accountId")]
         account_id: String,
     },
+    #[serde(rename = "reorderProfiles")]
+    ReorderProfiles {
+        provider: String,
+        #[serde(rename = "accountIds")]
+        account_ids: Vec<String>,
+    },
     #[serde(rename = "setSelection")]
     SetSelection { provider: String, tag: String },
     #[serde(rename = "migrateOnce")]
@@ -500,6 +506,7 @@ fn store_error_json(error: &StoreError) -> serde_json::Value {
         StoreError::ProfileNotFound(id) => {
             serde_json::json!({"kind": "profileNotFound", "accountId": id.0})
         }
+        StoreError::InvalidProfileOrder => serde_json::json!({"kind": "invalidProfileOrder"}),
     }
 }
 
@@ -536,6 +543,18 @@ pub fn run_fixture_store(input_json: &str) -> Result<String, String> {
         WireOperation::RemoveProfile { account_id } => {
             match store::remove_profile(&store, &AccountId(account_id)) {
                 Ok(next) => (next, serde_json::json!({"kind": "removed"})),
+                Err(error) => return Ok(error_result(&error)),
+            }
+        }
+        WireOperation::ReorderProfiles {
+            provider,
+            account_ids,
+        } => {
+            let provider = AccountProvider::from_key(&provider)
+                .ok_or_else(|| format!("unknown provider: {provider}"))?;
+            let account_ids = account_ids.into_iter().map(AccountId).collect::<Vec<_>>();
+            match store::reorder_profiles(&store, provider, &account_ids) {
+                Ok(next) => (next, serde_json::json!({"kind": "reordered"})),
                 Err(error) => return Ok(error_result(&error)),
             }
         }
@@ -590,8 +609,8 @@ pub fn run_fixture_store(input_json: &str) -> Result<String, String> {
 }
 
 /// Store operation failures are reported as a normal (exit-0) JSON result
-/// with `"ok": false`, not a process failure: a rejected add/rename/remove
-/// is an expected, callable outcome the UI must display, not a crash.
+/// with `"ok": false`, not a process failure: a rejected add/rename/remove/
+/// reorder is an expected, callable outcome the UI must display, not a crash.
 fn error_result(error: &StoreError) -> String {
     serde_json::to_string(&serde_json::json!({
         "schemaVersion": 1,
@@ -961,6 +980,53 @@ mod tests {
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["kind"], "duplicateIdentity");
         assert_eq!(result["error"]["existingId"], "claude:a");
+    }
+
+    #[test]
+    fn store_mode_reorders_only_the_requested_providers_profiles() {
+        let input = serde_json::json!({
+            "schemaVersion": 1,
+            "store": {
+                "schemaVersion": 1,
+                "profiles": [
+                    {"id": "claude:only", "provider": "claude", "label": "Claude", "email": null,
+                     "workspaceId": null, "workspaceDisplayName": null, "authState": "signedOut",
+                     "scheduleOwner": "claude-sched", "lastRefreshUnix": null, "lastRefreshFailed": false},
+                    {"id": "codex:first", "provider": "codex", "label": "First", "email": null,
+                     "workspaceId": null, "workspaceDisplayName": null, "authState": "signedOut",
+                     "scheduleOwner": "codex-first-sched", "lastRefreshUnix": null, "lastRefreshFailed": false},
+                    {"id": "codex:second", "provider": "codex", "label": "Second", "email": null,
+                     "workspaceId": null, "workspaceDisplayName": null, "authState": "signedOut",
+                     "scheduleOwner": "codex-second-sched", "lastRefreshUnix": null, "lastRefreshFailed": false}
+                ],
+                "selections": [{"provider": "claude", "tag": "claude:only"}],
+                "migratedProviders": ["claude"]
+            },
+            "operation": {
+                "kind": "reorderProfiles",
+                "provider": "codex",
+                "accountIds": ["codex:second", "codex:first"]
+            }
+        }).to_string();
+
+        let result: serde_json::Value =
+            serde_json::from_str(&run_fixture_store(&input).unwrap()).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["outcome"]["kind"], "reordered");
+        let profiles = result["store"]["profiles"].as_array().unwrap();
+        assert_eq!(profiles[0]["id"], "claude:only");
+        assert_eq!(profiles[1]["id"], "codex:second");
+        assert_eq!(profiles[2]["id"], "codex:first");
+        assert_eq!(
+            result["store"]["selections"],
+            serde_json::json!([
+                {"provider": "claude", "tag": "claude:only"}
+            ])
+        );
+        assert_eq!(
+            result["store"]["migratedProviders"],
+            serde_json::json!(["claude"])
+        );
     }
 
     #[test]

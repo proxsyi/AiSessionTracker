@@ -8,6 +8,46 @@ final class FixtureOnlyFeatureTests: XCTestCase {
         XCTAssertTrue(AppState.fixtureSideEffectsAllowed(fixtureOnly: false))
     }
 
+    func testNonFixtureSettingsIgnorePreviewAccountCustomizations() {
+        let presentation = SettingsAccountPresentation.resolve(
+            settingsFixtureOnly: false,
+            accountProviderLabel: "Codex",
+            usesCodexAppServerLogin: false,
+            hasAdditionalGeneralContent: true
+        )
+
+        XCTAssertEqual(presentation.provider, "ChatGPT")
+        XCTAssertFalse(presentation.isFixtureAccount)
+        XCTAssertTrue(presentation.showsKeysControl)
+        XCTAssertFalse(presentation.showsAdditionalGeneralContent)
+    }
+
+    func testFixtureSettingsUseCustomProviderAndExposeFixtureContent() {
+        let presentation = SettingsAccountPresentation.resolve(
+            settingsFixtureOnly: true,
+            accountProviderLabel: "Codex",
+            usesCodexAppServerLogin: false,
+            hasAdditionalGeneralContent: true
+        )
+
+        XCTAssertEqual(presentation.provider, "Codex")
+        XCTAssertTrue(presentation.isFixtureAccount)
+        XCTAssertFalse(presentation.showsKeysControl)
+        XCTAssertTrue(presentation.showsAdditionalGeneralContent)
+    }
+
+    func testCodexAppServerAccountStillHidesAPIKeyControls() {
+        let presentation = SettingsAccountPresentation.resolve(
+            settingsFixtureOnly: false,
+            accountProviderLabel: nil,
+            usesCodexAppServerLogin: true,
+            hasAdditionalGeneralContent: false
+        )
+
+        XCTAssertFalse(presentation.isFixtureAccount)
+        XCTAssertFalse(presentation.showsKeysControl)
+    }
+
     func testFixtureDefaultsCreationFailsClosedWhenIsolatedSuiteIsUnavailable() {
         XCTAssertThrowsError(try GPTFeatureState.makeFixtureDefaults(suiteFactory: { _ in nil }))
     }
@@ -86,5 +126,24 @@ final class FixtureOnlyFeatureTests: XCTestCase {
         let outcome = await feature.appState.sendChatGPTPing()
         XCTAssertNil(outcome)
         XCTAssertEqual(feature.appState.usage, initialUsage)
+    }
+
+    func testFixtureOnlyFeaturePersistsHistoryAtAnExplicitFixtureURL() throws {
+        let projectRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let historyDirectory = projectRoot
+            .appendingPathComponent(".build", isDirectory: true)
+            .appendingPathComponent("fixture-history-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: historyDirectory) }
+        let historyURL = historyDirectory.appendingPathComponent("gpt-usage-history.json")
+        let feature = GPTFeatureState(fixtureOnly: true, historyFileURL: historyURL)
+        let usage = try XCTUnwrap(feature.appState.usage)
+
+        feature.history.record(usage, now: Date(timeIntervalSince1970: 1_700_000_000))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyURL.path))
     }
 }

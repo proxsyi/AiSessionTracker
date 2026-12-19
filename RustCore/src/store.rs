@@ -19,6 +19,7 @@ use crate::accounts::{
     AccountId, AccountProfile, AccountProvider, AccountRegistry, AddAccountError,
     LegacySingleAccountSettings, migrate_legacy_single_account,
 };
+use std::collections::HashSet;
 
 /// The only schema version this build of the policy understands. Bump this
 /// only alongside a matching migration in the CLI/store boundary; this
@@ -33,7 +34,8 @@ pub const COMBINED_SELECTION_TAG: &str = "::combined::";
 
 /// Whole persisted state: every known profile, each provider's current
 /// menu selection, and which providers have already run their one-time
-/// legacy migration.
+/// legacy migration. Profile order within a provider is user-defined and
+/// remains stable across persistence and unrelated provider operations.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountStore {
     pub schema_version: u32,
@@ -87,6 +89,7 @@ pub enum StoreError {
     DuplicateIdentity { existing: AccountId },
     DuplicateId,
     ProfileNotFound(AccountId),
+    InvalidProfileOrder,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -159,6 +162,56 @@ pub fn remove_profile(store: &AccountStore, id: &AccountId) -> Result<AccountSto
             *tag = COMBINED_SELECTION_TAG.to_string();
         }
     }
+    Ok(next)
+}
+
+/// Reorder one provider's profiles without changing any profile data,
+/// another provider's order, or either provider's menu selection. The
+/// caller must provide an exact permutation of the provider's current ids.
+pub fn reorder_profiles(
+    store: &AccountStore,
+    provider: AccountProvider,
+    ordered_ids: &[AccountId],
+) -> Result<AccountStore, StoreError> {
+    check_schema(store)?;
+
+    let current_ids: Vec<&AccountId> = store
+        .profiles
+        .iter()
+        .filter(|profile| profile.provider == provider)
+        .map(|profile| &profile.id)
+        .collect();
+    let current_set: HashSet<&AccountId> = current_ids.iter().copied().collect();
+    let ordered_set: HashSet<&AccountId> = ordered_ids.iter().collect();
+    if current_set.len() != current_ids.len()
+        || ordered_set.len() != ordered_ids.len()
+        || ordered_set != current_set
+    {
+        return Err(StoreError::InvalidProfileOrder);
+    }
+
+    let mut reordered = Vec::with_capacity(ordered_ids.len());
+    for id in ordered_ids {
+        let profile = store
+            .profiles
+            .iter()
+            .find(|profile| profile.provider == provider && profile.id == *id)
+            .ok_or(StoreError::InvalidProfileOrder)?;
+        reordered.push(profile.clone());
+    }
+
+    let mut next = store.clone();
+    let mut reordered = reordered.into_iter();
+    for profile in next
+        .profiles
+        .iter_mut()
+        .filter(|profile| profile.provider == provider)
+    {
+        *profile = reordered
+            .next()
+            .expect("validated order has one id per provider profile");
+    }
+    debug_assert!(reordered.next().is_none());
     Ok(next)
 }
 
@@ -273,6 +326,10 @@ mod tests {
             StoreError::UnsupportedSchemaVersion(2)
         );
         assert_eq!(
+            reorder_profiles(&store, AccountProvider::Claude, &[]).unwrap_err(),
+            StoreError::UnsupportedSchemaVersion(2)
+        );
+        assert_eq!(
             migrate_once(&store, legacy(AccountProvider::Claude, "sched")).unwrap_err(),
             StoreError::UnsupportedSchemaVersion(2)
         );
@@ -347,6 +404,83 @@ mod tests {
             remove_profile(&store, &AccountId("missing".into())).unwrap_err(),
             StoreError::ProfileNotFound(AccountId("missing".into()))
         );
+    }
+
+    #[test]
+    fn reorder_profiles_changes_only_the_requested_provider_order() {
+        let store = AccountStore::new();
+        let (store, _) =
+            add_profile(&store, profile("claude:a", AccountProvider::Claude, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("codex:a", AccountProvider::Codex, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("claude:b", AccountProvider::Claude, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("codex:b", AccountProvider::Codex, None)).unwrap();
+        let store = set_selection(&store, AccountProvider::Claude, "claude:b".into()).unwrap();
+        let store = set_selection(&store, AccountProvider::Codex, "codex:a".into()).unwrap();
+
+        let reordered = reorder_profiles(
+            &store,
+            AccountProvider::Codex,
+            &[AccountId("codex:b".into()), AccountId("codex:a".into())],
+        )
+        .unwrap();
+
+        let ordered_ids: Vec<&str> = reordered
+            .profiles
+            .iter()
+            .map(|profile| profile.id.0.as_str())
+            .collect();
+        assert_eq!(ordered_ids, ["claude:a", "codex:b", "claude:b", "codex:a"]);
+        assert_eq!(
+            reordered.selection_for(AccountProvider::Claude),
+            Some("claude:b")
+        );
+        assert_eq!(
+            reordered.selection_for(AccountProvider::Codex),
+            Some("codex:a")
+        );
+        assert_eq!(
+            reordered
+                .profile(&AccountId("codex:b".into()))
+                .unwrap()
+                .schedule_owner,
+            "codex:b-schedule"
+        );
+        assert_eq!(
+            store.profiles_for(AccountProvider::Codex)[0].id,
+            AccountId("codex:a".into()),
+            "the input remains immutable"
+        );
+    }
+
+    #[test]
+    fn reorder_profiles_rejects_incomplete_duplicate_and_foreign_orders() {
+        let store = AccountStore::new();
+        let (store, _) =
+            add_profile(&store, profile("codex:a", AccountProvider::Codex, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("codex:b", AccountProvider::Codex, None)).unwrap();
+        let (store, _) =
+            add_profile(&store, profile("claude:a", AccountProvider::Claude, None)).unwrap();
+        let original = store.clone();
+
+        let invalid_orders = [
+            vec![AccountId("codex:a".into())],
+            vec![AccountId("codex:a".into()), AccountId("codex:a".into())],
+            vec![AccountId("codex:a".into()), AccountId("claude:a".into())],
+        ];
+        for order in invalid_orders {
+            assert_eq!(
+                reorder_profiles(&store, AccountProvider::Codex, &order).unwrap_err(),
+                StoreError::InvalidProfileOrder
+            );
+            assert_eq!(
+                store, original,
+                "rejected orders never mutate the source store"
+            );
+        }
     }
 
     // --- Provider separation ---------------------------------------

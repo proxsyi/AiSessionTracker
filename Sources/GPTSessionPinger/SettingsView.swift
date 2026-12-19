@@ -10,6 +10,29 @@ private struct UsageSettingRow: Identifiable {
     let supportsPercentageAlerts: Bool
 }
 
+struct SettingsAccountPresentation: Equatable {
+    let provider: String
+    let isFixtureAccount: Bool
+    let showsKeysControl: Bool
+    let showsAdditionalGeneralContent: Bool
+
+    static func resolve(
+        settingsFixtureOnly: Bool,
+        accountProviderLabel: String?,
+        usesCodexAppServerLogin: Bool,
+        hasAdditionalGeneralContent: Bool
+    ) -> SettingsAccountPresentation {
+        let fixtureProvider = settingsFixtureOnly ? accountProviderLabel : nil
+        let isFixtureAccount = fixtureProvider != nil
+        return SettingsAccountPresentation(
+            provider: fixtureProvider ?? "ChatGPT",
+            isFixtureAccount: isFixtureAccount,
+            showsKeysControl: !usesCodexAppServerLogin && !isFixtureAccount,
+            showsAdditionalGeneralContent: settingsFixtureOnly && hasAdditionalGeneralContent
+        )
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var appState: AppState
@@ -29,6 +52,8 @@ struct SettingsView: View {
     let onOpenSystemSettings: (() -> Void)?
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
     let terminalGeneral: AnyView?
+    let accountProviderLabel: String?
+    let additionalGeneralContent: AnyView?
     private var terminalMode: Bool { terminalGeneral != nil }
     @AppStorage(TrackerTerminalPreferences.codexAlerts) private var terminalAlerts = false
     @AppStorage(TrackerTerminalPreferences.codexHistory) private var terminalHistory = false
@@ -71,6 +96,8 @@ struct SettingsView: View {
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
         terminalGeneral: AnyView? = nil,
+        accountProviderLabel: String? = nil,
+        additionalGeneralContent: AnyView? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -86,6 +113,8 @@ struct SettingsView: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.sharedSelectedTab = selectedTab
         self.terminalGeneral = terminalGeneral
+        self.accountProviderLabel = accountProviderLabel
+        self.additionalGeneralContent = additionalGeneralContent
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -160,6 +189,9 @@ struct SettingsView: View {
                     settingsCard { displaySection }
                 } else {
                     settingsCard { accountSection }
+                    if accountPresentation.showsAdditionalGeneralContent, let additionalGeneralContent {
+                        settingsCard { additionalGeneralContent }
+                    }
                     settingsCard { displaySection }
                     if combinedMode && settingsScope == .codex {
                         settingsCard { codexSessionPingerSection }
@@ -210,7 +242,17 @@ struct SettingsView: View {
         combinedMode && settingsScope == .codex && !settings.fixtureOnly
     }
 
+    private var accountPresentation: SettingsAccountPresentation {
+        SettingsAccountPresentation.resolve(
+            settingsFixtureOnly: settings.fixtureOnly,
+            accountProviderLabel: accountProviderLabel,
+            usesCodexAppServerLogin: usesCodexAppServerLogin,
+            hasAdditionalGeneralContent: additionalGeneralContent != nil
+        )
+    }
+
     private var accountConnected: Bool {
+        guard !accountPresentation.isFixtureAccount else { return false }
         guard usesCodexAppServerLogin else { return settings.isConfigured }
         guard codexDeviceLoginAllowed else { return false }
         if case .connected = codexDeviceLoginCoordinator.state { return true }
@@ -219,7 +261,8 @@ struct SettingsView: View {
     }
 
     private var accountStatus: String? {
-        guard usesCodexAppServerLogin else {
+        if accountPresentation.isFixtureAccount { return "Fixture-only preview · sign-in disabled" }
+        guard !usesCodexAppServerLogin else {
             return settings.isConfigured ? "Connected · \(planName)" : nil
         }
         guard codexDeviceLoginAllowed else { return "Offline side-by-side test · sign-in disabled" }
@@ -241,24 +284,27 @@ struct SettingsView: View {
     }
 
     private var accountError: String? {
-        guard usesCodexAppServerLogin else { return settings.credentialPersistenceError }
+        guard !accountPresentation.isFixtureAccount else { return nil }
+        guard !usesCodexAppServerLogin else { return settings.credentialPersistenceError }
         if case let .failed(message) = codexDeviceLoginCoordinator.state { return message }
         return nil
     }
 
     private var accountSection: some View {
-        TrackerAccountSettings(connected: accountConnected, provider: "ChatGPT",
+        TrackerAccountSettings(connected: accountConnected, provider: accountPresentation.provider,
             status: accountStatus, error: accountError,
-            busy: isClearingLogin || appState.isPinging || codexSessionPinger.isPinging || isTestingConnection || codexDeviceLoginCoordinator.isBusy || (usesCodexAppServerLogin && !codexDeviceLoginAllowed),
+            busy: accountPresentation.isFixtureAccount || isClearingLogin || appState.isPinging || codexSessionPinger.isPinging || isTestingConnection || codexDeviceLoginCoordinator.isBusy || (usesCodexAppServerLogin && !codexDeviceLoginAllowed),
             accent: GPTTheme.accent, onLogin: {
+                guard !accountPresentation.isFixtureAccount else { return }
                 guard !usesCodexAppServerLogin || codexDeviceLoginAllowed else { return }
                 showingLogin = true
             }, onLogout: {
+                guard !accountPresentation.isFixtureAccount else { return }
                 guard !usesCodexAppServerLogin || codexDeviceLoginAllowed else { return }
                 if usesCodexAppServerLogin { codexDeviceLoginCoordinator.disconnect() }
                 else { clearLogin() }
             }) {
-            if !usesCodexAppServerLogin {
+            if accountPresentation.showsKeysControl {
                 Button { showKeys.toggle() } label: {
                     Label("Keys", systemImage: showKeys ? "chevron.down" : "chevron.right")
                 }.gptGhostButton()

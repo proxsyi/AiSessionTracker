@@ -33,13 +33,12 @@ let package = Package(
             path: "Sources/CodexParityPreview"
         ),
         // Fixture-only side-by-side preview app. Built only by
-        // Scripts/build_rust_preview_app.sh; no production target links it. It
-        // uses TrackerDesignSystem components alone (GPTTrackerFeature's stores
-        // are internal and open the real defaults and Keychain), and
-        // CodexParityHarness for the Codex merge.
+        // Scripts/build_rust_preview_app.sh; no production target links it.
+        // It reuses the released Codex Settings view with fixture-only feature
+        // state, TrackerDesignSystem, and CodexParityHarness.
         .executableTarget(
             name: "CombinedSessionTrackerRustPreview",
-            dependencies: ["TrackerDesignSystem", "CodexParityHarness"],
+            dependencies: ["TrackerDesignSystem", "CodexParityHarness", "GPTTrackerFeature"],
             path: "Sources/CombinedSessionTrackerRustPreview"
         ),
         .executableTarget(

@@ -165,7 +165,8 @@ struct MultiAccountSelectionEntry: Equatable, Codable {
 /// Whole versioned persisted state. Mirrors
 /// `ai_session_tracker_core::store::AccountStore`'s wire shape exactly, so
 /// round-tripping through the Rust `--fixture-store` CLI never needs a
-/// translation layer beyond `Codable`.
+/// translation layer beyond `Codable`. The filtered profile order for each
+/// provider is the user-defined order shown in Settings and account pickers.
 struct MultiAccountStore: Equatable, Codable {
     var schemaVersion: Int
     var profiles: [MultiAccountProfile]
@@ -199,19 +200,17 @@ struct MultiAccountStore: Equatable, Codable {
 struct MultiAccountStoreFile {
     var fileURL: URL
 
-    enum FileError: Error { case applicationSupportUnavailable }
+    /// Keep preview account ordering in this repository's ignored build data,
+    /// never in Application Support, a shared temporary folder, or production storage.
+    static func defaultFileURL() -> URL {
+        defaultFileURL(sourceFilePath: #filePath)
+    }
 
-    /// The real, isolated preview location. Never the production app's
-    /// Application Support folder or file name.
-    static func defaultFileURL() throws -> URL {
-        guard
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        else {
-            throw FileError.applicationSupportUnavailable
-        }
-        let folder = base.appendingPathComponent("SessionTrackerRustPreviewMultiAccount", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("multi-account-store.v1.json")
+    static func defaultFileURL(sourceFilePath: String) -> URL {
+        RustPreviewProjectDataDirectory.fileURL(
+            named: "multi-account-store.v1.json",
+            sourceFilePath: sourceFilePath
+        )
     }
 
     init(fileURL: URL) {
@@ -286,6 +285,7 @@ enum MultiAccountStoreOperation {
     case addProfile(MultiAccountProfile)
     case renameProfile(id: String, newLabel: String)
     case removeProfile(id: String)
+    case reorderProfiles(provider: MultiAccountProvider, accountIDs: [String])
     case setSelection(provider: MultiAccountProvider, tag: String)
     case migrateOnce(provider: MultiAccountProvider, email: String?, workspaceDisplayName: String?, scheduleOwner: String, signedIn: Bool)
 
@@ -297,6 +297,8 @@ enum MultiAccountStoreOperation {
             return ["kind": "renameProfile", "accountId": id, "newLabel": newLabel]
         case .removeProfile(let id):
             return ["kind": "removeProfile", "accountId": id]
+        case .reorderProfiles(let provider, let accountIDs):
+            return ["kind": "reorderProfiles", "provider": provider.rawValue, "accountIds": accountIDs]
         case .setSelection(let provider, let tag):
             return ["kind": "setSelection", "provider": provider.rawValue, "tag": tag]
         case .migrateOnce(let provider, let email, let workspaceDisplayName, let scheduleOwner, let signedIn):
@@ -333,17 +335,16 @@ struct MultiAccountMenuBridge {
     var timeout: TimeInterval
 
     private static let maxOutputBytes = 256 * 1024
-    /// Measured cold-start latency for `ais-multi-account-menu
-    /// --fixture-menu` on this machine: ~120ms on the first call, <10ms
-    /// on every call after (`RustCore/target/release`, 5 runs). This is
-    /// a local, pure-compute, no-network, no-account process — nothing
-    /// like `CodexRustBridge`'s real app-server/network calls, which use
-    /// a 15s timeout for comparison. 5s here is roughly 40x the observed
-    /// worst case: generous headroom for process-spawn jitter under
-    /// load, without leaving the UI waiting for a genuinely stuck
-    /// helper. This has no empirical basis against a real usage source
-    /// — re-measure before this bridge's `--fixture-menu` mode is ever
-    /// backed by anything beyond the preview's own fixture readings.
+    /// Five release runs of `ais-multi-account-menu --fixture-menu` with
+    /// synthetic two-account input on this machine: 283.79ms on the first
+    /// invocation and 5.40–6.86ms on the next four. This is a local,
+    /// pure-compute, no-network, no-account process — unlike the real
+    /// app-server/network calls in `CodexRustBridge`, which use a 15s
+    /// timeout for comparison. The 5s preview bound is 17.6x the slowest
+    /// measured run, leaving headroom for process-spawn jitter without
+    /// leaving the UI waiting for a stuck helper. This has no empirical
+    /// basis against a real usage source; re-measure before this bridge's
+    /// `--fixture-menu` mode is ever backed by anything beyond fixtures.
     static let defaultTimeout: TimeInterval = 5
 
     /// Locate the repository root by walking up from a source file path
@@ -577,7 +578,7 @@ struct MultiAccountMenuBridge {
         )
     }
 
-    /// Apply one versioned store operation (add/rename/remove/select/
+    /// Apply one store operation (add/rename/remove/reorder/select/
     /// migrate-once) to `store` and return the whole next value. This
     /// function never writes a file; the caller persists the returned
     /// `store` with [`MultiAccountStoreFile.save`].
@@ -695,13 +696,18 @@ enum MultiAccountFixtures {
 /// add/remove/select/migrate here updates the real displayed usage, not
 /// just this section's own list — this is the actual wiring, not two
 /// independent demos sharing a screen.
+enum MultiAccountMenuPresentation: Equatable {
+    case menu
+    case settings
+}
+
 struct MultiAccountMenuSection: View {
-    @State private var provider: MultiAccountProvider = .claude
+    @State private var provider: MultiAccountProvider
     @Binding var store: MultiAccountStore
     @State private var fiveHour: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var weekly: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var loadError: String?
-    /// Set by the most recent add/rename/remove/select/migrate attempt,
+    /// Set by the most recent add/rename/remove/reorder/select/migrate attempt,
     /// whether it failed at the process boundary (helper missing, timed
     /// out, bad output) or was an expected domain rejection (`ok ==
     /// false`, e.g. duplicate id, unknown profile, schema mismatch).
@@ -712,15 +718,24 @@ struct MultiAccountMenuSection: View {
     @State private var newProfileEmail: String = ""
     let bridge: MultiAccountMenuBridge
     let storeFile: MultiAccountStoreFile
+    private let providers: [MultiAccountProvider]
+    private let presentation: MultiAccountMenuPresentation
+    private let clearGlass: Bool
 
     init(
         bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
-        storeFile: MultiAccountStoreFile = (try? MultiAccountStoreFile(fileURL: MultiAccountStoreFile.defaultFileURL()))
-            ?? MultiAccountStoreFile(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-account-store-fallback.json")),
-        store: Binding<MultiAccountStore>
+        storeFile: MultiAccountStoreFile = MultiAccountStoreFile(fileURL: MultiAccountStoreFile.defaultFileURL()),
+        store: Binding<MultiAccountStore>,
+        providers: [MultiAccountProvider] = MultiAccountProvider.allCases,
+        presentation: MultiAccountMenuPresentation = .menu,
+        clearGlass: Bool = true
     ) {
         self.bridge = bridge
         self.storeFile = storeFile
+        self.providers = providers.isEmpty ? MultiAccountProvider.allCases : providers
+        self.presentation = presentation
+        self.clearGlass = clearGlass
+        self._provider = State(initialValue: providers.first ?? .claude)
         self._store = store
     }
 
@@ -728,14 +743,32 @@ struct MultiAccountMenuSection: View {
     private var selection: MultiAccountMenuSelection { store.selection(for: provider) }
 
     var body: some View {
+        Group {
+            switch presentation {
+            case .menu:
+                menuPresentation
+            case .settings:
+                settingsPresentation
+            }
+        }
+        .task { store = storeFile.load() }
+        .task(id: "\(provider.rawValue)-\(selection.tag)-\(accounts.count)") {
+            guard presentation == .menu else { return }
+            await loadUsage()
+        }
+    }
+
+    private var menuPresentation: some View {
         TrackerMenuStack {
             TrackerMenuCard(clearGlass: true) {
                 VStack(alignment: .leading, spacing: 10) {
                     TrackerSectionHeader(text: "Multi-account")
-                    Picker("Provider", selection: $provider) {
-                        ForEach(MultiAccountProvider.allCases) { Text($0.displayName).tag($0) }
+                    if providers.count > 1 {
+                        Picker("Provider", selection: $provider) {
+                            ForEach(providers) { Text($0.displayName).tag($0) }
+                        }
+                        .pickerStyle(.segmented).labelsHidden()
                     }
-                    .pickerStyle(.segmented).labelsHidden()
 
                     accountPicker
                     migrationRow
@@ -754,19 +787,110 @@ struct MultiAccountMenuSection: View {
                 }
             }
         }
-        .task { store = storeFile.load() }
-        .task(id: "\(provider.rawValue)-\(selection.tag)-\(accounts.count)") { await loadUsage() }
     }
 
-    private var accountPicker: some View {
-        Picker("Account", selection: Binding(
+    private var settingsPresentation: some View {
+        TrackerSettingsSection("Codex accounts") {
+            VStack(alignment: .leading, spacing: 10) {
+                TrackerSettingsCaption(
+                    "Fixture profiles only. Sign-in, network access, and Keychain are disabled in this preview."
+                )
+
+                if accounts.isEmpty {
+                    TrackerSettingsCaption("No Codex profiles yet.")
+                } else {
+                    ForEach(accounts) { profile in
+                        settingsAccountRow(profile)
+                    }
+                }
+
+                if !accounts.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        TrackerSettingsFieldLabel("Usage account")
+                        accountPicker
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Codex profile name", text: $newProfileLabel)
+                        .textFieldStyle(.plain)
+                        .modifier(TrackerGlassField(clearGlass: clearGlass))
+                    Button("Add profile") { Task { await addProfile(signedIn: false) } }
+                        .trackerPrimaryButton(accent: Color(red: 0.06, green: 0.58, blue: 0.40))
+                        .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                if let mutationError {
+                    Text(mutationError).foregroundColor(.red).font(.system(size: 11))
+                }
+            }
+        }
+    }
+
+    private func settingsAccountRow(_ profile: MultiAccountProfile) -> some View {
+        let index = accounts.firstIndex(where: { $0.id == profile.id }) ?? 0
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.label).font(.system(size: 12, weight: .medium))
+                TrackerSettingsCaption("Fixture profile · \(profile.authState.displayName)")
+            }
+            Spacer(minLength: 4)
+            Button {
+                Task { await moveProfile(profile.id, by: -1) }
+            } label: {
+                Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+            }
+            .help("Move account up")
+            .accessibilityLabel("Move \(profile.label) up")
+            .accessibilityHint("Moves this account closer to the top of the list.")
+            .accessibilityIdentifier("rust-preview-codex-profile-move-up-\(profile.id)")
+            .disabled(index == 0)
+            .trackerGhostButton()
+
+            Button {
+                Task { await moveProfile(profile.id, by: 1) }
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+            }
+            .help("Move account down")
+            .accessibilityLabel("Move \(profile.label) down")
+            .accessibilityHint("Moves this account farther from the top of the list.")
+            .accessibilityIdentifier("rust-preview-codex-profile-move-down-\(profile.id)")
+            .disabled(index == accounts.count - 1)
+            .trackerGhostButton()
+
+            Button("Remove") { Task { await removeProfile(profile.id) } }
+                .trackerGhostButton()
+        }
+        .accessibilityIdentifier("rust-preview-codex-profile-\(profile.id)")
+    }
+
+    private var accountPickerSelection: Binding<String> {
+        Binding(
             get: { selection.tag },
             set: { newTag in Task { await setSelection(newTag) } }
-        )) {
-            ForEach(accounts) { Text($0.label).tag($0.id) }
-            Text("Combined").tag(MultiAccountMenuSelection.combinedTag)
+        )
+    }
+
+    @ViewBuilder
+    private var accountPickerOptions: some View {
+        ForEach(accounts) { Text($0.label).tag($0.id) }
+        Text("Combined").tag(MultiAccountMenuSelection.combinedTag)
+    }
+
+    @ViewBuilder
+    private var accountPicker: some View {
+        if presentation == .settings {
+            Picker("Account", selection: accountPickerSelection) {
+                accountPickerOptions
+            }
+            .pickerStyle(.menu).labelsHidden()
+        } else {
+            Picker("Account", selection: accountPickerSelection) {
+                accountPickerOptions
+            }
+            .pickerStyle(.segmented).labelsHidden()
         }
-        .pickerStyle(.segmented).labelsHidden()
     }
 
     @ViewBuilder
@@ -902,5 +1026,17 @@ struct MultiAccountMenuSection: View {
 
     private func removeProfile(_ id: String) async {
         await applyMutation(.removeProfile(id: id), label: "Remove account")
+    }
+
+    private func moveProfile(_ id: String, by offset: Int) async {
+        var orderedIds = accounts.map(\.id)
+        guard let index = orderedIds.firstIndex(of: id) else { return }
+        let destination = index + offset
+        guard orderedIds.indices.contains(destination) else { return }
+        orderedIds.swapAt(index, destination)
+        await applyMutation(
+            .reorderProfiles(provider: provider, accountIDs: orderedIds),
+            label: "Reorder accounts"
+        )
     }
 }

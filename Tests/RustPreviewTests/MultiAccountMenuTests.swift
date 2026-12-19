@@ -276,6 +276,59 @@ final class MultiAccountMenuTests: XCTestCase {
         XCTAssertEqual(file.load(), store)
     }
 
+    func testCodexProfileOrderCanBeChangedAndSurvivesStoreReload() async throws {
+        try requireHelperBuilt()
+        let file = disposableStoreFile()
+        let claudeProfiles = fixtureProfiles(for: .claude)
+        let codexProfiles = fixtureProfiles(for: .codex)
+        let initial = MultiAccountStore(
+            schemaVersion: MultiAccountStore.currentSchemaVersion,
+            profiles: [claudeProfiles[0], codexProfiles[0], claudeProfiles[1], codexProfiles[1]],
+            selections: [
+                MultiAccountSelectionEntry(provider: "codex", tag: "codex:work"),
+                MultiAccountSelectionEntry(provider: "claude", tag: "claude:personal")
+            ],
+            migratedProviders: ["claude"]
+        )
+        try file.save(initial)
+
+        let result = try await bridge.applyStoreOperation(
+            .reorderProfiles(provider: .codex, accountIDs: ["codex:personal", "codex:work"]),
+            to: file.load()
+        )
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.outcome?.kind, "reordered")
+        try file.save(try XCTUnwrap(result.store))
+
+        let reloaded = file.load()
+        XCTAssertEqual(reloaded.profiles(for: .codex).map(\.id), ["codex:personal", "codex:work"])
+        XCTAssertEqual(reloaded.profiles(for: .claude).map(\.id), ["claude:work", "claude:personal"])
+        XCTAssertEqual(reloaded.selection(for: .codex), .specific("codex:work"))
+        XCTAssertEqual(reloaded.selection(for: .claude), .specific("claude:personal"))
+        XCTAssertEqual(reloaded.migratedProviders, ["claude"])
+    }
+
+    func testCodexProfileOrderRejectsAnIncompleteListWithoutPersistingIt() async throws {
+        try requireHelperBuilt()
+        let file = disposableStoreFile()
+        let profiles = fixtureProfiles(for: .codex)
+        let initial = MultiAccountStore(
+            schemaVersion: MultiAccountStore.currentSchemaVersion,
+            profiles: profiles,
+            selections: [],
+            migratedProviders: []
+        )
+        try file.save(initial)
+
+        let result = try await bridge.applyStoreOperation(
+            .reorderProfiles(provider: .codex, accountIDs: ["codex:work"]),
+            to: file.load()
+        )
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.error?.kind, "invalidProfileOrder")
+        XCTAssertEqual(file.load(), initial, "a rejected reorder must never be written")
+    }
+
     func testStoreFileFailsClosedToEmptyOnUnsupportedSchemaVersionRatherThanMisreadingIt() throws {
         let file = disposableStoreFile()
         let corrupted = """

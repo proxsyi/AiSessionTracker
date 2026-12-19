@@ -156,7 +156,9 @@ public final class GPTFeatureState: ObservableObject {
             usesKeychain: !fixtureOnly && !sideBySideOfflineMode && !terminalMetadataOnly,
             fixtureOnly: fixtureOnly
         )
-        self.history = UsageHistoryStore(fileURL: fixtureOnly ? Self.fixtureHistoryURL() : historyFileURL)
+        self.history = UsageHistoryStore(
+            fileURL: fixtureOnly ? (historyFileURL ?? Self.fixtureHistoryURL()) : historyFileURL
+        )
         _ = appState
         if fixtureOnly || sideBySideOfflineMode { appState.usage = Self.fixtureUsage() }
         _ = codexSessionPinger
@@ -458,6 +460,8 @@ public struct GPTCombinedSettingsContent: View {
     private let onOpenSystemSettings: (() -> Void)?
     private let selectedTab: Binding<TrackerSettingsTab>?
     private let terminalGeneral: AnyView?
+    private let accountProviderLabel: String?
+    private let additionalGeneralContent: AnyView?
 
     public init(
         feature: GPTFeatureState,
@@ -467,7 +471,9 @@ public struct GPTCombinedSettingsContent: View {
         isActive: Bool = true,
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
-        terminalGeneral: AnyView? = nil
+        terminalGeneral: AnyView? = nil,
+        accountProviderLabel: String? = nil,
+        additionalGeneralContent: AnyView? = nil
     ) {
         self.feature = feature
         self.tab = tab
@@ -477,6 +483,8 @@ public struct GPTCombinedSettingsContent: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.selectedTab = selectedTab
         self.terminalGeneral = terminalGeneral
+        self.accountProviderLabel = accountProviderLabel
+        self.additionalGeneralContent = additionalGeneralContent
     }
 
     public var body: some View {
@@ -491,7 +499,9 @@ public struct GPTCombinedSettingsContent: View {
             isActive: isActive,
             onOpenSystemSettings: onOpenSystemSettings,
             selectedTab: selectedTab,
-            terminalGeneral: terminalGeneral
+            terminalGeneral: terminalGeneral,
+            accountProviderLabel: accountProviderLabel,
+            additionalGeneralContent: additionalGeneralContent
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

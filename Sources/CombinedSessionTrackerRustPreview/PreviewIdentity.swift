@@ -13,6 +13,8 @@ enum RustPreviewIdentity {
     /// pin a distinct value should a later pass need one.
     static let keychainService = "com.proxsyi.sessiontracker.rustpreview.keychain"
     static let windowTitle = "Session Tracker (Rust Preview) — fixture data only"
+    static let menuBarTitle = "Session Tracker (Rust Preview)"
+    static let menuBarSymbolName = "chart.bar.fill"
 
     enum IsolatedDefaultsError: Error {
         case suiteUnavailable(String)
