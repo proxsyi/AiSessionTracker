@@ -97,6 +97,17 @@ final class MultiAccountStoreFileTests: XCTestCase {
         XCTAssertEqual(permissions(of: fileURL), 0o600)
     }
 
+    func testExistingRegistryValidationRejectsMissingParentWithoutTreatingItAsFirstRun() throws {
+        let fileURL = fixtureRoot
+            .appendingPathComponent("not-created/registry", isDirectory: true)
+            .appendingPathComponent("accounts.json")
+        let file = MultiAccountStoreFile(fileURL: fileURL)
+
+        XCTAssertThrowsError(try file.validateExistingRegistryBeforeReplacement()) { error in
+            XCTAssertEqual(error as? MultiAccountStoreFileError, .unsafeParentDirectory)
+        }
+    }
+
     func testSaveRejectsUnreadableExistingRegistryWithoutReplacingOriginalBytes() throws {
         let fileURL = fixtureRoot.appendingPathComponent("unreadable-accounts.json")
         let original = Data("{ definitely not json".utf8)

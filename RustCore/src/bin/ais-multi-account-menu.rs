@@ -244,9 +244,10 @@ fn account_profile_from_wire(fields: ProfileWireFields<'_>) -> Result<AccountPro
 
 /// Add each caller-supplied profile to a fresh registry, in order, and
 /// report per-profile whether it was accepted or rejected as a duplicate,
-/// plus any ambiguous (display-name-only) overlap. This is the same
-/// [`AccountRegistry::add`] used for real sign-in separation; the fixture
-/// boundary only supplies the identity fields, no credential.
+/// plus ambiguous normalized-email or provider-issued-workspace-ID overlaps
+/// when exactly one profile has a provider account ID. Different IDs on both
+/// profiles remain distinct; display names are advisory only. This fixture
+/// exercises [`AccountRegistry::add`] with identity fields, never credentials.
 pub fn run_fixture_accounts(input_json: &str) -> Result<String, String> {
     let input: AccountsInput = serde_json::from_str(input_json)
         .map_err(|_| "invalid multi-account accounts input".to_string())?;
@@ -273,7 +274,7 @@ pub fn run_fixture_accounts(input_json: &str) -> Result<String, String> {
             Ok(()) => results.push(serde_json::json!({
                 "id": profile.id,
                 "accepted": true,
-                "ambiguousDisplayNameMatches": ambiguous.into_iter().map(|a| a.0).collect::<Vec<_>>(),
+                "ambiguousIdentityMatches": ambiguous.into_iter().map(|a| a.0).collect::<Vec<_>>(),
             })),
             Err(AddAccountError::DuplicateIdentity { existing }) => results.push(serde_json::json!({
                 "id": profile.id,
@@ -286,6 +287,18 @@ pub fn run_fixture_accounts(input_json: &str) -> Result<String, String> {
                 "accepted": false,
                 "reason": "duplicateId",
                 "existingId": serde_json::Value::Null,
+            })),
+            Err(AddAccountError::AmbiguousIdentity { existing }) => results.push(serde_json::json!({
+                "id": profile.id,
+                "accepted": false,
+                "reason": "ambiguousIdentity",
+                "existingIds": existing.into_iter().map(|account| account.0).collect::<Vec<_>>(),
+            })),
+            Err(AddAccountError::InvalidAmbiguousReview) => results.push(serde_json::json!({
+                "id": profile.id,
+                "accepted": false,
+                "reason": "invalidAmbiguousReview",
+                "existingIds": [],
             })),
         }
     }
@@ -395,7 +408,11 @@ struct WireSelection {
 #[serde(rename_all = "camelCase", deny_unknown_fields, tag = "kind")]
 enum WireOperation {
     #[serde(rename = "addProfile")]
-    AddProfile { profile: WireProfile },
+    AddProfile {
+        profile: WireProfile,
+        #[serde(default, rename = "reviewedAmbiguousIds")]
+        reviewed_ambiguous_ids: Vec<String>,
+    },
     #[serde(rename = "renameProfile")]
     RenameProfile {
         #[serde(rename = "accountId")]
@@ -516,6 +533,13 @@ fn store_error_json(error: &StoreError) -> serde_json::Value {
         StoreError::DuplicateIdentity { existing } => {
             serde_json::json!({"kind": "duplicateIdentity", "existingId": existing.0})
         }
+        StoreError::AmbiguousIdentity { existing } => serde_json::json!({
+            "kind": "ambiguousIdentity",
+            "existingIds": existing.iter().map(|account| account.0.clone()).collect::<Vec<_>>(),
+        }),
+        StoreError::InvalidAmbiguousReview => {
+            serde_json::json!({"kind": "invalidAmbiguousReview"})
+        }
         StoreError::DuplicateId => serde_json::json!({"kind": "duplicateId"}),
         StoreError::ProfileNotFound(id) => {
             serde_json::json!({"kind": "profileNotFound", "accountId": id.0})
@@ -542,12 +566,20 @@ pub fn run_fixture_store(input_json: &str) -> Result<String, String> {
     let store = domain_store_from_wire(&input.store)?;
 
     let (next_store, outcome_json) = match input.operation {
-        WireOperation::AddProfile { profile } => {
+        WireOperation::AddProfile {
+            profile,
+            reviewed_ambiguous_ids,
+        } => {
             let profile = wire_profile_to_domain(&profile)?;
-            match store::add_profile(&store, profile) {
+            let reviewed_ambiguous_ids = reviewed_ambiguous_ids
+                .into_iter()
+                .map(AccountId)
+                .collect::<Vec<_>>();
+            match store::add_profile_after_identity_review(&store, profile, &reviewed_ambiguous_ids)
+            {
                 Ok((next, ambiguous)) => (
                     next,
-                    serde_json::json!({"kind": "added", "ambiguousDisplayNameMatches":
+                    serde_json::json!({"kind": "added", "ambiguousIdentityMatches":
                         ambiguous.into_iter().map(|a| a.0).collect::<Vec<_>>()}),
                 ),
                 Err(error) => return Ok(error_result(&error)),
@@ -907,7 +939,7 @@ mod tests {
         // Same display name as claude:a, no authoritative id: added, but
         // flagged as ambiguous rather than merged or silently accepted.
         assert_eq!(results[4]["accepted"], true);
-        assert_eq!(results[4]["ambiguousDisplayNameMatches"][0], "claude:a");
+        assert_eq!(results[4]["ambiguousIdentityMatches"][0], "claude:a");
     }
 
     #[test]

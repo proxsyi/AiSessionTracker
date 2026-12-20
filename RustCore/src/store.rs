@@ -87,6 +87,8 @@ impl AccountStore {
 pub enum StoreError {
     UnsupportedSchemaVersion(u32),
     DuplicateIdentity { existing: AccountId },
+    AmbiguousIdentity { existing: Vec<AccountId> },
+    InvalidAmbiguousReview,
     DuplicateId,
     ProfileNotFound(AccountId),
     InvalidProfileOrder,
@@ -108,22 +110,38 @@ fn check_schema(store: &AccountStore) -> Result<(), StoreError> {
 }
 
 /// Add a new profile. Fails on an authoritative duplicate identity/id,
-/// exactly like [`AccountRegistry::add`]. Ambiguous display-name-only
-/// overlaps are reported in the returned list rather than blocking or
-/// merging — never silently either way.
+/// or requires explicit review when exactly one side has a provider account
+/// ID and an email/workspace fallback overlaps. Display-name-only overlaps
+/// remain advisory in the returned list.
 pub fn add_profile(
     store: &AccountStore,
     profile: AccountProfile,
 ) -> Result<(AccountStore, Vec<AccountId>), StoreError> {
+    add_profile_after_identity_review(store, profile, &[])
+}
+
+/// Add a profile after the caller has explicitly reviewed every ambiguous
+/// partial provider-ID overlap. Stale or incomplete confirmations fail closed.
+pub fn add_profile_after_identity_review(
+    store: &AccountStore,
+    profile: AccountProfile,
+    reviewed_ambiguous_ids: &[AccountId],
+) -> Result<(AccountStore, Vec<AccountId>), StoreError> {
     check_schema(store)?;
     let mut registry = store.registry();
     let ambiguous = registry.ambiguous_matches(profile.provider, &profile.identity);
-    registry.add(profile.clone()).map_err(|error| match error {
-        AddAccountError::DuplicateIdentity { existing } => {
-            StoreError::DuplicateIdentity { existing }
-        }
-        AddAccountError::DuplicateId => StoreError::DuplicateId,
-    })?;
+    registry
+        .add_after_identity_review(profile.clone(), reviewed_ambiguous_ids)
+        .map_err(|error| match error {
+            AddAccountError::DuplicateIdentity { existing } => {
+                StoreError::DuplicateIdentity { existing }
+            }
+            AddAccountError::AmbiguousIdentity { existing } => {
+                StoreError::AmbiguousIdentity { existing }
+            }
+            AddAccountError::InvalidAmbiguousReview => StoreError::InvalidAmbiguousReview,
+            AddAccountError::DuplicateId => StoreError::DuplicateId,
+        })?;
     let mut next = store.clone();
     next.profiles.push(profile);
     Ok((next, ambiguous))
@@ -175,6 +193,10 @@ pub fn bind_provider_identity(
             AddAccountError::DuplicateIdentity { existing } => {
                 StoreError::DuplicateIdentity { existing }
             }
+            AddAccountError::AmbiguousIdentity { existing } => {
+                StoreError::AmbiguousIdentity { existing }
+            }
+            AddAccountError::InvalidAmbiguousReview => StoreError::InvalidAmbiguousReview,
             AddAccountError::DuplicateId => StoreError::DuplicateId,
         })?;
     }
@@ -187,6 +209,10 @@ pub fn bind_provider_identity(
             AddAccountError::DuplicateIdentity { existing } => {
                 StoreError::DuplicateIdentity { existing }
             }
+            AddAccountError::AmbiguousIdentity { existing } => {
+                StoreError::AmbiguousIdentity { existing }
+            }
+            AddAccountError::InvalidAmbiguousReview => StoreError::InvalidAmbiguousReview,
             AddAccountError::DuplicateId => StoreError::DuplicateId,
         })?;
     Ok(next)
@@ -330,6 +356,12 @@ pub fn migrate_once(
         Err(AddAccountError::DuplicateIdentity { existing }) => {
             return Err(StoreError::DuplicateIdentity { existing });
         }
+        Err(AddAccountError::AmbiguousIdentity { existing }) => {
+            return Err(StoreError::AmbiguousIdentity { existing });
+        }
+        Err(AddAccountError::InvalidAmbiguousReview) => {
+            return Err(StoreError::InvalidAmbiguousReview);
+        }
     }
     let mut next = store.clone();
     next.profiles.push(profile);
@@ -414,6 +446,41 @@ mod tests {
         let (store, ambiguous) = add_profile(&store, second).unwrap();
         assert_eq!(ambiguous, vec![AccountId("claude:a".into())]);
         assert_eq!(store.profiles.len(), 2);
+    }
+
+    #[test]
+    fn add_profile_requires_explicit_review_for_partial_provider_identity() {
+        let mut bound = profile(
+            "codex:bound",
+            AccountProvider::Codex,
+            Some("shared@example.com"),
+        );
+        bound.identity.provider_account_id = Some("provider-account-1".into());
+        let (store, _) = add_profile(&AccountStore::new(), bound).unwrap();
+        let candidate = profile(
+            "codex:unbound",
+            AccountProvider::Codex,
+            Some("SHARED@example.com"),
+        );
+        let existing = AccountId("codex:bound".into());
+
+        assert_eq!(
+            add_profile(&store, candidate.clone()).unwrap_err(),
+            StoreError::AmbiguousIdentity {
+                existing: vec![existing.clone()]
+            }
+        );
+        assert_eq!(
+            store.profiles.len(),
+            1,
+            "unreviewed add must leave store unchanged"
+        );
+
+        let (reviewed, matches) =
+            add_profile_after_identity_review(&store, candidate, std::slice::from_ref(&existing))
+                .unwrap();
+        assert_eq!(reviewed.profiles.len(), 2);
+        assert_eq!(matches, vec![existing]);
     }
 
     #[test]

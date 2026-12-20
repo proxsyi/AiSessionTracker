@@ -442,6 +442,12 @@ fn preview_login_allows_codex_to_create_a_missing_isolated_profile_home() {
     }
     let started: serde_json::Value = serde_json::from_str(started.trim()).unwrap();
     assert_eq!(started["event"], "loginStarted");
+
+    let mut completed = String::new();
+    let completed_bytes = reader.read_line(&mut completed).unwrap();
+    assert!(completed_bytes > 0, "expected loginCompleted event");
+    let completed: serde_json::Value = serde_json::from_str(completed.trim()).unwrap();
+    assert_eq!(completed["event"], "loginCompleted");
     drop(reader);
 
     let output = child.wait_with_output().unwrap();

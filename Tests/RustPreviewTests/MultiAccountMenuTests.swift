@@ -210,7 +210,7 @@ final class MultiAccountMenuTests: XCTestCase {
         let results = try await bridge.checkAccounts([first, sameDisplayNameDistinctWorkspace])
         XCTAssertTrue(results[0].accepted)
         XCTAssertTrue(results[1].accepted, "a shared display name alone must never block add or merge")
-        XCTAssertEqual(results[1].ambiguousDisplayNameMatches, ["claude:a"])
+        XCTAssertEqual(results[1].ambiguousIdentityMatches, ["claude:a"])
     }
 
     // MARK: - Migration preserves schedule ownership
@@ -280,6 +280,37 @@ final class MultiAccountMenuTests: XCTestCase {
         XCTAssertFalse(result.ok)
         XCTAssertNotNil(result.error?.kind, "a rejected mutation must carry a reason the UI can show")
         XCTAssertEqual(storeWithOneProfile.profiles.count, 1, "a rejected add must never have been persisted by the caller")
+    }
+
+    func testPartialProviderIdentityRequiresReviewBeforeStoreAdd() async throws {
+        try requireHelperBuilt()
+        let reviewBridge = bridge
+        let bound = MultiAccountProfile(
+            id: "codex:bound", provider: .codex, label: "Bound", email: "shared@example.com",
+            providerAccountId: "provider-account-1", workspaceId: nil, workspaceDisplayName: nil,
+            authState: .signedIn, scheduleOwner: "bound-schedule"
+        )
+        let candidate = MultiAccountProfile(
+            id: "codex:unbound", provider: .codex, label: "Unbound", email: "SHARED@example.com",
+            providerAccountId: nil, workspaceId: nil, workspaceDisplayName: nil,
+            authState: .signedIn, scheduleOwner: "unbound-schedule"
+        )
+        let added = try await reviewBridge.applyStoreOperation(.addProfile(bound), to: .empty)
+        let existingStore = try XCTUnwrap(added.store)
+
+        let blocked = try await reviewBridge.applyStoreOperation(.addProfile(candidate), to: existingStore)
+        XCTAssertFalse(blocked.ok)
+        XCTAssertEqual(blocked.error?.kind, "ambiguousIdentity")
+        XCTAssertEqual(blocked.error?.existingIDs, [bound.id])
+        XCTAssertEqual(existingStore.profiles.count, 1)
+
+        let confirmed = try await reviewBridge.applyStoreOperation(
+            .addProfileAfterIdentityReview(candidate, reviewedIDs: [bound.id]),
+            to: existingStore
+        )
+        XCTAssertTrue(confirmed.ok)
+        XCTAssertEqual(confirmed.store?.profiles.map(\.id), [bound.id, candidate.id])
+        XCTAssertEqual(confirmed.outcome?.ambiguousIdentityMatches, [bound.id])
     }
 
     // MARK: - Versioned atomic persistence

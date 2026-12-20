@@ -199,6 +199,7 @@ enum MultiAccountStoreFileError: Error, Equatable {
     case invalidExistingRegistry
     case nonRegularExistingRegistry
     case unreadableExistingRegistry
+    case unsafeParentDirectory
 }
 
 /// Versioned, atomic persistence for non-credential account metadata. The
@@ -245,8 +246,11 @@ struct MultiAccountStoreFile {
     /// Atomically replace the file's whole contents with `store`. A missing
     /// file is valid for first-run creation; an existing corrupt, unreadable,
     /// or non-regular target is never replaced by a fresh empty store. The
-    /// preflight is not a cross-process compare-and-swap: a writer that does
-    /// not coordinate through this check can still race the final replacement.
+    /// preflight confirms the parent directory identity before and after its
+    /// checks, but the final path-based atomic write is not a cross-process
+    /// compare-and-swap and can still race a later replacement. An `ENOENT`
+    /// target is first-run only when its parent stayed present and unchanged
+    /// throughout this preflight.
     func save(_ store: MultiAccountStore) throws {
         let data = try JSONEncoder().encode(store)
         let directory = fileURL.deletingLastPathComponent()
@@ -262,14 +266,17 @@ struct MultiAccountStoreFile {
         }
     }
 
-    private func validateExistingRegistryBeforeReplacement() throws {
+    func validateExistingRegistryBeforeReplacement() throws {
+        let parentIdentity = try registryParentIdentity()
         var fileInfo = stat()
         let status = fileURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return lstat(path, &fileInfo)
         }
         guard status == 0 else {
-            guard errno == ENOENT else { throw MultiAccountStoreFileError.unreadableExistingRegistry }
+            let failure = errno
+            guard failure == ENOENT else { throw MultiAccountStoreFileError.unreadableExistingRegistry }
+            try validateRegistryParentDirectory(matches: parentIdentity)
             return
         }
         guard (fileInfo.st_mode & S_IFMT) == S_IFREG else {
@@ -285,6 +292,27 @@ struct MultiAccountStoreFile {
         guard let existingStore = try? JSONDecoder().decode(MultiAccountStore.self, from: existingData),
               existingStore.schemaVersion == MultiAccountStore.currentSchemaVersion else {
             throw MultiAccountStoreFileError.invalidExistingRegistry
+        }
+        try validateRegistryParentDirectory(matches: parentIdentity)
+    }
+
+    private func registryParentIdentity() throws -> (device: dev_t, inode: ino_t) {
+        var parentInfo = stat()
+        let parentURL = fileURL.deletingLastPathComponent()
+        let status = parentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &parentInfo)
+        }
+        guard status == 0, (parentInfo.st_mode & S_IFMT) == S_IFDIR else {
+            throw MultiAccountStoreFileError.unsafeParentDirectory
+        }
+        return (parentInfo.st_dev, parentInfo.st_ino)
+    }
+
+    private func validateRegistryParentDirectory(matches expected: (device: dev_t, inode: ino_t)) throws {
+        let actual = try registryParentIdentity()
+        guard actual.device == expected.device, actual.inode == expected.inode else {
+            throw MultiAccountStoreFileError.unsafeParentDirectory
         }
     }
 
@@ -323,12 +351,13 @@ enum MultiAccountBridgeError: Error, Equatable {
 struct MultiAccountStoreOutcome: Equatable {
     var kind: String
     var accountId: String?
-    var ambiguousDisplayNameMatches: [String]
+    var ambiguousIdentityMatches: [String]
 }
 
 struct MultiAccountStoreOperationError: Equatable {
     var kind: String
     var existingId: String?
+    var existingIDs: [String]
     var accountId: String?
     var schemaVersion: Int?
 }
@@ -346,6 +375,7 @@ struct MultiAccountStoreApplyResult: Equatable {
 
 enum MultiAccountStoreOperation {
     case addProfile(MultiAccountProfile)
+    case addProfileAfterIdentityReview(MultiAccountProfile, reviewedIDs: [String])
     case renameProfile(id: String, newLabel: String)
     case removeProfile(id: String)
     case bindProviderIdentity(id: String, providerAccountId: String)
@@ -356,7 +386,15 @@ enum MultiAccountStoreOperation {
     var json: [String: Any] {
         switch self {
         case .addProfile(let profile):
-            return ["kind": "addProfile", "profile": MultiAccountStoreOperation.profileJSON(profile)]
+            return [
+                "kind": "addProfile", "profile": MultiAccountStoreOperation.profileJSON(profile),
+                "reviewedAmbiguousIds": []
+            ]
+        case .addProfileAfterIdentityReview(let profile, let reviewedIDs):
+            return [
+                "kind": "addProfile", "profile": MultiAccountStoreOperation.profileJSON(profile),
+                "reviewedAmbiguousIds": reviewedIDs
+            ]
         case .renameProfile(let id, let newLabel):
             return ["kind": "renameProfile", "accountId": id, "newLabel": newLabel]
         case .removeProfile(let id):
@@ -587,7 +625,7 @@ struct MultiAccountMenuBridge {
         var accepted: Bool
         var reason: String?
         var existingId: String?
-        var ambiguousDisplayNameMatches: [String]
+        var ambiguousIdentityMatches: [String]
     }
 
     /// Run the real [`ai_session_tracker_core::accounts::AccountRegistry`]
@@ -613,7 +651,7 @@ struct MultiAccountMenuBridge {
                 id: id, accepted: accepted,
                 reason: entry["reason"] as? String,
                 existingId: entry["existingId"] as? String,
-                ambiguousDisplayNameMatches: (entry["ambiguousDisplayNameMatches"] as? [String]) ?? []
+                ambiguousIdentityMatches: (entry["ambiguousIdentityMatches"] as? [String]) ?? []
             )
         }
     }
@@ -672,13 +710,14 @@ struct MultiAccountMenuBridge {
         if let outcomeJSON = json["outcome"] as? [String: Any], let kind = outcomeJSON["kind"] as? String {
             outcome = MultiAccountStoreOutcome(
                 kind: kind, accountId: outcomeJSON["accountId"] as? String,
-                ambiguousDisplayNameMatches: (outcomeJSON["ambiguousDisplayNameMatches"] as? [String]) ?? []
+                ambiguousIdentityMatches: (outcomeJSON["ambiguousIdentityMatches"] as? [String]) ?? []
             )
         }
         var error: MultiAccountStoreOperationError?
         if let errorJSON = json["error"] as? [String: Any], let kind = errorJSON["kind"] as? String {
             error = MultiAccountStoreOperationError(
                 kind: kind, existingId: errorJSON["existingId"] as? String,
+                existingIDs: errorJSON["existingIds"] as? [String] ?? [],
                 accountId: errorJSON["accountId"] as? String, schemaVersion: errorJSON["schemaVersion"] as? Int
             )
         }
@@ -773,6 +812,13 @@ enum MultiAccountMenuPresentation: Equatable {
     case settings
 }
 
+private struct PendingAmbiguousProfileAdd: Identifiable {
+    let profile: MultiAccountProfile
+    let existingIDs: [String]
+
+    var id: String { profile.id }
+}
+
 struct MultiAccountMenuSection: View {
     @State private var provider: MultiAccountProvider
     @Binding var store: MultiAccountStore
@@ -788,6 +834,7 @@ struct MultiAccountMenuSection: View {
     @State private var mutationError: String?
     @State private var newProfileLabel: String = ""
     @State private var newProfileEmail: String = ""
+    @State private var pendingAmbiguousProfileAdd: PendingAmbiguousProfileAdd?
     let bridge: MultiAccountMenuBridge
     let storeFile: MultiAccountStoreFile
     private let providers: [MultiAccountProvider]
@@ -845,6 +892,7 @@ struct MultiAccountMenuSection: View {
                     accountPicker
                     migrationRow
                     addProfileRow
+                    identityReviewPanel
 
                     if let mutationError {
                         Text(mutationError).foregroundColor(.red).font(.system(size: 11))
@@ -891,6 +939,7 @@ struct MultiAccountMenuSection: View {
                         .trackerPrimaryButton(accent: Color(red: 0.06, green: 0.58, blue: 0.40))
                         .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                identityReviewPanel
 
                 if let mutationError {
                     Text(mutationError).foregroundColor(.red).font(.system(size: 11))
@@ -981,10 +1030,15 @@ struct MultiAccountMenuSection: View {
     private var addProfileRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                TextField("Label", text: $newProfileLabel).textFieldStyle(.roundedBorder).font(.system(size: 11))
-                TextField("Email (optional)", text: $newProfileEmail).textFieldStyle(.roundedBorder).font(.system(size: 11))
+                TextField("Label", text: $newProfileLabel)
+                    .textFieldStyle(.roundedBorder).font(.system(size: 11))
+                    .accessibilityIdentifier("rust-preview-add-profile-label")
+                TextField("Email (optional)", text: $newProfileEmail)
+                    .textFieldStyle(.roundedBorder).font(.system(size: 11))
+                    .accessibilityIdentifier("rust-preview-add-profile-email")
                 Button("Add") { Task { await addProfile(signedIn: true) } }.font(.system(size: 11))
                     .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityIdentifier("rust-preview-add-profile")
                 Button("Add stub") { Task { await addProfile(signedIn: false) } }.font(.system(size: 11))
                     .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -996,6 +1050,37 @@ struct MultiAccountMenuSection: View {
                         .font(.system(size: 10)).foregroundColor(.red)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var identityReviewPanel: some View {
+        if let pending = pendingAmbiguousProfileAdd {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Possible account match")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Only one profile has a provider account ID, while email or workspace information overlaps. Review every match before adding this as a separate account.")
+                    .font(.system(size: 10)).foregroundColor(.secondary)
+                ForEach(pending.existingIDs, id: \.self) { id in
+                    let label = store.profiles.first(where: { $0.id == id })?.label ?? "Unavailable profile"
+                    Text("• \(label) · \(id)")
+                        .font(.system(size: 10)).foregroundColor(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Button("Add as separate profile") {
+                        Task { await confirmAmbiguousProfileAdd() }
+                    }
+                    .trackerPrimaryButton(accent: Color(red: 0.06, green: 0.58, blue: 0.40))
+                    .accessibilityIdentifier("rust-preview-confirm-separate-profile")
+
+                    Button("Cancel", role: .cancel) {
+                        pendingAmbiguousProfileAdd = nil
+                    }
+                    .trackerGhostButton()
+                    .accessibilityIdentifier("rust-preview-cancel-identity-review")
+                }
+            }
+            .accessibilityIdentifier("rust-preview-ambiguous-identity-review")
         }
     }
 
@@ -1089,11 +1174,60 @@ struct MultiAccountMenuSection: View {
             authState: signedIn ? .signedIn : .signedOut,
             scheduleOwner: "\(id)-schedule", lastRefreshUnix: nil, lastRefreshFailed: false
         )
-        await applyMutation(.addProfile(profile), label: "Add account")
-        // Only clear the input fields once the add actually landed.
-        if mutationError == nil {
+        pendingAmbiguousProfileAdd = nil
+        mutationError = nil
+        do {
+            let result = try await bridge.applyStoreOperation(.addProfile(profile), to: store)
+            if !result.ok, result.error?.kind == "ambiguousIdentity",
+               let existingIDs = result.error?.existingIDs, !existingIDs.isEmpty {
+                pendingAmbiguousProfileAdd = PendingAmbiguousProfileAdd(
+                    profile: profile,
+                    existingIDs: existingIDs
+                )
+                return
+            }
+            guard result.ok, let nextStore = result.store else {
+                mutationError = "Add account failed: \(result.error?.kind ?? "rejected")"
+                return
+            }
+            try persist(nextStore)
+            mutationError = nil
             newProfileLabel = ""
             newProfileEmail = ""
+        } catch {
+            mutationError = "Add account failed: \(error)"
+        }
+    }
+
+    private func confirmAmbiguousProfileAdd() async {
+        guard let pending = pendingAmbiguousProfileAdd else { return }
+        mutationError = nil
+        do {
+            let result = try await bridge.applyStoreOperation(
+                .addProfileAfterIdentityReview(pending.profile, reviewedIDs: pending.existingIDs),
+                to: store
+            )
+            if !result.ok, result.error?.kind == "ambiguousIdentity",
+               let existingIDs = result.error?.existingIDs, !existingIDs.isEmpty {
+                pendingAmbiguousProfileAdd = PendingAmbiguousProfileAdd(
+                    profile: pending.profile,
+                    existingIDs: existingIDs
+                )
+                mutationError = "The possible matches changed. Review the updated list before adding."
+                return
+            }
+            guard result.ok, let nextStore = result.store else {
+                pendingAmbiguousProfileAdd = nil
+                mutationError = "Add account failed: \(result.error?.kind ?? "rejected")"
+                return
+            }
+            try persist(nextStore)
+            pendingAmbiguousProfileAdd = nil
+            mutationError = nil
+            newProfileLabel = ""
+            newProfileEmail = ""
+        } catch {
+            mutationError = "Add account failed: \(error)"
         }
     }
 

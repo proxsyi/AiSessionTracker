@@ -9,14 +9,17 @@
 //! - Each [`AccountProfile`] owns its own `schedule_owner` key. Migration
 //!   and registration never invent, reassign, or trigger a schedule; they
 //!   only carry the caller-supplied owner key forward unchanged.
-//! - Duplicate detection only trusts **authoritative** identity: a
-//!   normalized email, or a normalized `workspace_id` the provider itself
-//!   issued. A `workspace_display_name` alone — a human label like "Acme
-//!   Co" that two unrelated workspaces could coincidentally share — never
-//!   merges two accounts. [`AccountIdentity::shares_display_name_only`]
-//!   and [`AccountRegistry::ambiguous_matches`] surface that overlap as an
-//!   advisory the caller can show the user, instead of silently merging
-//!   or silently ignoring it.
+//! - When both profiles have provider-issued account IDs, only equal IDs
+//!   identify a duplicate; different IDs remain distinct even if email or
+//!   workspace data overlaps. When neither has a provider ID, normalized
+//!   email or provider-issued `workspace_id` can identify a duplicate. If
+//!   exactly one profile has a provider ID and either fallback field
+//!   overlaps, the match is ambiguous: add is blocked until the caller
+//!   explicitly confirms that the profiles should remain separate.
+//! - A `workspace_display_name` alone — a human label like "Acme Co" that
+//!   two unrelated workspaces could coincidentally share — never merges or
+//!   blocks two accounts. [`AccountRegistry::ambiguous_matches`] surfaces
+//!   display-name overlaps as an advisory the caller can show the user.
 //! - Nothing here is wired into a production sign-in, refresh, or ping
 //!   path. It is fixture/preview policy for the multi-account addition.
 
@@ -56,14 +59,14 @@ pub struct AccountId(pub String);
 /// Non-secret identity used only to label an account and detect duplicates.
 /// Never a credential, token, or session cookie.
 ///
-/// `provider_account_id` is the provider-issued account identity and takes
-/// precedence when both profiles have one; it is compared exactly after
-/// trimming whitespace. `workspace_id` is also authoritative and participates
-/// in duplicate detection when no shared provider account id is available.
-/// `email` remains a fallback identity when provider account IDs are missing.
+/// If both identities have provider-issued account IDs, they must match
+/// exactly after trimming whitespace; a mismatch makes the accounts distinct
+/// even when their email or workspace data matches. If neither has an ID,
+/// normalized email or provider-issued `workspace_id` can identify a
+/// duplicate. If exactly one has an ID and either fallback field matches,
+/// the relationship is ambiguous and requires explicit review before add.
 /// `workspace_display_name` is a human label only — shown to the user, but
-/// never trusted to merge two accounts, because two different workspaces
-/// can share a display name.
+/// never trusted to merge or block two accounts.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountIdentity {
     pub provider_account_id: Option<String>,
@@ -101,26 +104,41 @@ impl AccountIdentity {
         Self::normalize(&self.workspace_display_name)
     }
 
-    /// When both identities have provider account IDs, only that exact
-    /// provider-issued identity determines a duplicate. Otherwise fall back
-    /// to the existing normalized email/workspace rules. Display names are
-    /// never consulted here.
+    fn shares_fallback_identity(&self, other: &Self) -> bool {
+        matches!(
+            (self.normalized_email(), other.normalized_email()),
+            (Some(a), Some(b)) if a == b
+        ) || matches!(
+            (
+                self.normalized_workspace_id(),
+                other.normalized_workspace_id()
+            ),
+            (Some(a), Some(b)) if a == b
+        )
+    }
+
+    fn requires_identity_review(&self, other: &Self) -> bool {
+        matches!(
+            (
+                self.normalized_provider_account_id(),
+                other.normalized_provider_account_id()
+            ),
+            (Some(_), None) | (None, Some(_))
+        ) && self.shares_fallback_identity(other)
+    }
+
+    /// Provider-issued IDs are authoritative when both sides have them. A
+    /// partial ID binding never falls back to email/workspace for a merge;
+    /// the overlapping fallback is handled as an explicit review instead.
+    /// Email/workspace fallback applies only when neither side has an ID.
     fn matches(&self, other: &Self) -> bool {
-        if let (Some(a), Some(b)) = (
+        match (
             self.normalized_provider_account_id(),
             other.normalized_provider_account_id(),
         ) {
-            return a == b;
-        }
-        if let (Some(a), Some(b)) = (self.normalized_email(), other.normalized_email()) {
-            return a == b;
-        }
-        match (
-            self.normalized_workspace_id(),
-            other.normalized_workspace_id(),
-        ) {
             (Some(a), Some(b)) => a == b,
-            _ => false,
+            (Some(_), None) | (None, Some(_)) => false,
+            (None, None) => self.shares_fallback_identity(other),
         }
     }
 
@@ -130,7 +148,7 @@ impl AccountIdentity {
     /// to the user as ambiguous, never auto-merged and never silently
     /// dropped.
     pub fn shares_display_name_only(&self, other: &Self) -> bool {
-        if self.matches(other) {
+        if self.matches(other) || self.requires_identity_review(other) {
             return false;
         }
         matches!(
@@ -181,6 +199,12 @@ pub enum AddAccountError {
     /// existing account's id so the caller can point the user at it
     /// instead of silently merging.
     DuplicateIdentity { existing: AccountId },
+    /// A fallback email/workspace match exists while only one profile has a
+    /// provider-issued account ID. The listed profiles must be explicitly
+    /// reviewed as separate accounts before this profile can be added.
+    AmbiguousIdentity { existing: Vec<AccountId> },
+    /// A confirmation named profiles that no longer require identity review.
+    InvalidAmbiguousReview,
     /// `id` collides with an account already registered (regardless of
     /// provider or identity). Ids must be unique across the registry.
     DuplicateId,
@@ -200,6 +224,17 @@ impl AccountRegistry {
     }
 
     pub fn add(&mut self, profile: AccountProfile) -> Result<(), AddAccountError> {
+        self.add_after_identity_review(profile, &[])
+    }
+
+    /// Add a profile only after explicit review of every partial provider-ID
+    /// overlap. If the identity set changed after the review prompt was
+    /// shown, the caller must review the newly returned ids before retrying.
+    pub fn add_after_identity_review(
+        &mut self,
+        profile: AccountProfile,
+        reviewed_ambiguous_ids: &[AccountId],
+    ) -> Result<(), AddAccountError> {
         if self
             .accounts
             .iter()
@@ -207,12 +242,39 @@ impl AccountRegistry {
         {
             return Err(AddAccountError::DuplicateId);
         }
-        if let Some(existing) = self.accounts.iter().find(|existing| {
-            existing.provider == profile.provider && existing.identity.matches(&profile.identity)
-        }) {
-            return Err(AddAccountError::DuplicateIdentity {
-                existing: existing.id.clone(),
+        let mut ambiguous = Vec::new();
+        for existing in self
+            .accounts
+            .iter()
+            .filter(|existing| existing.provider == profile.provider)
+        {
+            if existing.identity.matches(&profile.identity) {
+                return Err(AddAccountError::DuplicateIdentity {
+                    existing: existing.id.clone(),
+                });
+            }
+            if existing
+                .identity
+                .requires_identity_review(&profile.identity)
+            {
+                ambiguous.push(existing.id.clone());
+            }
+        }
+        let unreviewed: Vec<AccountId> = ambiguous
+            .iter()
+            .filter(|id| !reviewed_ambiguous_ids.contains(id))
+            .cloned()
+            .collect();
+        if !unreviewed.is_empty() {
+            return Err(AddAccountError::AmbiguousIdentity {
+                existing: ambiguous,
             });
+        }
+        if reviewed_ambiguous_ids
+            .iter()
+            .any(|id| !ambiguous.contains(id))
+        {
+            return Err(AddAccountError::InvalidAmbiguousReview);
         }
         self.accounts.push(profile);
         Ok(())
@@ -238,9 +300,9 @@ impl AccountRegistry {
         &self.accounts
     }
 
-    /// Advisory only: accounts on `provider` that share only a display
-    /// name with `identity` (not an authoritative match). Never blocks
-    /// [`Self::add`]; the caller decides how to surface the ambiguity.
+    /// Accounts on `provider` that either share only a workspace display
+    /// name (advisory) or overlap on email/workspace while only one side has
+    /// a provider ID (add-blocking until explicit review).
     pub fn ambiguous_matches(
         &self,
         provider: AccountProvider,
@@ -250,7 +312,8 @@ impl AccountRegistry {
             .iter()
             .filter(|existing| {
                 existing.provider == provider
-                    && existing.identity.shares_display_name_only(identity)
+                    && (existing.identity.requires_identity_review(identity)
+                        || existing.identity.shares_display_name_only(identity))
             })
             .map(|existing| existing.id.clone())
             .collect()
@@ -435,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn distinct_provider_identities_allow_same_email_on_one_provider() {
+    fn distinct_provider_identities_allow_overlapping_fallback_identity_on_one_provider() {
         let mut registry = AccountRegistry::new();
         let mut first = profile(
             "codex:local-one",
@@ -443,6 +506,7 @@ mod tests {
             Some("same@example.com"),
         );
         first.identity.provider_account_id = Some("account-one".into());
+        first.identity.workspace_id = Some("shared-workspace".into());
         registry.add(first).unwrap();
 
         let mut second = profile(
@@ -451,6 +515,7 @@ mod tests {
             Some("same@example.com"),
         );
         second.identity.provider_account_id = Some("account-two".into());
+        second.identity.workspace_id = Some(" SHARED-WORKSPACE ".into());
 
         registry.add(second).unwrap();
 
@@ -458,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn partially_bound_provider_identity_falls_back_to_normalized_email() {
+    fn partially_bound_provider_identity_requires_review_for_normalized_email() {
         let mut registry = AccountRegistry::new();
         let mut bound = profile(
             "codex:bound",
@@ -473,16 +538,53 @@ mod tests {
             AccountProvider::Codex,
             Some(" Shared@Example.com "),
         );
+        let existing = AccountId("codex:bound".into());
         assert_eq!(
-            registry.add(unbound),
-            Err(AddAccountError::DuplicateIdentity {
-                existing: AccountId("codex:bound".into())
+            registry.add(unbound.clone()),
+            Err(AddAccountError::AmbiguousIdentity {
+                existing: vec![existing.clone()]
             })
         );
+        assert_eq!(registry.all().len(), 1);
+        registry
+            .add_after_identity_review(unbound, &[existing])
+            .unwrap();
+        assert_eq!(registry.all().len(), 2);
     }
 
     #[test]
-    fn partially_bound_provider_identity_falls_back_to_normalized_workspace() {
+    fn partially_bound_provider_identity_requires_review_when_bound_profile_is_added_second() {
+        let mut registry = AccountRegistry::new();
+        let unbound = profile(
+            "codex:unbound",
+            AccountProvider::Codex,
+            Some("shared@example.com"),
+        );
+        registry.add(unbound).unwrap();
+
+        let mut bound = profile(
+            "codex:bound",
+            AccountProvider::Codex,
+            Some(" SHARED@example.com "),
+        );
+        bound.identity.provider_account_id = Some("provider-account-one".into());
+        let existing = AccountId("codex:unbound".into());
+
+        assert_eq!(
+            registry.add(bound.clone()),
+            Err(AddAccountError::AmbiguousIdentity {
+                existing: vec![existing.clone()]
+            })
+        );
+        assert_eq!(registry.all().len(), 1);
+        registry
+            .add_after_identity_review(bound, &[existing])
+            .unwrap();
+        assert_eq!(registry.all().len(), 2);
+    }
+
+    #[test]
+    fn partially_bound_provider_identity_requires_review_for_normalized_workspace() {
         let mut registry = AccountRegistry::new();
         let mut bound = profile("codex:bound", AccountProvider::Codex, None);
         bound.identity.provider_account_id = Some("provider-account-one".into());
@@ -491,12 +593,115 @@ mod tests {
 
         let mut unbound = profile("codex:unbound", AccountProvider::Codex, None);
         unbound.identity.workspace_id = Some(" WORKSPACE-1 ".into());
+        let existing = AccountId("codex:bound".into());
         assert_eq!(
-            registry.add(unbound),
-            Err(AddAccountError::DuplicateIdentity {
-                existing: AccountId("codex:bound".into())
+            registry.add(unbound.clone()),
+            Err(AddAccountError::AmbiguousIdentity {
+                existing: vec![existing.clone()]
             })
         );
+        assert_eq!(registry.all().len(), 1);
+        registry
+            .add_after_identity_review(unbound, &[existing])
+            .unwrap();
+        assert_eq!(registry.all().len(), 2);
+    }
+
+    #[test]
+    fn partially_bound_email_identity_is_reported_as_ambiguous() {
+        let mut registry = AccountRegistry::new();
+        let mut bound = profile(
+            "codex:bound",
+            AccountProvider::Codex,
+            Some("shared@example.com"),
+        );
+        bound.identity.provider_account_id = Some("provider-account-one".into());
+        registry.add(bound).unwrap();
+
+        let candidate = AccountIdentity {
+            email: Some("SHARED@example.com".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            registry.ambiguous_matches(AccountProvider::Codex, &candidate),
+            vec![AccountId("codex:bound".into())]
+        );
+    }
+
+    #[test]
+    fn partially_bound_workspace_identity_is_reported_as_ambiguous() {
+        let mut registry = AccountRegistry::new();
+        let mut bound = profile("codex:bound", AccountProvider::Codex, None);
+        bound.identity.provider_account_id = Some("provider-account-one".into());
+        bound.identity.workspace_id = Some("workspace-1".into());
+        registry.add(bound).unwrap();
+
+        let candidate = AccountIdentity {
+            workspace_id: Some(" WORKSPACE-1 ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            registry.ambiguous_matches(AccountProvider::Codex, &candidate),
+            vec![AccountId("codex:bound".into())]
+        );
+    }
+
+    #[test]
+    fn partially_bound_identity_blocks_add_until_every_match_is_reviewed() {
+        let mut registry = AccountRegistry::new();
+        for (id, provider_id) in [
+            ("codex:bound-one", "provider-account-one"),
+            ("codex:bound-two", "provider-account-two"),
+        ] {
+            let mut bound = profile(id, AccountProvider::Codex, Some("shared@example.com"));
+            bound.identity.provider_account_id = Some(provider_id.into());
+            registry.add(bound).unwrap();
+        }
+        let candidate = profile(
+            "codex:unbound",
+            AccountProvider::Codex,
+            Some("SHARED@example.com"),
+        );
+        let first = AccountId("codex:bound-one".into());
+        let second = AccountId("codex:bound-two".into());
+
+        assert_eq!(
+            registry.add(candidate.clone()),
+            Err(AddAccountError::AmbiguousIdentity {
+                existing: vec![first.clone(), second.clone()]
+            })
+        );
+        assert_eq!(
+            registry.all().len(),
+            2,
+            "unreviewed accounts must not be added"
+        );
+        assert_eq!(
+            registry.add_after_identity_review(candidate.clone(), std::slice::from_ref(&first)),
+            Err(AddAccountError::AmbiguousIdentity {
+                existing: vec![first.clone(), second.clone()]
+            })
+        );
+        assert_eq!(
+            registry.add_after_identity_review(
+                candidate.clone(),
+                &[
+                    first.clone(),
+                    second.clone(),
+                    AccountId("codex:stale".into())
+                ]
+            ),
+            Err(AddAccountError::InvalidAmbiguousReview)
+        );
+        assert_eq!(
+            registry.all().len(),
+            2,
+            "partial review must not add the profile"
+        );
+        registry
+            .add_after_identity_review(candidate, &[first, second])
+            .unwrap();
+        assert_eq!(registry.all().len(), 3);
     }
 
     #[test]
