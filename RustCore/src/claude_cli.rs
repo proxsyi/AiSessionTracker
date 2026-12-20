@@ -27,11 +27,13 @@ pub enum ParseError {
 pub const MAX_BYTES: usize = 2048;
 
 #[derive(Serialize)]
-pub struct PingReadiness {
+pub struct UsageIdentity {
     #[serde(serialize_with = "serialize_scope")]
     pub account_scope: crate::cli_ping::LocalSessionId,
     pub usage: CliUsage,
 }
+
+pub type PingReadiness = UsageIdentity;
 
 fn serialize_scope<S: serde::Serializer>(
     value: &crate::cli_ping::LocalSessionId,
@@ -63,6 +65,30 @@ pub fn parse_ping_readiness(input: &[u8]) -> Result<PingReadiness, ParseError> {
     let usage = parse_windows(out.windows)?;
     Ok(PingReadiness {
         account_scope: account,
+        usage,
+    })
+}
+
+pub fn parse_usage_identity(input: &[u8]) -> Result<UsageIdentity, ParseError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Output {
+        schema: u8,
+        account_scope: String,
+        windows: Vec<String>,
+    }
+    if input.len() > MAX_BYTES {
+        return Err(ParseError::Envelope);
+    }
+    let out: Output = serde_json::from_slice(input).map_err(|_| ParseError::Envelope)?;
+    if out.schema != 1 {
+        return Err(ParseError::Envelope);
+    }
+    let account_scope =
+        crate::cli_ping::LocalSessionId::parse(&out.account_scope).ok_or(ParseError::Envelope)?;
+    let usage = parse_windows(out.windows)?;
+    Ok(UsageIdentity {
+        account_scope,
         usage,
     })
 }

@@ -43,10 +43,11 @@ extension CodexRustBridgeError: LocalizedError {
 ///   a descendant holding stdout open cannot hang the bridge (the
 ///   watchdog fires instead). No polling, no blocking reads in
 ///   handlers.
-/// - The helper environment is an ALLOWLIST (PATH/LANG/LC_ALL/
-///   TMPDIR only), so a local sign-in problem can never silently
-///   fall back to metered API billing. The helper additionally
-///   spawns its child with a cleared environment.
+/// - The inherited helper environment is an ALLOWLIST (PATH/LANG/LC_ALL/TMPDIR).
+///   Explicit profile variables are added only after path and permission checks;
+///   Claude's private profile directory supplies both HOME and CLAUDE_CONFIG_DIR
+///   so the CLI's home-level account metadata is isolated too. The helper also
+///   spawns its SDK child with a cleared environment.
 /// - Errors returned to callers are fixed sanitized cases; no
 ///   helper/child stderr content ever reaches the UI layer.
 ///
@@ -64,6 +65,8 @@ public struct CodexRustBridge {
     /// `CODEX_HOME` is deliberately never read or forwarded.
     var codexHomePath: String?
     var usesHostHomeForMetadata = false
+    var temporaryDirectoryOverride: String? = nil
+    var claudeConfigDirectoryOverride: String? = nil
 
     /// Allowlist (not denylist): the helper sees ONLY these inherited
     /// keys. Everything else — API keys, tokens, endpoints — is
@@ -122,10 +125,21 @@ public struct CodexRustBridge {
 
     /// Shared bounded subprocess reader for the two CLI metadata adapters.
     /// Callers supply fixed executable paths and arguments, not shell text.
-    public static func readLocalJSON(executable: String, arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
-        try await Self(helperPath: executable, timeout: 20, maxOutputBytes: 65_536,
-                       usesHostHomeForMetadata: true)
-            .runHelper(arguments: arguments, stdin: stdin)
+    public static func readLocalJSON(
+        executable: String,
+        arguments: [String],
+        stdin: Data? = nil,
+        temporaryDirectory: String? = nil,
+        claudeConfigDirectory: String? = nil
+    ) async throws -> [String: Any] {
+        try await Self(
+            helperPath: executable,
+            timeout: 20,
+            maxOutputBytes: 65_536,
+            usesHostHomeForMetadata: true,
+            temporaryDirectoryOverride: temporaryDirectory,
+            claudeConfigDirectoryOverride: claudeConfigDirectory
+        ).runHelper(arguments: arguments, stdin: stdin)
     }
 
     /// Bounded I/O for the packaged Claude ping runner. The caller must
@@ -143,6 +157,36 @@ public struct CodexRustBridge {
     }
 
     private func runHelper(arguments: [String], stdin: Data? = nil) async throws -> [String: Any] {
+        if let temporaryDirectoryOverride {
+            let temporaryURL = URL(fileURLWithPath: temporaryDirectoryOverride, isDirectory: true)
+            guard temporaryDirectoryOverride.hasPrefix("/"),
+                  temporaryURL.standardizedFileURL.path == temporaryDirectoryOverride,
+                  temporaryURL.resolvingSymlinksInPath().path == temporaryDirectoryOverride,
+                  let values = try? temporaryURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true else {
+                throw CodexRustBridgeError.invalidOutput
+            }
+        }
+        if let claudeConfigDirectoryOverride {
+            let configURL = URL(fileURLWithPath: claudeConfigDirectoryOverride, isDirectory: true)
+            let hostClaudeConfig = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".claude", isDirectory: true)
+                .standardizedFileURL.path
+            let attributes = try? FileManager.default.attributesOfItem(atPath: claudeConfigDirectoryOverride)
+            let permissions = attributes?[.posixPermissions] as? NSNumber
+            guard claudeConfigDirectoryOverride.hasPrefix("/"),
+                  configURL.standardizedFileURL.path == claudeConfigDirectoryOverride,
+                  configURL.resolvingSymlinksInPath().path == claudeConfigDirectoryOverride,
+                  configURL.path != hostClaudeConfig,
+                  !configURL.path.hasPrefix(hostClaudeConfig + "/"),
+                  let values = try? configURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true,
+                  permissions?.intValue == 0o700 else {
+                throw CodexRustBridgeError.invalidOutput
+            }
+        }
         if let codexHomePath {
             let profileURL = URL(fileURLWithPath: codexHomePath, isDirectory: true)
             guard codexHomePath.hasPrefix("/"),
@@ -164,12 +208,19 @@ public struct CodexRustBridge {
                     environment[key] = value
                 }
             }
+            if let temporaryDirectoryOverride {
+                environment["TMPDIR"] = temporaryDirectoryOverride
+            }
+            if let claudeConfigDirectoryOverride {
+                environment["CLAUDE_CONFIG_DIR"] = claudeConfigDirectoryOverride
+            }
             if let codexHomePath {
                 environment["CODEX_HOME"] = codexHomePath
             }
             if usesHostHomeForMetadata {
                 // Source these from the OS user, not ambient auth configuration.
-                environment["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
+                environment["HOME"] = claudeConfigDirectoryOverride
+                    ?? FileManager.default.homeDirectoryForCurrentUser.path
                 environment["USER"] = NSUserName()
             }
             process.environment = environment

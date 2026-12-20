@@ -240,6 +240,12 @@ final class CodexDeviceCodeLoginCoordinator: ObservableObject {
                         return
                     }
                     verifiedAccount = (planType, usageBasedBilling)
+                case .unconfirmedObservation:
+                    state = .failed("Codex sign-in could not be verified.")
+                    session.cancel()
+                    self.session = nil
+                    task = nil
+                    return
                 }
             }
             guard token == generation, !Task.isCancelled else { return }

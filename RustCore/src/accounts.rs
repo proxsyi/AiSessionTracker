@@ -4,8 +4,8 @@
 //!
 //! - This module holds no credentials, makes no requests, and reads no
 //!   Keychain item. Callers own credential storage; a profile only carries
-//!   the non-secret identity (email/workspace) needed to detect duplicates
-//!   and label the account.
+//!   non-secret provider identity (account id, email/workspace) for duplicate
+//!   detection and account labeling.
 //! - Each [`AccountProfile`] owns its own `schedule_owner` key. Migration
 //!   and registration never invent, reassign, or trigger a schedule; they
 //!   only carry the caller-supplied owner key forward unchanged.
@@ -56,13 +56,17 @@ pub struct AccountId(pub String);
 /// Non-secret identity used only to label an account and detect duplicates.
 /// Never a credential, token, or session cookie.
 ///
-/// `workspace_id` is authoritative (provider-issued, stable) and
-/// participates in duplicate detection exactly like `email`.
+/// `provider_account_id` is the provider-issued account identity and takes
+/// precedence when both profiles have one; it is compared exactly after
+/// trimming whitespace. `workspace_id` is also authoritative and participates
+/// in duplicate detection when no shared provider account id is available.
+/// `email` remains a fallback identity when provider account IDs are missing.
 /// `workspace_display_name` is a human label only — shown to the user, but
 /// never trusted to merge two accounts, because two different workspaces
 /// can share a display name.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountIdentity {
+    pub provider_account_id: Option<String>,
     pub email: Option<String>,
     pub workspace_id: Option<String>,
     pub workspace_display_name: Option<String>,
@@ -81,6 +85,14 @@ impl AccountIdentity {
         Self::normalize(&self.email)
     }
 
+    fn normalized_provider_account_id(&self) -> Option<String> {
+        self.provider_account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
     fn normalized_workspace_id(&self) -> Option<String> {
         Self::normalize(&self.workspace_id)
     }
@@ -89,11 +101,17 @@ impl AccountIdentity {
         Self::normalize(&self.workspace_display_name)
     }
 
-    /// Two identities "match" for duplicate detection only when they share
-    /// a normalized email, or — absent a decisive email comparison — a
-    /// normalized authoritative `workspace_id`. The display name is never
-    /// consulted here.
+    /// When both identities have provider account IDs, only that exact
+    /// provider-issued identity determines a duplicate. Otherwise fall back
+    /// to the existing normalized email/workspace rules. Display names are
+    /// never consulted here.
     fn matches(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (
+            self.normalized_provider_account_id(),
+            other.normalized_provider_account_id(),
+        ) {
+            return a == b;
+        }
         if let (Some(a), Some(b)) = (self.normalized_email(), other.normalized_email()) {
             return a == b;
         }
@@ -287,6 +305,7 @@ pub fn migrate_legacy_single_account(legacy: LegacySingleAccountSettings) -> Acc
         provider: legacy.provider,
         label: "Default".to_string(),
         identity: AccountIdentity {
+            provider_account_id: None,
             email: legacy.email,
             workspace_id: None,
             workspace_display_name: legacy.workspace_display_name,
@@ -312,6 +331,7 @@ mod tests {
             provider,
             label: id.to_string(),
             identity: AccountIdentity {
+                provider_account_id: None,
                 email: email.map(str::to_string),
                 workspace_id: None,
                 workspace_display_name: None,
@@ -392,6 +412,91 @@ mod tests {
             }
         );
         assert_eq!(registry.all().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_provider_identity_is_rejected_without_changing_local_profile_ids() {
+        let mut registry = AccountRegistry::new();
+        let mut first = profile("claude:local-one", AccountProvider::Claude, None);
+        first.identity.provider_account_id = Some("provider-account-7".into());
+        registry.add(first).unwrap();
+
+        let mut second = profile("claude:local-two", AccountProvider::Claude, None);
+        second.identity.provider_account_id = Some(" provider-account-7 ".into());
+        let error = registry.add(second).unwrap_err();
+
+        assert_eq!(
+            error,
+            AddAccountError::DuplicateIdentity {
+                existing: AccountId("claude:local-one".into())
+            }
+        );
+        assert_eq!(registry.all()[0].id, AccountId("claude:local-one".into()));
+    }
+
+    #[test]
+    fn distinct_provider_identities_allow_same_email_on_one_provider() {
+        let mut registry = AccountRegistry::new();
+        let mut first = profile(
+            "codex:local-one",
+            AccountProvider::Codex,
+            Some("same@example.com"),
+        );
+        first.identity.provider_account_id = Some("account-one".into());
+        registry.add(first).unwrap();
+
+        let mut second = profile(
+            "codex:local-two",
+            AccountProvider::Codex,
+            Some("same@example.com"),
+        );
+        second.identity.provider_account_id = Some("account-two".into());
+
+        registry.add(second).unwrap();
+
+        assert_eq!(registry.all().len(), 2);
+    }
+
+    #[test]
+    fn partially_bound_provider_identity_falls_back_to_normalized_email() {
+        let mut registry = AccountRegistry::new();
+        let mut bound = profile(
+            "codex:bound",
+            AccountProvider::Codex,
+            Some("shared@example.com"),
+        );
+        bound.identity.provider_account_id = Some("provider-account-one".into());
+        registry.add(bound).unwrap();
+
+        let unbound = profile(
+            "codex:unbound",
+            AccountProvider::Codex,
+            Some(" Shared@Example.com "),
+        );
+        assert_eq!(
+            registry.add(unbound),
+            Err(AddAccountError::DuplicateIdentity {
+                existing: AccountId("codex:bound".into())
+            })
+        );
+    }
+
+    #[test]
+    fn partially_bound_provider_identity_falls_back_to_normalized_workspace() {
+        let mut registry = AccountRegistry::new();
+        let mut bound = profile("codex:bound", AccountProvider::Codex, None);
+        bound.identity.provider_account_id = Some("provider-account-one".into());
+        bound.identity.workspace_id = Some("workspace-1".into());
+        registry.add(bound).unwrap();
+
+        let mut unbound = profile("codex:unbound", AccountProvider::Codex, None);
+        unbound.identity.workspace_id = Some(" WORKSPACE-1 ".into());
+        assert_eq!(
+            registry.add(unbound),
+            Err(AddAccountError::DuplicateIdentity {
+                existing: AccountId("codex:bound".into())
+            })
+        );
     }
 
     #[test]

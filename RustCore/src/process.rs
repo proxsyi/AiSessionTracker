@@ -77,8 +77,8 @@ pub enum ProcessError {
     ClockUnavailable,
     /// The account-pin observation failed; fixed/redacted only.
     Pin(crate::account_pin::PinError),
-    /// The explicitly selected Codex profile is not an absolute
-    /// existing directory; never fall back to the host `~/.codex`.
+    /// The explicitly selected Codex profile is not an absolute UTF-8
+    /// path; never fall back to the host `~/.codex`.
     InvalidCodexHome,
 }
 
@@ -445,7 +445,7 @@ pub fn begin_codex_device_code_login_with_codex_home_and_cancel(
     codex_home: &Path,
     cancellation: Option<Arc<AtomicBool>>,
 ) -> Result<(Session<ChildTransport>, DeviceCodeLoginStart), ProcessError> {
-    if !codex_home.is_absolute() || !codex_home.is_dir() || codex_home.to_str().is_none() {
+    if !codex_home.is_absolute() || codex_home.to_str().is_none() {
         return Err(ProcessError::InvalidCodexHome);
     }
     let mut session = open_initialized_session_at_with_cancellation(

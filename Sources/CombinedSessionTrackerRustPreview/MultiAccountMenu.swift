@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import GPTTrackerFeature
 import TrackerDesignSystem
 
 /// Multi-account identity, persistence, and menu-bar selection for Claude
@@ -14,9 +15,9 @@ import TrackerDesignSystem
 /// (`RustCore/src/bin/ais-multi-account-menu.rs`), invoked as a
 /// short-lived, bounded (timeout + output cap), off-main-thread child
 /// process on stdin/stdout. No account, network, Keychain, or production
-/// settings store is touched here. Persistence is this preview's own
-/// isolated file under Application Support — never a production path —
-/// and every write is atomic (see [`MultiAccountStoreFile`]).
+/// settings store is touched here. Non-credential metadata uses the shared,
+/// bundle-scoped Application Support layout; provider CLI state is separate
+/// and remains owned by each official CLI. Writes are atomic.
 
 // MARK: - Models
 
@@ -50,6 +51,9 @@ struct MultiAccountProfile: Identifiable, Equatable, Codable {
     var provider: MultiAccountProvider
     var label: String
     var email: String?
+    /// Provider-issued account identity, stored only after an explicit
+    /// verification step; distinct from the stable local profile `id`.
+    var providerAccountId: String? = nil
     var workspaceId: String?
     var workspaceDisplayName: String?
     var authState: MultiAccountAuthState
@@ -190,27 +194,28 @@ struct MultiAccountStore: Equatable, Codable {
     }
 }
 
-/// Versioned, atomic, preview-only persistence for [`MultiAccountStore`].
-/// Lives under its own isolated Application Support folder, distinct from
-/// every production defaults/Keychain/history path. Every save writes the
-/// *whole* next value in one atomic replace (`Data.write(options:
-/// [.atomic])`, which writes to a temp file beside the target and renames
-/// it into place) — there is no partial/in-place field update, so a crash
-/// or kill mid-write can never leave a half-written store.
+/// Versioned, atomic persistence for non-credential account metadata. The
+/// Rust preview uses its own bundle namespace; production callers can use the
+/// same layout with their production bundle identifier. Provider credentials
+/// never pass through this store.
 struct MultiAccountStoreFile {
     var fileURL: URL
 
-    /// Keep preview account ordering in this repository's ignored build data,
-    /// never in Application Support, a shared temporary folder, or production storage.
     static func defaultFileURL() -> URL {
-        defaultFileURL(sourceFilePath: #filePath)
+        do {
+            return try MultiAccountStorageLayout(
+                bundleIdentifier: RustPreviewIdentity.bundleIdentifier
+            ).accountRegistryURL
+        } catch {
+            preconditionFailure("Unable to resolve isolated Rust preview account storage: \(error)")
+        }
     }
 
-    static func defaultFileURL(sourceFilePath: String) -> URL {
-        RustPreviewProjectDataDirectory.fileURL(
-            named: "multi-account-store.v1.json",
-            sourceFilePath: sourceFilePath
-        )
+    static func defaultFileURL(applicationSupportURL: URL, bundleIdentifier: String) throws -> URL {
+        try MultiAccountStorageLayout(
+            applicationSupportURL: applicationSupportURL,
+            bundleIdentifier: bundleIdentifier
+        ).accountRegistryURL
     }
 
     init(fileURL: URL) {
@@ -234,12 +239,32 @@ struct MultiAccountStoreFile {
     func save(_ store: MultiAccountStore) throws {
         let data = try JSONEncoder().encode(store)
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try MultiAccountStorageLayout.preparePrivateDirectory(at: directory)
         try data.write(to: fileURL, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let permissions = attributes[.posixPermissions] as? NSNumber,
+              permissions.intValue & 0o7777 == 0o600 else {
+            throw MultiAccountStorageLayout.StorageError.unsafeDirectory
+        }
     }
 
     func delete() {
         try? FileManager.default.removeItem(at: fileURL)
+    }
+}
+
+/// Commit a validated store mutation to disk before publishing it to the UI.
+/// A failed file write leaves the caller's current in-memory state unchanged.
+enum MultiAccountStoreMutationCommit {
+    static func persist(
+        _ nextStore: MultiAccountStore,
+        file: MultiAccountStoreFile,
+        publish: (MultiAccountStore) -> Void
+    ) throws {
+        try file.save(nextStore)
+        publish(nextStore)
     }
 }
 
@@ -285,6 +310,7 @@ enum MultiAccountStoreOperation {
     case addProfile(MultiAccountProfile)
     case renameProfile(id: String, newLabel: String)
     case removeProfile(id: String)
+    case bindProviderIdentity(id: String, providerAccountId: String)
     case reorderProfiles(provider: MultiAccountProvider, accountIDs: [String])
     case setSelection(provider: MultiAccountProvider, tag: String)
     case migrateOnce(provider: MultiAccountProvider, email: String?, workspaceDisplayName: String?, scheduleOwner: String, signedIn: Bool)
@@ -297,6 +323,12 @@ enum MultiAccountStoreOperation {
             return ["kind": "renameProfile", "accountId": id, "newLabel": newLabel]
         case .removeProfile(let id):
             return ["kind": "removeProfile", "accountId": id]
+        case .bindProviderIdentity(let id, let providerAccountId):
+            return [
+                "kind": "bindProviderIdentity",
+                "accountId": id,
+                "providerAccountId": providerAccountId
+            ]
         case .reorderProfiles(let provider, let accountIDs):
             return ["kind": "reorderProfiles", "provider": provider.rawValue, "accountIds": accountIDs]
         case .setSelection(let provider, let tag):
@@ -313,6 +345,7 @@ enum MultiAccountStoreOperation {
     static func profileJSON(_ profile: MultiAccountProfile) -> [String: Any] {
         [
             "id": profile.id, "provider": profile.provider.rawValue, "label": profile.label,
+            "providerAccountId": profile.providerAccountId as Any,
             "email": profile.email as Any, "workspaceId": profile.workspaceId as Any,
             "workspaceDisplayName": profile.workspaceDisplayName as Any,
             "authState": profile.authState.rawValue, "scheduleOwner": profile.scheduleOwner,
@@ -527,6 +560,7 @@ struct MultiAccountMenuBridge {
             "accounts": candidates.map { profile -> [String: Any] in
                 [
                     "id": profile.id, "provider": profile.provider.rawValue, "label": profile.label,
+                    "providerAccountId": profile.providerAccountId as Any,
                     "email": profile.email as Any, "workspaceId": profile.workspaceId as Any,
                     "workspaceDisplayName": profile.workspaceDisplayName as Any,
                     "authState": profile.authState.rawValue, "scheduleOwner": profile.scheduleOwner
@@ -969,9 +1003,10 @@ struct MultiAccountMenuSection: View {
         }
     }
 
-    private func persist(_ nextStore: MultiAccountStore) {
-        store = nextStore
-        try? storeFile.save(nextStore)
+    func persist(_ nextStore: MultiAccountStore) throws {
+        try MultiAccountStoreMutationCommit.persist(nextStore, file: storeFile) {
+            store = $0
+        }
     }
 
     /// Applies one store operation, surfacing any failure — whether a
@@ -986,8 +1021,8 @@ struct MultiAccountMenuSection: View {
                 mutationError = "\(label) failed: \(result.error?.kind ?? "rejected")"
                 return
             }
+            try persist(nextStore)
             mutationError = nil
-            persist(nextStore)
         } catch {
             mutationError = "\(label) failed: \(error)"
         }

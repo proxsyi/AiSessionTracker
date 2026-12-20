@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
@@ -15,6 +15,9 @@ export async function getSessionInfo(id, { dir }) {
   return existsSync(record) && readFileSync(record, "utf8") === id ? { id } : null;
 }
 export function query({ prompt, options }) {
+  if (options.env.CLAUDE_CONFIG_DIR && options.env.HOME !== options.env.CLAUDE_CONFIG_DIR) {
+    throw Error("the isolated profile home must match CLAUDE_CONFIG_DIR");
+  }
   if (options.env.CLAUDE_CODE_DISABLE_FAST_MODE !== "1" || options.settings.fastMode !== false) {
     throw Error("fast mode must be disabled");
   }
@@ -24,7 +27,10 @@ export function query({ prompt, options }) {
   return {
     accountInfo: async () => ({
       apiProvider: "firstParty", subscriptionType: "Claude Pro",
-      email: scenario === "wrong-account" ? "other@example.com" : "fixture@example.com"
+      email: scenario === "wrong-account" ? "other@example.com"
+        : options.env.CLAUDE_CONFIG_DIR?.endsWith("/account-a") ? "account-a@example.com"
+          : options.env.CLAUDE_CONFIG_DIR?.endsWith("/account-b") ? "account-b@example.com"
+            : "fixture@example.com"
     }),
     initializationResult: async () => ({ settings_applied: true }),
     supportedCommands: async () => [{ name: "usage", builtin: true }],
@@ -54,7 +60,9 @@ export function query({ prompt, options }) {
 `;
 
 test("two distinct slots use one exact chat and denied scenarios send nothing", async () => {
-  const root = await mkdtemp(join(await realpath(tmpdir()), "claude-ping-unit-"));
+  const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const root = join(projectRoot, ".build", "test-fixtures", `claude-ping-unit-${randomUUID()}`);
+  await mkdir(root, { recursive: true, mode: 0o700 });
   try {
     const bridge = join(root, "read.mjs");
     const workspace = join(root, "work");
@@ -76,6 +84,36 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     assert.equal(proof.status, 0, proof.stdout);
     assert.ok(!Object.hasOwn(JSON.parse(proof.stdout), "additional_weekly"));
     assert.equal(JSON.parse(proof.stdout).windows.length, 2);
+    const profiles = [
+      [join(root, "account-a"), "account-a@example.com"],
+      [join(root, "account-b"), "account-b@example.com"]
+    ];
+    await Promise.all(profiles.map(([directory]) => mkdir(directory, { mode: 0o700 })));
+    for (const [directory, email] of profiles) {
+      const isolatedProof = spawnSync(process.execPath, [bridge, "ping-check", cli], {
+        env: { ...process.env, CLAUDE_CONFIG_DIR: directory, HOME: directory }, encoding: "utf8", timeout: 4000
+      });
+      assert.equal(isolatedProof.status, 0, isolatedProof.stdout);
+      const hash = createHash("sha256").update("session-pinger.claude.account.v1\0").update(email).digest("hex");
+      const expected = [hash.slice(0, 8), hash.slice(8, 12), hash.slice(12, 16), hash.slice(16, 20), hash.slice(20, 32)].join("-");
+      const identityUsage = spawnSync(process.execPath, [bridge, "usage-identity", cli], {
+        env: { ...process.env, CLAUDE_CONFIG_DIR: directory, HOME: directory }, encoding: "utf8", timeout: 4000
+      });
+      assert.equal(identityUsage.status, 0, identityUsage.stdout);
+      const identityResult = JSON.parse(identityUsage.stdout);
+      assert.equal(identityResult.accountScope, expected);
+      assert.equal(identityResult.windows.length, 2);
+      assert.equal(Object.hasOwn(identityResult, "toolFree"), false);
+      assert.equal(JSON.parse(isolatedProof.stdout).accountScope, expected);
+    }
+    assert.notEqual(
+      JSON.parse(spawnSync(process.execPath, [bridge, "ping-check", cli], {
+        env: { ...process.env, CLAUDE_CONFIG_DIR: profiles[0][0], HOME: profiles[0][0] }, encoding: "utf8", timeout: 4000
+      }).stdout).accountScope,
+      JSON.parse(spawnSync(process.execPath, [bridge, "ping-check", cli], {
+        env: { ...process.env, CLAUDE_CONFIG_DIR: profiles[1][0], HOME: profiles[1][0] }, encoding: "utf8", timeout: 4000
+      }).stdout).accountScope
+    );
     const run = (scenario, sessionId = null, fields = {}) => {
       const result = spawnSync(process.execPath, [bridge, "ping-send", cli], {
         input: JSON.stringify({ accountScope, model, effort: "low", workspace, sessionId,

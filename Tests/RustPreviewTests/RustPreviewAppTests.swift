@@ -6,7 +6,7 @@ import XCTest
 
 final class RustPreviewAppTests: XCTestCase {
     @MainActor
-    func testPreviewPersistentStateFilesResolveInsideProjectBuildDirectory() {
+    func testPreviewUsageHistoryRemainsProjectLocal() {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -14,13 +14,8 @@ final class RustPreviewAppTests: XCTestCase {
         let previewDataDirectory = projectRoot
             .appendingPathComponent(".build", isDirectory: true)
             .appendingPathComponent("preview-data", isDirectory: true)
-        let expectedStore = previewDataDirectory.appendingPathComponent("multi-account-store.v1.json")
         let expectedHistory = previewDataDirectory.appendingPathComponent("gpt-usage-history.json")
 
-        XCTAssertEqual(
-            MultiAccountStoreFile.defaultFileURL(sourceFilePath: #filePath).standardizedFileURL.path,
-            expectedStore.standardizedFileURL.path
-        )
         XCTAssertEqual(
             RustPreviewAppModel.defaultHistoryFileURL(sourceFilePath: #filePath).standardizedFileURL.path,
             expectedHistory.standardizedFileURL.path

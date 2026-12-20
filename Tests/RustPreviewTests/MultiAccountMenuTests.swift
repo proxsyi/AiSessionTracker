@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import CombinedSessionTrackerRustPreview
 
 /// Exercises the actual preview menu entry point: `MultiAccountMenuBridge`
@@ -11,6 +12,14 @@ import XCTest
 final class MultiAccountMenuTests: XCTestCase {
     private var bridge: MultiAccountMenuBridge { MultiAccountMenuBridge() }
 
+    private var projectFixturesDirectory: URL {
+        let projectRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return projectRoot.appendingPathComponent(".build/test-fixtures/multi-account-menu", isDirectory: true)
+    }
+
     private func requireHelperBuilt() throws {
         let path = MultiAccountMenuBridge.defaultHelperURL().path
         try XCTSkipUnless(
@@ -19,17 +28,28 @@ final class MultiAccountMenuTests: XCTestCase {
         )
     }
 
-    /// A disposable store file under a per-test temp directory. Never the
-    /// real Application Support location; removed in `tearDown`.
+    /// A disposable store file under a per-test project-local fixture directory.
+    /// Never the real Application Support location; removed in `tearDown`.
     private func disposableStoreFile() -> MultiAccountStoreFile {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = projectFixturesDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         let url = dir.appendingPathComponent("multi-account-store.v1.json")
         disposableDirectories.append(dir)
         return MultiAccountStoreFile(fileURL: url)
     }
 
     private var disposableDirectories: [URL] = []
+
+    func testDisposableStoreFilesStayInsideProjectFixtures() {
+        let file = disposableStoreFile()
+        let expectedRoot = projectFixturesDirectory.standardizedFileURL.path + "/"
+        XCTAssertTrue(file.fileURL.standardizedFileURL.path.hasPrefix(expectedRoot))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.fileURL.deletingLastPathComponent().path))
+    }
 
     override func tearDown() {
         for dir in disposableDirectories { try? FileManager.default.removeItem(at: dir) }
@@ -264,6 +284,33 @@ final class MultiAccountMenuTests: XCTestCase {
 
     // MARK: - Versioned atomic persistence
 
+    func testFailedStoreWriteDoesNotPublishMutationToInMemoryState() throws {
+        let disposableFile = disposableStoreFile()
+        let failingFile = MultiAccountStoreFile(
+            fileURL: disposableFile.fileURL.deletingLastPathComponent()
+        )
+        let nextStore = MultiAccountStore(
+            schemaVersion: MultiAccountStore.currentSchemaVersion,
+            profiles: fixtureProfiles(for: .codex),
+            selections: [],
+            migratedProviders: []
+        )
+        var inMemoryStore = MultiAccountStore.empty
+        let binding = Binding(
+            get: { inMemoryStore },
+            set: { inMemoryStore = $0 }
+        )
+        let section = MultiAccountMenuSection(
+            bridge: MultiAccountMenuBridge(helperURL: URL(fileURLWithPath: "/nonexistent/helper")),
+            storeFile: failingFile,
+            store: binding,
+            providers: [.codex]
+        )
+
+        XCTAssertThrowsError(try section.persist(nextStore))
+        XCTAssertEqual(inMemoryStore, .empty, "a failed disk write must not publish an in-memory mutation")
+    }
+
     func testStoreFileRoundTripsThroughSaveAndLoad() throws {
         let file = disposableStoreFile()
         XCTAssertEqual(file.load(), .empty, "a missing file loads as empty, never crashes")
@@ -274,6 +321,46 @@ final class MultiAccountMenuTests: XCTestCase {
         ))
         try file.save(store)
         XCTAssertEqual(file.load(), store)
+    }
+
+    func testProviderIdentityRoundTripsWithoutReplacingStableLocalProfileID() async throws {
+        try requireHelperBuilt()
+        let profile = MultiAccountProfile(
+            id: "claude:local-profile-7", provider: .claude, label: "Work", email: nil,
+            providerAccountId: "private-account-scope-7", workspaceId: nil,
+            workspaceDisplayName: nil, authState: .signedIn, scheduleOwner: "work-schedule"
+        )
+
+        let result = try await bridge.applyStoreOperation(.addProfile(profile), to: .empty)
+        let savedProfile = try XCTUnwrap(result.store?.profiles.first)
+
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(savedProfile.id, profile.id)
+        XCTAssertEqual(savedProfile.providerAccountId, "private-account-scope-7")
+    }
+
+    func testBindingObservedProviderIdentityPreservesLocalProfileAndScheduleIDs() async throws {
+        try requireHelperBuilt()
+        let profile = MultiAccountProfile(
+            id: "codex:local-profile", provider: .codex, label: "Work", email: nil,
+            workspaceId: nil, workspaceDisplayName: nil, authState: .signedOut,
+            scheduleOwner: "codex-local-schedule"
+        )
+        var store = MultiAccountStore.empty
+        store.profiles = [profile]
+
+        let result = try await bridge.applyStoreOperation(
+            .bindProviderIdentity(id: profile.id, providerAccountId: "observed-account-7"),
+            to: store
+        )
+        let saved = try XCTUnwrap(result.store?.profiles.first)
+
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.outcome?.kind, "identityBound")
+        XCTAssertEqual(saved.id, profile.id)
+        XCTAssertEqual(saved.scheduleOwner, profile.scheduleOwner)
+        XCTAssertEqual(saved.providerAccountId, "observed-account-7")
+        XCTAssertEqual(saved.authState, .signedIn)
     }
 
     func testCodexProfileOrderCanBeChangedAndSurvivesStoreReload() async throws {

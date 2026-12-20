@@ -16,7 +16,7 @@
 //! provider's profiles or selection.
 
 use crate::accounts::{
-    AccountId, AccountProfile, AccountProvider, AccountRegistry, AddAccountError,
+    AccountId, AccountProfile, AccountProvider, AccountRegistry, AddAccountError, AuthState,
     LegacySingleAccountSettings, migrate_legacy_single_account,
 };
 use std::collections::HashSet;
@@ -90,6 +90,8 @@ pub enum StoreError {
     DuplicateId,
     ProfileNotFound(AccountId),
     InvalidProfileOrder,
+    InvalidProviderIdentity,
+    ProviderIdentityChanged,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,6 +127,69 @@ pub fn add_profile(
     let mut next = store.clone();
     next.profiles.push(profile);
     Ok((next, ambiguous))
+}
+
+/// Bind a provider-issued identity to an existing local profile after the
+/// caller has verified it. The local profile id and schedule owner never
+/// change. Rebinding an already-bound profile to a different provider
+/// identity is rejected so history cannot silently move between accounts.
+pub fn bind_provider_identity(
+    store: &AccountStore,
+    id: &AccountId,
+    provider_account_id: String,
+) -> Result<AccountStore, StoreError> {
+    check_schema(store)?;
+    let provider_account_id = provider_account_id.trim();
+    if provider_account_id.is_empty()
+        || provider_account_id.len() > 1024
+        || provider_account_id
+            .chars()
+            .any(|character| character.is_control())
+    {
+        return Err(StoreError::InvalidProviderIdentity);
+    }
+    let existing = store
+        .profile(id)
+        .ok_or_else(|| StoreError::ProfileNotFound(id.clone()))?;
+    if existing
+        .identity
+        .provider_account_id
+        .as_deref()
+        .is_some_and(|current| current != provider_account_id)
+    {
+        return Err(StoreError::ProviderIdentityChanged);
+    }
+
+    let mut next = store.clone();
+    let profile = next
+        .profiles
+        .iter_mut()
+        .find(|profile| &profile.id == id)
+        .ok_or_else(|| StoreError::ProfileNotFound(id.clone()))?;
+    profile.identity.provider_account_id = Some(provider_account_id.to_string());
+    profile.auth_state = AuthState::SignedIn;
+
+    let mut registry = AccountRegistry::new();
+    for profile in next.profiles.iter().filter(|profile| &profile.id != id) {
+        registry.add(profile.clone()).map_err(|error| match error {
+            AddAccountError::DuplicateIdentity { existing } => {
+                StoreError::DuplicateIdentity { existing }
+            }
+            AddAccountError::DuplicateId => StoreError::DuplicateId,
+        })?;
+    }
+    let bound_profile = next
+        .profile(id)
+        .ok_or_else(|| StoreError::ProfileNotFound(id.clone()))?;
+    registry
+        .add(bound_profile.clone())
+        .map_err(|error| match error {
+            AddAccountError::DuplicateIdentity { existing } => {
+                StoreError::DuplicateIdentity { existing }
+            }
+            AddAccountError::DuplicateId => StoreError::DuplicateId,
+        })?;
+    Ok(next)
 }
 
 /// Rename only changes the display label. The id, identity, auth state,
@@ -349,6 +414,41 @@ mod tests {
         let (store, ambiguous) = add_profile(&store, second).unwrap();
         assert_eq!(ambiguous, vec![AccountId("claude:a".into())]);
         assert_eq!(store.profiles.len(), 2);
+    }
+
+    #[test]
+    fn bind_provider_identity_preserves_local_id_and_marks_profile_signed_in() {
+        let store = AccountStore::new();
+        let (store, _) = add_profile(
+            &store,
+            profile("codex:local-profile", AccountProvider::Codex, None),
+        )
+        .unwrap();
+
+        let bound = bind_provider_identity(
+            &store,
+            &AccountId("codex:local-profile".into()),
+            " observed-account-7 ".into(),
+        )
+        .unwrap();
+
+        let profile = bound
+            .profile(&AccountId("codex:local-profile".into()))
+            .unwrap();
+        assert_eq!(profile.id, AccountId("codex:local-profile".into()));
+        assert_eq!(
+            profile.identity.provider_account_id.as_deref(),
+            Some("observed-account-7")
+        );
+        assert_eq!(profile.auth_state, AuthState::SignedIn);
+        assert_eq!(
+            store
+                .profile(&profile.id)
+                .unwrap()
+                .identity
+                .provider_account_id,
+            None
+        );
     }
 
     #[test]

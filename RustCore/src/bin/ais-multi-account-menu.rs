@@ -180,6 +180,7 @@ struct AccountsInputProfile {
     id: String,
     provider: String,
     label: String,
+    provider_account_id: Option<String>,
     email: Option<String>,
     workspace_id: Option<String>,
     workspace_display_name: Option<String>,
@@ -212,6 +213,7 @@ struct ProfileWireFields<'a> {
     id: &'a str,
     provider: &'a str,
     label: &'a str,
+    provider_account_id: Option<String>,
     email: Option<String>,
     workspace_id: Option<String>,
     workspace_display_name: Option<String>,
@@ -228,6 +230,7 @@ fn account_profile_from_wire(fields: ProfileWireFields<'_>) -> Result<AccountPro
         provider,
         label: fields.label.to_string(),
         identity: AccountIdentity {
+            provider_account_id: fields.provider_account_id,
             email: fields.email,
             workspace_id: fields.workspace_id,
             workspace_display_name: fields.workspace_display_name,
@@ -258,6 +261,7 @@ pub fn run_fixture_accounts(input_json: &str) -> Result<String, String> {
             id: &profile.id,
             provider: &profile.provider,
             label: &profile.label,
+            provider_account_id: profile.provider_account_id.clone(),
             email: profile.email.clone(),
             workspace_id: profile.workspace_id.clone(),
             workspace_display_name: profile.workspace_display_name.clone(),
@@ -370,6 +374,7 @@ struct WireProfile {
     id: String,
     provider: String,
     label: String,
+    provider_account_id: Option<String>,
     email: Option<String>,
     workspace_id: Option<String>,
     workspace_display_name: Option<String>,
@@ -403,6 +408,13 @@ enum WireOperation {
         #[serde(rename = "accountId")]
         account_id: String,
     },
+    #[serde(rename = "bindProviderIdentity")]
+    BindProviderIdentity {
+        #[serde(rename = "accountId")]
+        account_id: String,
+        #[serde(rename = "providerAccountId")]
+        provider_account_id: String,
+    },
     #[serde(rename = "reorderProfiles")]
     ReorderProfiles {
         provider: String,
@@ -429,6 +441,7 @@ fn wire_profile_to_domain(profile: &WireProfile) -> Result<AccountProfile, Strin
         id: &profile.id,
         provider: &profile.provider,
         label: &profile.label,
+        provider_account_id: profile.provider_account_id.clone(),
         email: profile.email.clone(),
         workspace_id: profile.workspace_id.clone(),
         workspace_display_name: profile.workspace_display_name.clone(),
@@ -484,6 +497,7 @@ fn profile_json(profile: &AccountProfile) -> serde_json::Value {
         "id": profile.id.0,
         "provider": profile.provider.as_key(),
         "label": profile.label,
+        "providerAccountId": profile.identity.provider_account_id,
         "email": profile.identity.email,
         "workspaceId": profile.identity.workspace_id,
         "workspaceDisplayName": profile.identity.workspace_display_name,
@@ -507,6 +521,12 @@ fn store_error_json(error: &StoreError) -> serde_json::Value {
             serde_json::json!({"kind": "profileNotFound", "accountId": id.0})
         }
         StoreError::InvalidProfileOrder => serde_json::json!({"kind": "invalidProfileOrder"}),
+        StoreError::InvalidProviderIdentity => {
+            serde_json::json!({"kind": "invalidProviderIdentity"})
+        }
+        StoreError::ProviderIdentityChanged => {
+            serde_json::json!({"kind": "providerIdentityChanged"})
+        }
     }
 }
 
@@ -543,6 +563,16 @@ pub fn run_fixture_store(input_json: &str) -> Result<String, String> {
         WireOperation::RemoveProfile { account_id } => {
             match store::remove_profile(&store, &AccountId(account_id)) {
                 Ok(next) => (next, serde_json::json!({"kind": "removed"})),
+                Err(error) => return Ok(error_result(&error)),
+            }
+        }
+        WireOperation::BindProviderIdentity {
+            account_id,
+            provider_account_id,
+        } => {
+            match store::bind_provider_identity(&store, &AccountId(account_id), provider_account_id)
+            {
+                Ok(next) => (next, serde_json::json!({"kind": "identityBound"})),
                 Err(error) => return Ok(error_result(&error)),
             }
         }
@@ -956,6 +986,45 @@ mod tests {
         let removed: serde_json::Value =
             serde_json::from_str(&run_fixture_store(&remove_input).unwrap()).unwrap();
         assert_eq!(removed["store"]["profiles"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn store_mode_binds_verified_provider_identity_without_replacing_local_id() {
+        let store = serde_json::json!({
+            "schemaVersion": 1,
+            "profiles": [{
+                "id": "codex:local-profile", "provider": "codex", "label": "Work",
+                "providerAccountId": null, "email": null, "workspaceId": null,
+                "workspaceDisplayName": null, "authState": "signedOut",
+                "scheduleOwner": "codex-local-schedule", "lastRefreshUnix": null,
+                "lastRefreshFailed": false
+            }],
+            "selections": [], "migratedProviders": []
+        });
+        let input = serde_json::json!({
+            "schemaVersion": 1,
+            "store": store,
+            "operation": {
+                "kind": "bindProviderIdentity",
+                "accountId": "codex:local-profile",
+                "providerAccountId": "observed-account-7"
+            }
+        })
+        .to_string();
+
+        let result: serde_json::Value =
+            serde_json::from_str(&run_fixture_store(&input).unwrap()).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["store"]["profiles"][0]["id"], "codex:local-profile");
+        assert_eq!(
+            result["store"]["profiles"][0]["providerAccountId"],
+            "observed-account-7"
+        );
+        assert_eq!(result["store"]["profiles"][0]["authState"], "signedIn");
+        assert_eq!(
+            result["store"]["profiles"][0]["scheduleOwner"],
+            "codex-local-schedule"
+        );
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use ai_session_tracker_core::claude_cli::{MAX_BYTES, parse, parse_ping_readiness};
+use ai_session_tracker_core::claude_cli::{
+    MAX_BYTES, parse, parse_ping_readiness, parse_usage_identity,
+};
 use std::io::{self, Read};
 
 fn main() {
@@ -10,6 +12,9 @@ fn main() {
         .ok()
         .and_then(|_| match args.as_slice() {
             [] => serde_json::to_string(&parse(&bytes).ok()?).ok(),
+            [mode] if mode == "--usage-identity" => {
+                serde_json::to_string(&parse_usage_identity(&bytes).ok()?).ok()
+            }
             [mode] if mode == "--ping-readiness" => {
                 serde_json::to_string(&parse_ping_readiness(&bytes).ok()?).ok()
             }

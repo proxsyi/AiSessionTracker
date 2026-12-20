@@ -464,11 +464,15 @@ fn main() {
         }
         return;
     }
-    if args.get(1).map(String::as_str) == Some("--device-code-login") {
+    let login_mode = args.get(1).map(String::as_str);
+    let preview_identity_login = login_mode == Some("--preview-device-code-login");
+    if preview_identity_login || login_mode == Some("--device-code-login") {
         // Interactive, persistent login: this process emits the validated
         // user code immediately, retains the same app-server session until
         // account/login/completed, then verifies the resulting account.
-        // CODEX_HOME is mandatory so this route never touches the host profile.
+        // The preview-only variant also pairs account/read identity with an
+        // unscoped rate-limits account id for explicit human confirmation.
+        // CODEX_HOME is mandatory so neither route touches the host profile.
         use std::io::Write;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -573,11 +577,53 @@ fn main() {
             drop(session);
             return;
         }
-        let event = serde_json::json!({
-            "event": "loginCompleted",
-            "planType": account.plan_type,
-            "usageBasedBilling": account.usage_based_billing,
-        });
+        let account_observation = if preview_identity_login {
+            let observation = (|| {
+                use ai_session_tracker_core::account_pin::{
+                    ShownIdentity, UnconfirmedAccountObservation,
+                };
+                use ai_session_tracker_core::codex::{
+                    GetAccountRateLimitsResponse, GetAccountResponse,
+                };
+
+                let response = GetAccountResponse::from_json(&account_json).map_err(|_| ())?;
+                let identity = ShownIdentity::from_account_response(&response).map_err(|_| ())?;
+                let rate_limits_json = session.rate_limits_json().map_err(|_| ())?;
+                let rate_limits =
+                    GetAccountRateLimitsResponse::from_json(&rate_limits_json).map_err(|_| ())?;
+                let observed_at = now_unix().ok_or(())?;
+                UnconfirmedAccountObservation::from_responses(identity, &rate_limits, observed_at)
+                    .map_err(|_| ())
+            })();
+            match observation {
+                Ok(observation) => Some(observation.envelope()),
+                Err(()) => {
+                    let cancelled = cancellation.load(Ordering::SeqCst);
+                    drop(session);
+                    if cancelled {
+                        return;
+                    }
+                    eprintln!("account verification failed");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            None
+        };
+        let event = if let Some(account_observation) = account_observation {
+            serde_json::json!({
+                "event": "loginCompleted",
+                "planType": account.plan_type,
+                "usageBasedBilling": account.usage_based_billing,
+                "accountObservation": account_observation,
+            })
+        } else {
+            serde_json::json!({
+                "event": "loginCompleted",
+                "planType": account.plan_type,
+                "usageBasedBilling": account.usage_based_billing,
+            })
+        };
         let mut stdout = std::io::stdout().lock();
         let encoded = serde_json::to_vec(&event).expect("event is serializable");
         if stdout.write_all(&encoded).is_err()

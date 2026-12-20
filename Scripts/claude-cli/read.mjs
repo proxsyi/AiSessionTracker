@@ -7,9 +7,11 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join, basename } from "node:path";
 
 const [mode, executable, ...extra] = process.argv.slice(2);
-const allowedModes = new Set(["usage", "models", "ping-check", "ping-send"]);
+const allowedModes = new Set(["usage", "usage-identity", "models", "ping-check", "ping-send"]);
 const sending = mode === "ping-send";
 const pingCheck = sending || mode === "ping-check";
+const usageIdentity = mode === "usage-identity";
+const guardedQuotaRead = pingCheck || usageIdentity;
 const verifiedClaudeCode = "2.1.346";
 const personalPlans = new Set(["Claude Pro", "Claude Max", "Claude Ultra"]);
 const fail = (code) => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exitCode = 1; };
@@ -114,7 +116,7 @@ async function run() {
   if (!allowedModes.has(mode) || !executable || !isAbsolute(executable)
       || basename(executable) !== "claude" || extra.length) return fail("invalid_request");
   try { await access(executable, constants.X_OK); } catch { return fail("cli_missing"); }
-  if (pingCheck && await managedConfigPresent()) return fail("managed_configuration");
+  if (guardedQuotaRead && await managedConfigPresent()) return fail("managed_configuration");
 
   let request = null;
   if (sending) {
@@ -150,15 +152,20 @@ async function run() {
     session = query({ prompt: input(), options: {
       pathToClaudeCodeExecutable: executable, cwd, settingSources: [],
       env: { HOME: homedir(), USER: userInfo().username, PATH: "/usr/bin:/bin:/opt/homebrew/bin", TERM: "dumb",
+        ...(process.env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } : {}),
         CLAUDE_CODE_DISABLE_FAST_MODE: "1" },
       persistSession: request !== null, tools: [], skills: [], strictMcpConfig: true, mcpServers: {},
-      settings: pingCheck ? { disableAllHooks: true, disableClaudeAiConnectors: true, fastMode: false } : { disableAllHooks: true, fastMode: false },
+      settings: guardedQuotaRead
+        ? { disableAllHooks: true, disableClaudeAiConnectors: true, fastMode: false }
+        : { disableAllHooks: true, fastMode: false },
       settingsDelivery: "initialize",
-      ...(pingCheck ? {
+      ...(guardedQuotaRead ? {
         maxTurns: 1,
         permissionMode: "dontAsk",
-        canUseTool: async () => ({ behavior: "deny", message: "Tools are disabled for this check." }),
-        systemPrompt: "This session is only for a short subscription ping. Never take actions.",
+        canUseTool: async () => ({ behavior: "deny", message: "Tools are disabled for this read." }),
+        systemPrompt: usageIdentity
+          ? "This session only reads subscription usage. Never take actions."
+          : "This session is only for a short subscription ping. Never take actions.",
       } : {}),
       ...(request ? {
         model: request.model,
@@ -186,8 +193,8 @@ async function run() {
 
     // A non-existent slash command can become a prompt. Only dispatch an
     // explicitly advertised built-in on this exact, isolated connection.
-    const scope = pingCheck ? privateScope(account) : null;
-    if (pingCheck && (!scope || (await session.initializationResult()).settings_applied !== true)) {
+    const scope = guardedQuotaRead ? privateScope(account) : null;
+    if (guardedQuotaRead && (!scope || (await session.initializationResult()).settings_applied !== true)) {
       return fail("unverified_initialization");
     }
     if (request && scope !== request.accountScope) return fail("blocked_account");
@@ -202,7 +209,7 @@ async function run() {
     release(true);
     let toolFree = false;
     for await (const event of session) {
-      if (pingCheck && event.type === "system" && event.subtype === "init") {
+      if (guardedQuotaRead && event.type === "system" && event.subtype === "init") {
         if ((request && (event.session_id !== exactSession || event.model !== request.model))
           || event.claude_code_version !== verifiedClaudeCode
           || event.apiKeySource !== "none" || event.permissionMode !== "dontAsk"
@@ -223,7 +230,7 @@ async function run() {
         process.stdout.write(JSON.stringify({ status: "delivered", sessionId: exactSession }) + "\n");
         return;
       }
-      if (pingCheck && !toolFree) return fail("unverified_tool_or_auth_isolation");
+      if (guardedQuotaRead && !toolFree) return fail("unverified_tool_or_auth_isolation");
       if (event.subtype !== "success" || event.num_turns !== 0 || (!request?.sessionId && event.total_cost_usd !== 0)
         || event.usage?.input_tokens !== 0 || event.usage?.output_tokens !== 0
         || typeof event.result !== "string" || event.result.length > 64_000) return fail("usage_not_read_only");
@@ -246,9 +253,11 @@ async function run() {
         releasePing(true);
         continue;
       }
-      process.stdout.write(JSON.stringify(pingCheck
-        ? { schema: 1, accountScope: scope, windows, toolFree: true }
-        : { schema: 1, windows, additional_weekly: additionalWeeklyLimits(event.result) }) + "\n");
+      process.stdout.write(JSON.stringify(usageIdentity
+        ? { schema: 1, accountScope: scope, windows }
+        : pingCheck
+          ? { schema: 1, accountScope: scope, windows, toolFree: true }
+          : { schema: 1, windows, additional_weekly: additionalWeeklyLimits(event.result) }) + "\n");
       return;
     }
     return fail(releasedPing ? "delivery_unknown" : "usage_result_missing");

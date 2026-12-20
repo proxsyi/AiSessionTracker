@@ -26,11 +26,18 @@ for line in sys.stdin:
     if method == "initialized":
         continue
     if method == "initialize":
+        if mode == "create-home":
+            os.makedirs(os.environ["CODEX_HOME"], exist_ok=True)
         out = {"id": req["id"], "result": {}}
     elif method == "account/login/start":
         out = {"id": req["id"], "result": {"type": "chatgptDeviceCode", "loginId": "login-42", "userCode": "ABCD-EFGH", "verificationUrl": "https://auth.openai.com/codex/device"}}
     elif method == "account/read":
         out = {"id": req["id"], "result": {"account": {"type": "chatgpt", "email": "fixture@example.com", "planType": "plus", "workspaceName": None}, "requiresOpenaiAuth": True}}
+    elif method == "account/rateLimits/read":
+        result = {"rateLimits": {}}
+        if mode != "no-account-id":
+            result["accountId"] = "acct-fixture"
+        out = {"id": req["id"], "result": result}
     else:
         sys.exit(30)
     sys.stdout.write(json.dumps(out) + "\n")
@@ -126,6 +133,7 @@ fn helper_streams_login_code_then_verifies_account_on_same_persistent_session() 
     assert_eq!(completed["event"], "loginCompleted");
     assert_eq!(completed["planType"], "plus");
     assert_eq!(completed["usageBasedBilling"], false);
+    assert!(completed.get("accountObservation").is_none());
     assert!(
         reader.fill_buf().unwrap().is_empty(),
         "expected exactly two protocol events"
@@ -175,6 +183,113 @@ fn helper_streams_login_code_then_verifies_account_on_same_persistent_session() 
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture@example.com"));
     assert!(fixture.root.is_dir());
+}
+
+fn preview_login_command(fixture: &Fixture, mode: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ais-codex-transport"));
+    command
+        .arg("--preview-device-code-login")
+        .arg(&fixture.fake)
+        .arg("20")
+        .arg(&fixture.env_record)
+        .arg(&fixture.methods_record)
+        .arg(mode)
+        .env("CODEX_HOME", &fixture.codex_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn preview_login_returns_an_unconfirmed_identity_observation() {
+    let fixture = Fixture::new();
+    let mut child = preview_login_command(&fixture, "success").spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let mut started = String::new();
+    let started_bytes = reader.read_line(&mut started).unwrap();
+    assert!(started_bytes > 0, "expected loginStarted event");
+    let started: serde_json::Value = serde_json::from_str(started.trim()).unwrap();
+    assert_eq!(started["event"], "loginStarted");
+
+    let mut completed = String::new();
+    reader.read_line(&mut completed).unwrap();
+    let completed: serde_json::Value = serde_json::from_str(completed.trim()).unwrap();
+    assert_eq!(completed["event"], "loginCompleted");
+    assert_eq!(
+        completed["accountObservation"]["status"],
+        "unconfirmedObservation"
+    );
+    assert_eq!(completed["accountObservation"]["confirmed"], false);
+    assert_eq!(completed["accountObservation"]["accountId"], "acct-fixture");
+    assert_eq!(
+        completed["accountObservation"]["email"],
+        "fixture@example.com"
+    );
+    assert_eq!(completed["accountObservation"]["planType"], "plus");
+    assert_eq!(
+        completed["accountObservation"]["notice"],
+        "unconfirmed -- requires a human to confirm this is the intended account before it can be pinned."
+    );
+    drop(reader);
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let methods = std::fs::read_to_string(&fixture.methods_record).unwrap();
+    let rows: Vec<_> = methods.lines().collect();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.split_once(' ').unwrap().1)
+            .collect::<Vec<_>>(),
+        [
+            "initialize",
+            "initialized",
+            "account/login/start",
+            "account/read",
+            "account/rateLimits/read"
+        ]
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("fixture@example.com"));
+    assert!(!stderr.contains("acct-fixture"));
+}
+
+#[test]
+fn preview_login_fails_closed_when_rate_limits_omits_account_id() {
+    let fixture = Fixture::new();
+    let mut child = preview_login_command(&fixture, "no-account-id")
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let mut started = String::new();
+    reader.read_line(&mut started).unwrap();
+    let started: serde_json::Value = serde_json::from_str(started.trim()).unwrap();
+    assert_eq!(started["event"], "loginStarted");
+
+    let mut completed = String::new();
+    let completed_bytes = reader.read_line(&mut completed).unwrap();
+    assert_eq!(
+        completed_bytes, 0,
+        "unbound identity must not complete login"
+    );
+    drop(reader);
+
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "account verification failed\n"
+    );
+    let methods = std::fs::read_to_string(&fixture.methods_record).unwrap();
+    assert!(methods.contains("account/rateLimits/read"));
 }
 
 #[cfg(unix)]
@@ -302,4 +417,38 @@ fn login_mode_requires_explicit_isolated_codex_home_before_spawning() {
         !fixture.env_record.exists(),
         "app-server must not spawn without CODEX_HOME"
     );
+}
+
+#[test]
+fn preview_login_allows_codex_to_create_a_missing_isolated_profile_home() {
+    let fixture = Fixture::new();
+    std::fs::remove_dir(&fixture.codex_home).unwrap();
+
+    let mut child = preview_login_command(&fixture, "create-home")
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut started = String::new();
+    let started_bytes = reader.read_line(&mut started).unwrap();
+    if started_bytes == 0 {
+        drop(reader);
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "expected loginStarted, got status {} and stderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let started: serde_json::Value = serde_json::from_str(started.trim()).unwrap();
+    assert_eq!(started["event"], "loginStarted");
+    drop(reader);
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.codex_home.is_dir());
 }

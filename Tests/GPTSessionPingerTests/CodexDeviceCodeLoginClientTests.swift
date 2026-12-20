@@ -52,11 +52,15 @@ final class CodexDeviceCodeLoginClientTests: XCTestCase {
             if method == "initialized":
                 continue
             if method == "initialize":
+                if mode == "preview-create-home":
+                    os.makedirs(os.environ["CODEX_HOME"], mode=0o700, exist_ok=True)
                 result = {"id": request["id"], "result": {}}
             elif method == "account/login/start":
                 result = {"id": request["id"], "result": {"type": "chatgptDeviceCode", "loginId": "swift-login", "userCode": "WXYZ-1234", "verificationUrl": "https://auth.openai.com/codex/device"}}
             elif method == "account/read":
                 result = {"id": request["id"], "result": {"account": {"type": "chatgpt", "email": "fixture@example.com", "planType": "plus", "workspaceName": None}, "requiresOpenaiAuth": True}}
+            elif method == "account/rateLimits/read":
+                result = {"id": request["id"], "result": {"accountId": "acct-fixture", "rateLimits": {}}}
             else:
                 sys.exit(30)
             sys.stdout.write(json.dumps(result) + "\\n")
@@ -80,6 +84,145 @@ final class CodexDeviceCodeLoginClientTests: XCTestCase {
             codexHomePath: profileURL.path,
             timeoutSecs: 10
         )
+    }
+
+    func testPreviewIdentityModeDecodesUnconfirmedAccountObservation() async throws {
+        let state = CodexDeviceCodeLoginStreamState(
+            maxOutputBytes: 4096,
+            previewIdentityLogin: true
+        )
+        var iterator = state.events.makeAsyncIterator()
+        let startedJSON = #"{"event":"loginStarted","userCode":"WXYZ-1234","verificationUrl":"https://auth.openai.com/codex/device"}"#
+        XCTAssertNil(state.append(Data((startedJSON + "\n").utf8)))
+        let started = try await iterator.next()
+        XCTAssertEqual(
+            started,
+            .started(
+                userCode: "WXYZ-1234",
+                verificationURL: try XCTUnwrap(URL(string: "https://auth.openai.com/codex/device"))
+            )
+        )
+
+        let completedJSON = #"{"event":"loginCompleted","planType":"plus","usageBasedBilling":false,"accountObservation":{"schemaVersion":1,"status":"unconfirmedObservation","confirmed":false,"notice":"unconfirmed -- requires a human to confirm this is the intended account before it can be pinned.","accountId":"acct-fixture","email":"fixture@example.com","workspaceName":null,"planType":"plus","observedAtUnix":1700000000}}"#
+        XCTAssertNil(state.append(Data((completedJSON + "\n").utf8)))
+        let completed = try await iterator.next()
+        XCTAssertEqual(
+            completed,
+            .unconfirmedObservation(
+                CodexPreviewUnconfirmedAccountObservation(
+                    accountId: "acct-fixture",
+                    email: "fixture@example.com",
+                    workspaceName: nil,
+                    planType: "plus",
+                    observedAtUnix: 1_700_000_000,
+                    notice: "unconfirmed -- requires a human to confirm this is the intended account before it can be pinned."
+                )
+            )
+        )
+    }
+
+    func testStandardLoginModeRejectsPreviewAccountObservation() {
+        let state = CodexDeviceCodeLoginStreamState(maxOutputBytes: 4096)
+        let startedJSON = #"{"event":"loginStarted","userCode":"WXYZ-1234","verificationUrl":"https://auth.openai.com/codex/device"}"#
+        XCTAssertNil(state.append(Data((startedJSON + "\n").utf8)))
+        let completedJSON = #"{"event":"loginCompleted","planType":"plus","usageBasedBilling":false,"accountObservation":{"schemaVersion":1,"status":"unconfirmedObservation","confirmed":false,"notice":"unconfirmed -- requires a human to confirm this is the intended account before it can be pinned.","accountId":"acct-fixture","email":"fixture@example.com","workspaceName":null,"planType":"plus","observedAtUnix":1700000000}}"#
+        XCTAssertEqual(state.append(Data((completedJSON + "\n").utf8)), .invalidOutput)
+    }
+
+    func testPreviewClientStreamsAnUnconfirmedIdentityFromItsDedicatedHelperMode() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let profile = fixtureRoot.appendingPathComponent("isolated-preview-codex-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: false)
+        let (fake, processInfo) = try writeFake(mode: "preview")
+        let client = CodexPreviewDeviceCodeLoginClient(
+            helperPath: helperPath,
+            codexHomePath: profile.path,
+            timeoutSecs: 10
+        )
+        let session = try client.start(
+            executable: fake,
+            arguments: [processInfo.path, "preview"]
+        )
+
+        var received: [CodexPreviewDeviceCodeLoginEvent] = []
+        for try await event in session.events {
+            received.append(event)
+        }
+
+        guard received.count == 2 else {
+            XCTFail("expected start and unconfirmed identity events")
+            return
+        }
+        let verificationURL = try XCTUnwrap(URL(string: "https://auth.openai.com/codex/device"))
+        XCTAssertEqual(received[0], .started(userCode: "WXYZ-1234", verificationURL: verificationURL))
+        guard case let .unconfirmedObservation(observation) = received[1] else {
+            XCTFail("expected an unconfirmed identity observation")
+            return
+        }
+        XCTAssertEqual(observation.accountId, "acct-fixture")
+        XCTAssertEqual(observation.email, "fixture@example.com")
+        XCTAssertNil(observation.workspaceName)
+        XCTAssertEqual(observation.planType, "plus")
+        XCTAssertGreaterThan(observation.observedAtUnix, 0)
+        XCTAssertEqual(
+            observation.notice,
+            "unconfirmed -- requires a human to confirm this is the intended account before it can be pinned."
+        )
+        let childEnvironment = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: processInfo)
+        ) as? [String: Any]
+        XCTAssertEqual(childEnvironment?["codexHome"] as? String, profile.path)
+        XCTAssertEqual(childEnvironment?["homePresent"] as? Bool, false)
+    }
+
+    func testPreviewLoginAllowsOfficialCLIToCreateMissingProfileHome() async throws {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else {
+            throw XCTSkip("ais-codex-transport helper not built: \(helperPath)")
+        }
+        let profile = fixtureRoot.appendingPathComponent("missing-isolated-preview-codex-home", isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.path))
+        let (fake, processInfo) = try writeFake(mode: "preview-create-home")
+        let client = CodexPreviewDeviceCodeLoginClient(
+            helperPath: helperPath,
+            codexHomePath: profile.path,
+            timeoutSecs: 10
+        )
+        let session = try client.start(
+            executable: fake,
+            arguments: [processInfo.path, "preview-create-home"]
+        )
+
+        var received: [CodexPreviewDeviceCodeLoginEvent] = []
+        for try await event in session.events {
+            received.append(event)
+        }
+
+        XCTAssertEqual(received.count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: profile.path))
+        let childEnvironment = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: processInfo)
+        ) as? [String: Any]
+        XCTAssertEqual(childEnvironment?["codexHome"] as? String, profile.path)
+        XCTAssertEqual(childEnvironment?["homePresent"] as? Bool, false)
+    }
+
+    func testStandardLoginStillRequiresAnExistingProfileHome() throws {
+        let helper = fixtureRoot.appendingPathComponent("unused-login-helper")
+        try "#!/bin/sh\nexit 0\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let missingProfile = fixtureRoot.appendingPathComponent("missing-standard-codex-home", isDirectory: true)
+        let client = CodexDeviceCodeLoginClient(
+            helperPath: helper.path,
+            codexHomePath: missingProfile.path,
+            timeoutSecs: 10
+        )
+
+        XCTAssertThrowsError(try client.start(executable: "/bin/true")) { error in
+            XCTAssertEqual(error as? CodexRustBridgeError, .invalidOutput)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingProfile.path))
     }
 
     func testClientStreamsValidatedStartAndVerifiedAccountEvents() async throws {
