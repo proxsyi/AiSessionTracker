@@ -191,10 +191,37 @@ struct CodexPreviewCLIProfileStore {
         guard let text = String(data: contents, encoding: .utf8) else {
             throw StoreError.configConflict
         }
-        let settingCount = text
-            .components(separatedBy: .newlines)
-            .filter { $0.trimmingCharacters(in: .whitespaces) == #"cli_auth_credentials_store = "file""# }
-            .count
-        guard settingCount == 1 else { throw StoreError.configConflict }
+        // The line-based check below cannot distinguish assignment-looking
+        // content inside TOML multiline strings, so refuse those configs.
+        guard !text.contains("\"\"\""), !text.contains("'''") else {
+            throw StoreError.configConflict
+        }
+        // This intentionally does not parse the whole TOML file; the Codex CLI
+        // remains responsible for general syntax. Here we enforce only the
+        // required top-level credential-store setting and reject duplicates.
+        var isInsideTable = false
+        var credentialStoreSettings: [String] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            if line.hasPrefix("[") {
+                isInsideTable = true
+                continue
+            }
+            guard let equalsIndex = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equalsIndex].trimmingCharacters(in: .whitespaces)
+            guard key == "cli_auth_credentials_store" else { continue }
+            guard !isInsideTable else { throw StoreError.configConflict }
+
+            let value = line[line.index(after: equalsIndex)...]
+                .split(separator: "#", maxSplits: 1)
+                .first
+                .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            credentialStoreSettings.append(value)
+        }
+        guard credentialStoreSettings.count == 1,
+              credentialStoreSettings[0] == #""file""# else {
+            throw StoreError.configConflict
+        }
     }
 }

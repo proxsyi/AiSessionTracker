@@ -52,6 +52,58 @@ final class CodexPreviewCLIProfileStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: secondHome.appendingPathComponent("auth.json").path))
     }
 
+    func testExistingConfigRequiresOneTopLevelFileStoreDeclaration() throws {
+        let projectRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fixturesRoot = projectRoot.appendingPathComponent(".build/test-fixtures", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: fixturesRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let support = fixturesRoot.appendingPathComponent("codex-config-declarations-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let store = try CodexPreviewCLIProfileStore(
+            cliHomeRootURL: support,
+            bundleIdentifier: "com.example.rustpreview"
+        )
+        let duplicateConfigText = """
+        cli_auth_credentials_store = "keyring"
+        cli_auth_credentials_store = "file"
+        """
+        let nestedConfigText = """
+        [profile.test]
+        cli_auth_credentials_store = "file"
+        """
+        let multilineConfigText = #"""
+        instructions = """
+        cli_auth_credentials_store = "file"
+        """
+        """#
+        let cases = [
+            ("codex:duplicate", "duplicate-schedule", duplicateConfigText),
+            ("codex:nested", "nested-schedule", nestedConfigText),
+            ("codex:multiline", "multiline-schedule", multilineConfigText)
+        ]
+
+        for (id, scheduleOwner, configText) in cases {
+            let account = profile(id: id, scheduleOwner: scheduleOwner)
+            let home = try store.prepare(for: account)
+            let configURL = home.appendingPathComponent("config.toml")
+            let original = Data(configText.utf8)
+            try original.write(to: configURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+
+            XCTAssertThrowsError(try store.prepare(for: account)) { error in
+                XCTAssertEqual(error as? CodexPreviewCLIProfileStore.StoreError, .configConflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: configURL), original)
+        }
+    }
+
     func testStoreRefusesLinkedAndSymlinkedExistingConfigFiles() throws {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
