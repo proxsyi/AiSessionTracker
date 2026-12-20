@@ -86,3 +86,13 @@ This entry applies only to `feat/rust-usage-core`; it does not replace or alter 
 - Verification on this branch: full Swift suite passed 507 XCTest plus 6 Swift Testing tests; full Rust suite passed 369 tests across all targets; Rust format and strict all-target Clippy passed; focused `RustPreviewIsolationTests` passed 7/7; the fixture-only preview release product built; shell syntax, plist lint, and diff checks passed.
 - The builder completed bundle validation, but after a separate background launch FinderInfo was reattached and strict verification of the on-disk bundle failed. No capturable window or UI action was verified. The earlier development-window check used synthetic fixtures and does not establish native MenuBarExtra acceptance.
 - No live provider operation, production change/install, migration, notarization submission, or public release occurred. Six-step acceptance, production parity, live-provider authorization, v2.0 packaging/migration decisions, and release-train mapping remain open; the existing release train still requires remote app branches that are absent.
+
+## Current-source UI recheck — December 20, 2026
+
+This is a source-only preview acceptance update; it does not alter the signed 0.1.7 candidate above or clear any release gate.
+
+- The project-local fixture bundle `.build/preview-ui-acceptance/20261220T141344-0500/Session Tracker (Rust Preview).app` identifies as `com.proxsyi.sessiontracker.rustpreview` and uses `CombinedSessionTrackerRustPreview`.
+- `com.apple.FinderInfo` reattached to the bundle. Strict deep code-sign verification failed with the FinderInfo/resource-fork error, and `spctl --assess --type execute` rejected the bundle. No Gatekeeper bypass or security-setting change was attempted.
+- A standard `/usr/bin/open -n` request returned 0, but the fresh Computer Use inventory did not list this exact bundle and exact-app capture returned no on-screen window. The launch result and all native UI/MenuBarExtra behavior remain unverified; no UI control or status-item popover was exercised.
+- The earlier direct fixture executable process (PID 42759) was stopped. The installed shipping app and the separate development-window process were not interacted with.
+- No live provider operation, production install/migration, or public release occurred. A normal, Gatekeeper-accepted preview launch is still required before claiming UI acceptance.
