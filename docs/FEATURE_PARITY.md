@@ -169,6 +169,12 @@ This is a live-data gap, not an engineering one: the actual key name, if any, ca
 - **Verified:** `swift test --quiet` passed 269 tests (263 XCTest across four targets plus 6 Swift Testing cases); `cargo fmt --check` and `cargo test --offline` passed 216 Rust tests. The app bundle built successfully, its Info.plist and distinct bundle ID were checked, and ad-hoc code-signature verification passed both before and after copying to the scratch output.
 - **Not verified / intentionally owner-run:** the preview has not been launched, no live account or Keychain was accessed, no pin was approved or created, and no visual side-by-side comparison was performed. Its fixed values are for layout/behavior inspection only; this is not evidence of Rust-vs-web parity. The owner must launch the preview and compare it with the installed app. No production path, installed app, release, or update feed changed.
 
+### Preview bundle executable correction — December 20, 2026
+
+The December 11 description above is superseded for current preview builds: `Scripts/build_rust_preview_app.sh` now builds the fixture-only `CombinedSessionTrackerRustPreview` executable target, and `Resources/RustPreviewInfo.plist` declares that same executable. The production `CombinedSessionTracker` target is not packaged by this preview builder. `testPreviewBuilderUsesFixtureOnlyExecutableTarget` guards the target selection.
+
+Verified on `feat/rust-usage-core` in commit `17978d9c89035424b0c18b6488964bdbd6ea43fc`: the full Swift suite passed 507 XCTest plus 6 Swift Testing tests; focused `RustPreviewIsolationTests` passed 7/7; the preview release product built; shell syntax, plist lint, and diff checks passed. The app builder completed its bundle validation, but after the separate background launch FinderInfo was reattached and strict verification of the post-launch bundle failed. The isolated development-window UI check used synthetic fixtures; native MenuBarExtra visual/interaction acceptance remains unverified. No production installation, live provider operation, migration, or release occurred.
+
 ### Regular ChatGPT usage and ping parity check — December 11, 2026
 
 This is a source-and-fixture review, not a live-account test. Nothing was wired into production.
