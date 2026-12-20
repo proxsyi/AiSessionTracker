@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SwiftUI
 import GPTTrackerFeature
@@ -194,6 +195,12 @@ struct MultiAccountStore: Equatable, Codable {
     }
 }
 
+enum MultiAccountStoreFileError: Error, Equatable {
+    case invalidExistingRegistry
+    case nonRegularExistingRegistry
+    case unreadableExistingRegistry
+}
+
 /// Versioned, atomic persistence for non-credential account metadata. The
 /// Rust preview uses its own bundle namespace; production callers can use the
 /// same layout with their production bundle identifier. Provider credentials
@@ -235,11 +242,16 @@ struct MultiAccountStoreFile {
         return decoded
     }
 
-    /// Atomically replace the file's whole contents with `store`.
+    /// Atomically replace the file's whole contents with `store`. A missing
+    /// file is valid for first-run creation; an existing corrupt, unreadable,
+    /// or non-regular target is never replaced by a fresh empty store. The
+    /// preflight is not a cross-process compare-and-swap: a writer that does
+    /// not coordinate through this check can still race the final replacement.
     func save(_ store: MultiAccountStore) throws {
         let data = try JSONEncoder().encode(store)
         let directory = fileURL.deletingLastPathComponent()
         try MultiAccountStorageLayout.preparePrivateDirectory(at: directory)
+        try validateExistingRegistryBeforeReplacement()
         try data.write(to: fileURL, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
@@ -247,6 +259,32 @@ struct MultiAccountStoreFile {
               let permissions = attributes[.posixPermissions] as? NSNumber,
               permissions.intValue & 0o7777 == 0o600 else {
             throw MultiAccountStorageLayout.StorageError.unsafeDirectory
+        }
+    }
+
+    private func validateExistingRegistryBeforeReplacement() throws {
+        var fileInfo = stat()
+        let status = fileURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &fileInfo)
+        }
+        guard status == 0 else {
+            guard errno == ENOENT else { throw MultiAccountStoreFileError.unreadableExistingRegistry }
+            return
+        }
+        guard (fileInfo.st_mode & S_IFMT) == S_IFREG else {
+            throw MultiAccountStoreFileError.nonRegularExistingRegistry
+        }
+
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: fileURL)
+        } catch {
+            throw MultiAccountStoreFileError.unreadableExistingRegistry
+        }
+        guard let existingStore = try? JSONDecoder().decode(MultiAccountStore.self, from: existingData),
+              existingStore.schemaVersion == MultiAccountStore.currentSchemaVersion else {
+            throw MultiAccountStoreFileError.invalidExistingRegistry
         }
     }
 
