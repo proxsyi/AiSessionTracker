@@ -79,6 +79,15 @@ final class RustPreviewIsolationTests: XCTestCase {
         XCTAssertFalse(builder.contains("${DIST_DIR:-"), "an environment override must not redirect recursive preview-bundle deletion")
     }
 
+    func testPreviewBuilderUsesFixtureOnlyExecutableTarget() throws {
+        let builder = try read("Scripts/build_rust_preview_app.sh")
+        let package = try read("Package.swift")
+        let expectedExecutable = "CombinedSessionTrackerRustPreview"
+
+        XCTAssertTrue(package.contains("name: \"\(expectedExecutable)\""), "the expected executable target must exist in Package.swift")
+        XCTAssertTrue(builder.contains("EXECUTABLE=\"\(expectedExecutable)\""), "the preview builder must build the fixture-only target")
+    }
+
     func testPreviewDefaultsCreationFailsClosedWhenIsolatedSuiteIsUnavailable() {
         XCTAssertThrowsError(try RustPreviewIdentity.makeIsolatedDefaults(suiteFactory: { _ in nil }))
     }
@@ -88,7 +97,7 @@ final class RustPreviewIsolationTests: XCTestCase {
         let data = try Data(contentsOf: root.appendingPathComponent("Resources/RustPreviewInfo.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         XCTAssertEqual(plist["CFBundleIdentifier"] as? String, RustPreviewIdentity.bundleIdentifier)
-        XCTAssertEqual(plist["CFBundleExecutable"] as? String, "CombinedSessionTracker")
+        XCTAssertEqual(plist["CFBundleExecutable"] as? String, "CombinedSessionTrackerRustPreview")
         XCTAssertEqual(plist["CFBundleIconFile"] as? String, "AppIcon")
     }
 

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 APP_NAME="Session Tracker (Rust Preview)"
-EXECUTABLE="CombinedSessionTracker"
+EXECUTABLE="CombinedSessionTrackerRustPreview"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
