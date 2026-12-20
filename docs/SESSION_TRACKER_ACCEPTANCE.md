@@ -76,3 +76,13 @@ This addendum records the feature-branch implementation on `feat/rust-usage-core
 - **Remaining boundary:** no live Claude Code session or real account was read, no user status-line script was modified, and the app was not launched; real payload/script compatibility and live-window UI remain unverified. The full Swift suite still has one unrelated source-parity failure in the untouched `Sources/GPTSessionPinger/SettingsView.swift` expectation (`TrackerActivitySettings(`). No credentials, provider sign-in, inference, scheduled/live ping, notarization, or release occurred.
 
 [7] https://code.claude.com/docs/en/statusline — Claude Code status line contract and optional rate-limit fields
+
+## Source-only preview builder correction — December 20, 2026
+
+This entry applies only to `feat/rust-usage-core`; it does not replace or alter the signed 0.1.7 candidate described above, clear its notarization/Gatekeeper gates, or authorize provider operations or release.
+
+- Code commit `17978d9c89035424b0c18b6488964bdbd6ea43fc` changes the preview builder and plist to select fixture-only `CombinedSessionTrackerRustPreview`; production `CombinedSessionTracker` and its bundle identity are unchanged. Documentation commit `96fca1ead0575378a3c1c7195b4a1c92582fb925` records the correction. The branch's local and remote HEAD match; the tracked worktree/index are clean, and the protected archive was not touched.
+- The exact three-file code diff passed independent review at SHA-256 `583f23e47de831199316f951ec921c7a5b3e3d9c07fbf7b2889ddeb2ade79f7f`.
+- Verification on this branch: full Swift suite passed 507 XCTest plus 6 Swift Testing tests; full Rust suite passed 369 tests across all targets; Rust format and strict all-target Clippy passed; focused `RustPreviewIsolationTests` passed 7/7; the fixture-only preview release product built; shell syntax, plist lint, and diff checks passed.
+- The builder completed bundle validation, but after a separate background launch FinderInfo was reattached and strict verification of the on-disk bundle failed. No capturable window or UI action was verified. The earlier development-window check used synthetic fixtures and does not establish native MenuBarExtra acceptance.
+- No live provider operation, production change/install, migration, notarization submission, or public release occurred. Six-step acceptance, production parity, live-provider authorization, v2.0 packaging/migration decisions, and release-train mapping remain open; the existing release train still requires remote app branches that are absent.
