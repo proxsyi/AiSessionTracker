@@ -467,6 +467,7 @@ public struct GPTCombinedSettingsContent: View {
     private let onOpenSystemSettings: (() -> Void)?
     private let selectedTab: Binding<TrackerSettingsTab>?
     private let terminalGeneral: AnyView?
+    private let previewAlerts: AnyView?
     private let accountProviderLabel: String?
     private let additionalGeneralContent: AnyView?
     private let terminalProvider: GPTTerminalSettingsProvider?
@@ -485,6 +486,7 @@ public struct GPTCombinedSettingsContent: View {
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
         terminalGeneral: AnyView? = nil,
+        previewAlerts: AnyView? = nil,
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
         terminalProvider: GPTTerminalSettingsProvider? = nil,
@@ -502,6 +504,7 @@ public struct GPTCombinedSettingsContent: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.selectedTab = selectedTab
         self.terminalGeneral = terminalGeneral
+        self.previewAlerts = previewAlerts
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
         self.terminalProvider = terminalProvider
@@ -525,6 +528,7 @@ public struct GPTCombinedSettingsContent: View {
             onOpenSystemSettings: onOpenSystemSettings,
             selectedTab: selectedTab,
             terminalGeneral: terminalGeneral,
+            previewAlerts: previewAlerts,
             accountProviderLabel: accountProviderLabel,
             additionalGeneralContent: additionalGeneralContent,
             terminalProvider: terminalProvider,

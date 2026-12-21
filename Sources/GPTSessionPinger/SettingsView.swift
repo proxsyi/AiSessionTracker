@@ -130,6 +130,7 @@ struct SettingsView: View {
     let onOpenSystemSettings: (() -> Void)?
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
     let terminalGeneral: AnyView?
+    let previewAlerts: AnyView?
     let accountProviderLabel: String?
     let additionalGeneralContent: AnyView?
     let terminalProvider: GPTTerminalSettingsProvider?
@@ -182,6 +183,7 @@ struct SettingsView: View {
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
         terminalGeneral: AnyView? = nil,
+        previewAlerts: AnyView? = nil,
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
         terminalProvider: GPTTerminalSettingsProvider? = nil,
@@ -205,6 +207,7 @@ struct SettingsView: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.sharedSelectedTab = selectedTab
         self.terminalGeneral = terminalGeneral
+        self.previewAlerts = previewAlerts
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
         self.terminalProvider = terminalProvider
@@ -307,22 +310,26 @@ struct SettingsView: View {
                 }
                 settingsCard { usageDisplaySection }
             case .alerts:
-                if terminalMode {
-                    settingsCard {
-                        TrackerSettingsSection("\(terminalProvider?.name ?? "Codex") notifications") {
-                            toggleRow("Enable CLI alerts", isOn: terminalProvider?.alerts ?? $terminalAlerts)
-                            TrackerSettingsCaption("Off by default. macOS controls notification permission, banners, and sound.")
+                if let previewAlerts {
+                    previewAlerts
+                } else {
+                    if terminalMode {
+                        settingsCard {
+                            TrackerSettingsSection("\(terminalProvider?.name ?? "Codex") notifications") {
+                                toggleRow("Enable CLI alerts", isOn: terminalProvider?.alerts ?? $terminalAlerts)
+                                TrackerSettingsCaption("Off by default. macOS controls notification permission, banners, and sound.")
+                            }
                         }
                     }
-                }
-                Group {
-                    settingsCard { usageAlertsSection }
-                    if combinedMode && settingsScope == .codex {
-                        settingsCard { codexPingAlertsSection }
+                    Group {
+                        settingsCard { usageAlertsSection }
+                        if combinedMode && settingsScope == .codex {
+                            settingsCard { codexPingAlertsSection }
+                        }
+                        settingsCard { serviceAlertsSection }
                     }
-                    settingsCard { serviceAlertsSection }
+                    .disabled(terminalMode && previewRefresh == nil && terminalProvider == nil && !terminalAlerts)
                 }
-                .disabled(terminalMode && previewRefresh == nil && terminalProvider == nil && !terminalAlerts)
             case .app:
                 settingsCard { appSection }
                 if showsUpdateControls {

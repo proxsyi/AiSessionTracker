@@ -45,7 +45,7 @@ final class RustPreviewPingScheduler: ObservableObject {
     private let clock: () -> Date
     private var profiles: () -> [MultiAccountProfile] = { [] }
     private var send: @MainActor @Sendable (MultiAccountProfile, UUID, String, Date) async -> TrackerTerminalPingSchedule.Result = { _, _, _, _ in .blocked }
-    var onAccountResult: ((MultiAccountProvider, TrackerTerminalPingSchedule.Result) -> Void)?
+    var onAccountResult: ((MultiAccountProfile, Date, TrackerTerminalPingSchedule.Result) -> Void)?
     private var started = false
 
     private lazy var timer: TrackerTerminalPingSchedule = {
@@ -130,14 +130,14 @@ final class RustPreviewPingScheduler: ObservableObject {
         var sent = 0
         var unknown = 0
         let send = self.send
-        await withTaskGroup(of: (MultiAccountProvider, TrackerTerminalPingSchedule.Result).self) { group in
+        await withTaskGroup(of: (MultiAccountProfile, TrackerTerminalPingSchedule.Result).self) { group in
             for (profile, account, model) in selected {
                 group.addTask { @MainActor in
-                    (profile.provider, await send(profile, account, model, due))
+                    (profile, await send(profile, account, model, due))
                 }
             }
-            for await (provider, result) in group {
-                onAccountResult?(provider, result)
+            for await (profile, result) in group {
+                if self.plan == plan { onAccountResult?(profile, due, result) }
                 switch result {
                 case .sent: sent += 1
                 case .blocked: blocked += 1

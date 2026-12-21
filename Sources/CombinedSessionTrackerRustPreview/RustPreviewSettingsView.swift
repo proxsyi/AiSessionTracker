@@ -172,6 +172,8 @@ struct RustPreviewSettingsView: View {
                     }
                 }
             ),
+            previewAlerts: AnyView(RustPreviewAlertSettings(model: model, provider: provider,
+                accent: isClaude ? Section.claude.accent : Section.codex.accent, clearGlass: settingsGlass)),
             terminalProvider: adapter,
             previewNextSession: sharedDisplay(provider, \.showNextSession),
             previewUsage: (sharedDisplay(provider, \.showSession), sharedDisplay(provider, \.showWeekly)),

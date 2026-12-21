@@ -53,7 +53,7 @@ final class RustPreviewAppModel: ObservableObject {
         storageFolder: "SessionTrackerRustPreview",
         fileURL: multiAccountStoreFile.fileURL.deletingLastPathComponent().appendingPathComponent("claude-weekly-samples.json")
     )
-    private var previousClaudeStatus: String?
+    private var previousProviderStatus: [MultiAccountProvider: String] = [:]
     let allowsLiveSignIn: Bool
     private let loginSessionFactory: ((MultiAccountProfile) throws -> any CodexPreviewAccountLoginSessionProtocol)?
     private let codexPreviewCLIProfileStore: CodexPreviewCLIProfileStore?
@@ -110,6 +110,9 @@ final class RustPreviewAppModel: ObservableObject {
 
     func startPingScheduler() {
         guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
+        pingScheduler.onAccountResult = { [weak self] profile, due, result in
+            self?.notifyPingResult(profile, due: due, result: result)
+        }
         pingScheduler.start(profiles: { [weak self] in
             guard let self else { return [] }
             return self.multiAccountStoreFile.load().profiles
@@ -159,13 +162,15 @@ final class RustPreviewAppModel: ObservableObject {
                                   && $0.providerAccountId == profile.providerAccountId && $0.authState == .signedIn
                           }) else { continue }
                     self.profileUsage[profile.id] = readings
-                    if profile.provider == .claude {
-                        self.processClaudeReadings(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
-                    }
+                    self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
+                    if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
                 }
             }
         }
-        if claude != nil && !Task.isCancelled { await refreshClaudeServiceAlerts() }
+        if !Task.isCancelled {
+            if claude != nil { await refreshServiceAlerts(.claude) }
+            if codexStore != nil { await refreshServiceAlerts(.codex) }
+        }
     }
 
     static func claudeHistoryKey(_ profile: MultiAccountProfile) -> String? {
@@ -174,45 +179,81 @@ final class RustPreviewAppModel: ObservableObject {
         return "claude:\(profile.id):\(identity)"
     }
 
-    private func processClaudeReadings(_ profile: MultiAccountProfile, readings: [MultiAccountReading], previous: [MultiAccountReading]) {
-        guard let key = Self.claudeHistoryKey(profile) else { return }
-        let preferences = RustPreviewIdentity.appPreferences
-        let alertsEnabled = preferences.bool(forKey: TrackerTerminalPreferences.claudeAlerts)
-        for reading in readings where reading.accountId == profile.id && reading.freshness == .fresh && !reading.refreshFailed {
+    func alertSettings(_ provider: MultiAccountProvider) -> RustPreviewAlerts {
+        RustPreviewAlerts(provider: provider, defaults: RustPreviewIdentity.appPreferences)
+    }
+
+    func defaultAlertThresholds(_ provider: MultiAccountProvider, window: MultiAccountWindow) -> Set<Int> {
+        let feature = provider == .claude ? claudeSettingsFeature : settingsFeature
+        let track = provider.rawValue + (window == .weekly ? "-weekly" : "-rolling-5h")
+        return Set(feature.configuredThresholds(for: track))
+    }
+
+    private func recordClaudeHistory(_ profile: MultiAccountProfile, readings: [MultiAccountReading]) {
+        guard let key = Self.claudeHistoryKey(profile),
+              RustPreviewIdentity.appPreferences.bool(forKey: TrackerTerminalPreferences.claudeHistory) else { return }
+        for reading in readings where reading.accountId == profile.id && reading.window == .weekly &&
+            reading.freshness == .fresh && !reading.refreshFailed {
             guard let percent = reading.usedPercent, percent.isFinite, (0...100).contains(percent) else { continue }
-            if reading.window == .weekly, preferences.bool(forKey: TrackerTerminalPreferences.claudeHistory) {
-                claudeWeeklyHistory.record(trackID: key, percent: Int(percent.rounded()),
-                    reset: reading.resetsAtUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) })
-            }
-            guard alertsEnabled,
+            claudeWeeklyHistory.record(trackID: key, percent: Int(percent.rounded()),
+                reset: reading.resetsAtUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        }
+    }
+
+    private func processUsageAlerts(_ profile: MultiAccountProfile, readings: [MultiAccountReading], previous: [MultiAccountReading]) {
+        let alerts = alertSettings(profile.provider)
+        guard alerts.flag(alerts.masterKey, default: false) else { return }
+        for reading in readings where reading.accountId == profile.id && reading.freshness == .fresh && !reading.refreshFailed {
+            guard let percent = reading.usedPercent, percent.isFinite, (0...100).contains(percent),
                   let prior = previous.first(where: {
                       $0.accountId == profile.id && $0.window == reading.window && $0.scope == reading.scope
                           && $0.freshness == .fresh && !$0.refreshFailed
-                  }), let before = prior.usedPercent else { continue }
-            let track = reading.window == .weekly ? "claude-weekly" : "claude-rolling-5h"
-            if prior.resetsAtUnix == reading.resetsAtUnix,
-               let threshold = claudeSettingsFeature.configuredThresholds(for: track)
+                  }), let before = prior.usedPercent, before.isFinite else { continue }
+            let fallback = defaultAlertThresholds(profile.provider, window: reading.window)
+            if alerts.allows(.usage, option: alerts.usageKey(reading.window), optionDefault: !fallback.isEmpty),
+               prior.resetsAtUnix == reading.resetsAtUnix,
+               let threshold = alerts.thresholds(for: reading.window, fallback: fallback.isEmpty ? [75, 90] : fallback)
                     .filter({ before < Double($0) && percent >= Double($0) }).max() {
-                TrackerNotifications.shared.send(provider: .claude,
-                    event: "usage-\(profile.id)-\(track)-\(threshold)", title: "Claude usage reached \(threshold)%",
+                TrackerNotifications.shared.send(provider: alerts.notificationProvider,
+                    event: "usage-\(profile.id)-\(reading.window.rawValue)-\(threshold)",
+                    title: "\(profile.provider.displayName) usage reached \(threshold)%",
                     body: "\(profile.label) · \(reading.window.displayName) usage")
             }
             if reading.window == .fiveHour, before >= 100, percent < 100,
                prior.resetsAtUnix != reading.resetsAtUnix,
-               preferences.object(forKey: "claudeSessionAvailable") as? Bool ?? true {
-                TrackerNotifications.shared.send(provider: .claude, event: "available-\(profile.id)",
-                    title: "Claude session available", body: profile.label)
+               alerts.allows(.ping, option: alerts.optionKey("SessionAvailable")) {
+                TrackerNotifications.shared.send(provider: alerts.notificationProvider, event: "available-\(profile.id)",
+                    title: "\(profile.provider.displayName) session available", body: profile.label)
             }
         }
     }
 
-    /// Public status check only, without provider credentials. Runs on Refresh,
-    /// not as background traffic. A failed check does not imply an outage.
-    private func refreshClaudeServiceAlerts() async {
-        let preferences = RustPreviewIdentity.appPreferences
-        guard preferences.bool(forKey: TrackerTerminalPreferences.claudeAlerts),
-              let url = URL(string: "https://status.claude.com/api/v2/status.json") else {
-            previousClaudeStatus = nil
+    private func notifyPingResult(_ profile: MultiAccountProfile, due: Date, result: TrackerTerminalPingSchedule.Result) {
+        let alerts = alertSettings(profile.provider)
+        let name = profile.provider.displayName
+        let title: String
+        switch result {
+        case .sent:
+            guard alerts.allows(.ping, option: alerts.optionKey("PingSucceeded")) ||
+                  alerts.allows(.ping, option: alerts.optionKey("PingStarted")) else { return }
+            title = "\(name) scheduled ping sent"
+        case .blocked, .deliveryUnknown:
+            guard alerts.allows(.ping, option: alerts.optionKey("PingFailure")) else { return }
+            title = result == .blocked ? "\(name) scheduled ping blocked" : "\(name) ping delivery unconfirmed"
+        case .quietSkip:
+            return
+        }
+        TrackerNotifications.shared.send(provider: alerts.notificationProvider,
+            event: "ping-\(profile.id)-\(Int64(due.timeIntervalSince1970))", title: title, body: profile.label)
+    }
+
+    /// Public status checks use no CLI credentials and only run while service alerts are enabled.
+    private func refreshServiceAlerts(_ provider: MultiAccountProvider) async {
+        let alerts = alertSettings(provider)
+        guard alerts.allows(.service),
+              let url = URL(string: provider == .claude ? "https://status.claude.com/api/v2/status.json"
+                : "https://status.openai.com/api/v2/status.json") else {
+            previousProviderStatus[provider] = nil
             return
         }
         let request = URLRequest(url: url, timeoutInterval: 5)
@@ -221,16 +262,15 @@ final class RustPreviewAppModel: ObservableObject {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let status = json["status"] as? [String: Any],
               let state = status["indicator"] as? String,
-              ["none", "minor", "major", "critical"].contains(state),
-              preferences.bool(forKey: TrackerTerminalPreferences.claudeAlerts) else { return }
+              ["none", "minor", "major", "critical"].contains(state), alerts.allows(.service) else { return }
         let category = state == "none" ? "none" : state == "minor" ? "degraded" : "outage"
-        defer { previousClaudeStatus = category }
-        guard category != "none", category != previousClaudeStatus else { return }
-        let key = category == "outage" ? "claudeOutageAlerts" : "claudeDegradedAlerts"
-        guard preferences.object(forKey: key) as? Bool ?? true else { return }
-        TrackerNotifications.shared.send(provider: .claude, event: "service-\(category)",
-            title: category == "outage" ? "Claude service outage" : "Claude service degraded",
-            body: "Reported by the Claude status page.")
+        defer { previousProviderStatus[provider] = category }
+        guard category != "none", category != previousProviderStatus[provider],
+              alerts.allows(.service, option: alerts.optionKey(category == "outage" ? "OutageAlerts" : "DegradedAlerts")) else { return }
+        let name = provider == .claude ? "Claude" : "OpenAI"
+        TrackerNotifications.shared.send(provider: alerts.notificationProvider, event: "service-\(category)",
+            title: category == "outage" ? "\(name) service outage" : "\(name) service degraded",
+            body: "Reported by the \(name) status page.")
     }
 
     private static func readVerifiedUsage(
