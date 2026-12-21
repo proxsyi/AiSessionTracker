@@ -283,7 +283,9 @@ struct SettingsView: View {
             case .general:
                 if let terminalGeneral {
                     settingsCard { terminalGeneral }
-                    settingsCard { displaySection }
+                    if !combinedMode || (serviceVisibility != nil && settingsScope != nil) {
+                        settingsCard { displaySection }
+                    }
                 } else {
                     settingsCard { accountSection }
                     if accountPresentation.showsAdditionalGeneralContent, let additionalGeneralContent {
