@@ -315,6 +315,7 @@ final class MultiAccountMenuTests: XCTestCase {
 
     // MARK: - Versioned atomic persistence
 
+    @MainActor
     func testFailedStoreWriteDoesNotPublishMutationToInMemoryState() throws {
         let disposableFile = disposableStoreFile()
         let failingFile = MultiAccountStoreFile(

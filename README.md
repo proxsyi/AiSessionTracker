@@ -31,6 +31,13 @@ Model pickers group the models reported by each CLI from lighter to heavier by f
 
 Use macOS 13 or later with Xcode command-line tools, Rust/Cargo, Node.js/npm, and Bun. The official provider CLIs are needed for live connections, not for the fixture tests.
 
+For the private, CLI-connected Rust developer preview, run
+`./Scripts/build_rust_preview_app.sh --live-dev`. The script prints the signed
+local bundle path and does not launch or install it. Without `--live-dev`, it
+builds the fixture-only preview. The live developer build has its own bundle
+identifier and Application Support directory; it never replaces the installed
+Session Tracker. Its ad-hoc signature is for local testing, not distribution.
+
     (cd RustCore && cargo build --release --locked --bin ais-codex-transport)
     swift test
     (cd RustCore && cargo test --locked)

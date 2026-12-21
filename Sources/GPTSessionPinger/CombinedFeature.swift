@@ -111,13 +111,15 @@ public final class GPTFeatureState: ObservableObject {
         sideBySideOfflineMode: Bool = false,
         codexAppServerEnabled: Bool = false,
         terminalMetadataOnly: Bool = false,
-        terminalMetadataDiagnostic: Bool = false
+        terminalMetadataDiagnostic: Bool = false,
+        isolatedFixtureDefaults: UserDefaults? = nil
     ) {
         self.init(
             fixtureOnly: fixtureOnly,
             codexAppServerSource: codexAppServerEnabled && !fixtureOnly ? .production() : nil,
             historyFileURL: historyFileURL,
             sideBySideOfflineMode: sideBySideOfflineMode,
+            defaultsOverride: isolatedFixtureDefaults,
             codexAppServerEnabled: codexAppServerEnabled,
             terminalMetadataOnly: terminalMetadataOnly,
             terminalMetadataDiagnostic: terminalMetadataDiagnostic
@@ -141,7 +143,7 @@ public final class GPTFeatureState: ObservableObject {
         self.codexAppServerEnabled = codexAppServerEnabled
         self.codexAppServerSource = codexAppServerSource
         let defaults: UserDefaults?
-        if fixtureOnly {
+        if fixtureOnly, defaultsOverride == nil {
             do {
                 defaults = try Self.makeFixtureDefaults()
             } catch {
@@ -232,6 +234,11 @@ public final class GPTFeatureState: ObservableObject {
         let plan = appState.usage?.planType ?? settings.accountPlanType
         guard !plan.isEmpty else { return nil }
         return plan.replacingOccurrences(of: "_", with: " ").capitalized + " account"
+    }
+
+    public func configuredThresholds(for track: String) -> [Int] {
+        guard settings.alertEnabledUsageTrackIDs.contains(track) else { return [] }
+        return settings.alertThresholds(for: track)
     }
 
     public var prefersClearGlass: Bool { settings.preferClearGlass }
@@ -462,6 +469,12 @@ public struct GPTCombinedSettingsContent: View {
     private let terminalGeneral: AnyView?
     private let accountProviderLabel: String?
     private let additionalGeneralContent: AnyView?
+    private let terminalProvider: GPTTerminalSettingsProvider?
+    private let previewNextSession: Binding<Bool>?
+    private let previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)?
+    private let previewShortcut: Binding<Bool>?
+    private let previewRefresh: (() -> Void)?
+    private let previewRefreshing: Bool
 
     public init(
         feature: GPTFeatureState,
@@ -473,7 +486,13 @@ public struct GPTCombinedSettingsContent: View {
         selectedTab: Binding<TrackerSettingsTab>? = nil,
         terminalGeneral: AnyView? = nil,
         accountProviderLabel: String? = nil,
-        additionalGeneralContent: AnyView? = nil
+        additionalGeneralContent: AnyView? = nil,
+        terminalProvider: GPTTerminalSettingsProvider? = nil,
+        previewNextSession: Binding<Bool>? = nil,
+        previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)? = nil,
+        previewShortcut: Binding<Bool>? = nil,
+        previewRefresh: (() -> Void)? = nil,
+        previewRefreshing: Bool = false
     ) {
         self.feature = feature
         self.tab = tab
@@ -485,6 +504,12 @@ public struct GPTCombinedSettingsContent: View {
         self.terminalGeneral = terminalGeneral
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
+        self.terminalProvider = terminalProvider
+        self.previewNextSession = previewNextSession
+        self.previewUsage = previewUsage
+        self.previewShortcut = previewShortcut
+        self.previewRefresh = previewRefresh
+        self.previewRefreshing = previewRefreshing
     }
 
     public var body: some View {
@@ -501,7 +526,13 @@ public struct GPTCombinedSettingsContent: View {
             selectedTab: selectedTab,
             terminalGeneral: terminalGeneral,
             accountProviderLabel: accountProviderLabel,
-            additionalGeneralContent: additionalGeneralContent
+            additionalGeneralContent: additionalGeneralContent,
+            terminalProvider: terminalProvider,
+            previewNextSession: previewNextSession,
+            previewUsage: previewUsage,
+            previewShortcut: previewShortcut,
+            previewRefresh: previewRefresh,
+            previewRefreshing: previewRefreshing
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

@@ -29,7 +29,104 @@ final class RustPreviewAppTests: XCTestCase {
     }
 
     @MainActor
-    func testCodexSettingsShowsOnlyCodexProfilesInTheExistingSettingsShell() async throws {
+    func testDashboardStacksProfilesWithoutInventingUsageOrLegacyOptions() async throws {
+        let projectRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fixtureDirectory = projectRoot.appendingPathComponent(
+            ".build/test-fixtures/rust-preview-dashboard-\(UUID().uuidString)", isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixtureDirectory) }
+
+        let storeFile = MultiAccountStoreFile(fileURL: fixtureDirectory.appendingPathComponent("accounts.json"))
+        let profiles = [
+            MultiAccountProfile(
+                id: "claude:first", provider: .claude, label: "Claude preview one",
+                email: nil, workspaceId: nil, workspaceDisplayName: nil, authState: .stub,
+                scheduleOwner: "claude-first-schedule", lastRefreshUnix: nil
+            ),
+            MultiAccountProfile(
+                id: "codex:first", provider: .codex, label: "Codex preview one",
+                email: nil, workspaceId: nil, workspaceDisplayName: nil, authState: .stub,
+                scheduleOwner: "codex-first-schedule", lastRefreshUnix: nil
+            ),
+            MultiAccountProfile(
+                id: "codex:second", provider: .codex, label: "Codex preview two",
+                email: nil, workspaceId: nil, workspaceDisplayName: nil, authState: .stub,
+                scheduleOwner: "codex-second-schedule", lastRefreshUnix: nil
+            )
+        ]
+        try storeFile.save(MultiAccountStore(
+            schemaVersion: MultiAccountStore.currentSchemaVersion,
+            profiles: profiles,
+            selections: [],
+            migratedProviders: []
+        ))
+        let preferencesFile = fixtureDirectory.appendingPathComponent("account-display-settings.json")
+        let preferences = RustPreviewAccountDisplaySettingsModel(fileURL: preferencesFile)
+        let model = RustPreviewAppModel(
+            multiAccountStoreFile: storeFile,
+            accountDisplaySettings: preferences,
+            allowsLiveSignIn: false
+        )
+        let appeared = expectation(description: "fixture dashboard mounted")
+        let rootView = RustPreviewRootView(appModel: model)
+            .onAppear { appeared.fulfill() }
+        let host = NSHostingView(rootView: rootView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 720),
+            styleMask: [], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        let previousActivationPolicy = NSApplication.shared.activationPolicy()
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            _ = NSApplication.shared.setActivationPolicy(previousActivationPolicy)
+        }
+        enableEnhancedAccessibilityForCurrentProcess()
+
+        await fulfillment(of: [appeared], timeout: 5)
+
+        XCTAssertEqual(PreviewProvider.allCases.map(\.rawValue), ["Claude", "Codex"])
+        let accessibility = accessibilityDescription(of: host)
+        XCTAssertFalse(accessibility.contains("Fresh Rust readings"), accessibility)
+        XCTAssertFalse(accessibility.contains("Stale Rust readings"), accessibility)
+        XCTAssertFalse(accessibility.contains("Migrate legacy single-account settings"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-provider-tab-codex"), accessibility)
+        XCTAssertFalse(accessibility.contains("ChatGPT"), accessibility)
+        XCTAssertFalse(accessibility.contains("rust-preview-provider-tab-chatgpt"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-provider-card-codex"), accessibility)
+
+        XCTAssertFalse(accessibility.contains("rust-preview-provider-card-claude"), accessibility)
+        XCTAssertFalse(accessibility.contains("rust-preview-dashboard-account-row-claude:first"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-dashboard-account-row-codex:first"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-dashboard-account-row-codex:second"), accessibility)
+        let firstAccount = try XCTUnwrap(accessibility.range(of: "rust-preview-dashboard-account-row-codex:first"))
+        let secondAccount = try XCTUnwrap(accessibility.range(of: "rust-preview-dashboard-account-row-codex:second"))
+        XCTAssertLessThan(firstAccount.lowerBound, secondAccount.lowerBound, accessibility)
+        XCTAssertTrue(accessibility.contains("Usage unavailable"), accessibility)
+        XCTAssertFalse(accessibility.contains("%"), accessibility)
+
+        XCTAssertEqual(preferences.scope(forProfileID: "codex:second"), .shared)
+        preferences.setScope(.custom, for: profiles[2])
+        preferences.setCustomSettings(
+            AccountDisplaySettings(showSession: false, showWeekly: true, showNextSession: false),
+            forProfileID: "codex:second"
+        )
+        let reopenedPreferences = RustPreviewAccountDisplaySettingsModel(fileURL: preferencesFile)
+        XCTAssertEqual(reopenedPreferences.scope(forProfileID: "codex:second"), .custom)
+        XCTAssertEqual(
+            reopenedPreferences.displaySettings(for: profiles[2]),
+            AccountDisplaySettings(showSession: false, showWeekly: true, showNextSession: false)
+        )
+    }
+
+    @MainActor
+    func testSettingsShowsBothProvidersAndAccountDisplayScopeControls() async throws {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -64,17 +161,25 @@ final class RustPreviewAppTests: XCTestCase {
             migratedProviders: []
         )
         try storeFile.save(fixtureStore)
-        let model = RustPreviewAppModel(multiAccountStoreFile: storeFile)
+        let preferences = RustPreviewAccountDisplaySettingsModel(
+            fileURL: fixtureDirectory.appendingPathComponent("account-display-settings.json")
+        )
+        let model = RustPreviewAppModel(
+            multiAccountStoreFile: storeFile,
+            accountDisplaySettings: preferences,
+            allowsLiveSignIn: false
+        )
 
         XCTAssertTrue(model.settingsFeature.settings.fixtureOnly)
         XCTAssertFalse(model.settingsFeature.codexDeviceLoginAllowed)
+        XCTAssertFalse(model.allowsLiveSignIn)
 
-        let appeared = expectation(description: "fixture-only Codex Settings mounted")
+        let appeared = expectation(description: "fixture-only account Settings mounted")
         let rootView = RustPreviewSettingsView(model: model)
             .onAppear { appeared.fulfill() }
         let host = NSHostingView(rootView: rootView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 760),
             styleMask: [], backing: .buffered, defer: false
         )
         window.contentView = host
@@ -92,15 +197,21 @@ final class RustPreviewAppTests: XCTestCase {
         XCTAssertFalse(window.isVisible, "The mounted test window must stay hidden.")
         XCTAssertFalse(NSApplication.shared.windows.contains(where: \.isVisible))
         let accessibility = accessibilityDescription(of: host)
+        XCTAssertTrue(accessibility.contains("rust-preview-claude-multi-account-section"), accessibility)
         XCTAssertTrue(accessibility.contains("rust-preview-codex-multi-account-section"), accessibility)
+        XCTAssertTrue(accessibility.contains("Claude fixture account"), accessibility)
         XCTAssertTrue(accessibility.contains("Codex fixture account"), accessibility)
         XCTAssertTrue(accessibility.contains("Codex secondary account"), accessibility)
-        XCTAssertTrue(accessibility.contains("Move Codex secondary account up"), accessibility)
-        XCTAssertTrue(accessibility.contains("Move Codex fixture account down"), accessibility)
-        XCTAssertFalse(accessibility.contains("Claude fixture account"), accessibility)
-        XCTAssertTrue(accessibility.contains("Log in with Codex"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-account-name-claude:preserve"), accessibility)
+        XCTAssertTrue(accessibility.contains("rust-preview-account-settings-scope-codex:secondary"), accessibility)
+        XCTAssertTrue(accessibility.contains("Shared display settings"), accessibility)
+        XCTAssertTrue(accessibility.contains("Show session · 5h"), accessibility)
+        XCTAssertTrue(accessibility.contains("Show weekly · 7d"), accessibility)
+        XCTAssertTrue(accessibility.contains("Show next session"), accessibility)
+        XCTAssertTrue(accessibility.contains("Live sign-in is disabled in this fixture-only menu-bar preview."), accessibility)
+        XCTAssertTrue(accessibility.contains("Log in with Claude and Codex"), accessibility)
         XCTAssertTrue(accessibility.contains("Fixture-only preview · sign-in disabled"), accessibility)
-        XCTAssertFalse(accessibility.contains("Log in with ChatGPT"), accessibility)
+        XCTAssertFalse(accessibility.contains("ChatGPT"), accessibility)
         XCTAssertFalse(accessibility.contains("Keys"), accessibility)
         XCTAssertFalse(accessibility.contains("App browser cookies"), accessibility)
         XCTAssertFalse(accessibility.contains("Access token"), accessibility)

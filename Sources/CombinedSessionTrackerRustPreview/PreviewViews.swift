@@ -1,88 +1,16 @@
 import SwiftUI
 import TrackerDesignSystem
 
-/// Root of the preview window. It is built only from `TrackerDesignSystem`
-/// components (`TrackerMenuStack`, `TrackerMenuCard`, `TrackerMenuUsageRow`,
-/// `TrackerSectionHeader`) plus segmented pickers, and it reads data
-/// through a `PreviewUsageSource` and, for Claude/Codex once at least one
-/// account exists, through the real multi-account store below.
-///
-/// Production wiring, scoped to this preview app only: the main usage
-/// card above the divider is the same `MultiAccountStore` the
-/// `MultiAccountMenuSection` below manages, not two independent demos on
-/// one screen. With no profiles for the selected provider (the default,
-/// un-migrated state) the card is byte-for-byte the original
-/// single-provider scenario fixture — this preserves existing behavior
-/// exactly until an account is actually added or migrated. ChatGPT always
-/// stays on the scenario fixture; it has no multi-account support.
+/// Root of the fixture-only menu-bar content. Claude and Codex
+/// remain separate tabs; each provider shows only its own saved
+/// profiles, and unavailable readings stay unavailable rather than borrowed.
+@MainActor
 struct RustPreviewRootView: View {
-    let source: PreviewUsageSource
-    @State private var provider: PreviewProvider
-    @State private var scenario: PreviewScenario = .freshRust
-    private let defaults: UserDefaults
-    @StateObject private var appModel: RustPreviewAppModel
-
-    private var multiAccountStore: MultiAccountStore { appModel.multiAccountStore }
-    private var multiAccountBridge: MultiAccountMenuBridge { appModel.multiAccountBridge }
-    private var multiAccountStoreFile: MultiAccountStoreFile { appModel.multiAccountStoreFile }
-
-    init(
-        source: PreviewUsageSource = FixtureUsageSource(),
-        defaults: UserDefaults = RustPreviewIdentity.defaults(),
-        appModel: RustPreviewAppModel? = nil,
-        multiAccountBridge: MultiAccountMenuBridge? = nil,
-        multiAccountStoreFile: MultiAccountStoreFile? = nil
-    ) {
-        self.source = source
-        self.defaults = defaults
-        let modelFactory = {
-            appModel ?? RustPreviewAppModel(
-                multiAccountBridge: multiAccountBridge ?? MultiAccountMenuBridge(),
-                multiAccountStoreFile: multiAccountStoreFile
-            )
-        }
-        _appModel = StateObject(wrappedValue: modelFactory())
-        _provider = State(initialValue: PreviewProvider(rawValue: defaults.string(forKey: "selectedProvider") ?? "") ?? .claude)
-    }
+    @ObservedObject var appModel: RustPreviewAppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Fixture data only. No account, network or Keychain is used.")
-                .font(.system(size: 11)).foregroundColor(.secondary)
-            Picker("Provider", selection: $provider) {
-                ForEach(PreviewProvider.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            Picker("Scenario", selection: $scenario) {
-                ForEach(PreviewScenario.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            content
-            Divider()
-            MultiAccountMenuSection(
-                bridge: multiAccountBridge,
-                storeFile: multiAccountStoreFile,
-                store: $appModel.multiAccountStore
-            )
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .frame(width: 360, height: 620)
-        .onChange(of: provider) { newValue in defaults.set(newValue.rawValue, forKey: "selectedProvider") }
-        .task { appModel.reloadMultiAccountStore() }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if let mapped = provider.multiAccountProvider, !multiAccountStore.profiles(for: mapped).isEmpty {
-            MultiAccountDrivenUsageCard(provider: mapped, store: multiAccountStore, bridge: multiAccountBridge)
-        } else {
-            switch Result(catching: { try source.usage(for: provider, scenario: scenario) }) {
-            case .success(let usage): PreviewUsageCard(usage: usage)
-            case .failure(let error):
-                Text("Fixture failed to load: \(error.localizedDescription)").foregroundColor(.red)
-            }
-        }
+        RustPreviewDashboardView(model: appModel)
+            .task { appModel.reloadMultiAccountStore() }
     }
 }
 

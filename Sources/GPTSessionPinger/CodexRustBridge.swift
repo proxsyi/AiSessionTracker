@@ -123,6 +123,26 @@ public struct CodexRustBridge {
             stdin: stdinPayload)
     }
 
+    /// Read only an already-verified account in an explicitly supplied
+    /// isolated profile. Never falls back to the default CLI account.
+    public static func readBoundProfileAllowance(
+        helperPath: String, executable: String, profileHome: URL, expectedAccountScope: String
+    ) async throws -> [CodexAllowanceReading] {
+        let path = profileHome.standardizedFileURL.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+        guard profileHome.isFileURL,
+              path != home, !path.hasPrefix(home + "/"),
+              profileHome.resolvingSymlinksInPath().path == path,
+              ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue == 0o700
+        else { throw CodexRustBridgeError.invalidOutput }
+        let result = try await Self(helperPath: helperPath, timeout: 20, codexHomePath: path)
+            .fetchAllowance(executable: executable, expectedAccountScope: expectedAccountScope, timeoutSecs: 15,
+                            arguments: ["app-server"])
+        guard let readings = CodexAllowanceEnvelopeDecoder.boundObservations(result, expectedAccountScope: expectedAccountScope)
+        else { throw CodexRustBridgeError.invalidOutput }
+        return readings
+    }
+
     /// Shared bounded subprocess reader for the two CLI metadata adapters.
     /// Callers supply fixed executable paths and arguments, not shell text.
     public static func readLocalJSON(
@@ -219,8 +239,9 @@ public struct CodexRustBridge {
             }
             if usesHostHomeForMetadata {
                 // Source these from the OS user, not ambient auth configuration.
-                environment["HOME"] = claudeConfigDirectoryOverride
-                    ?? FileManager.default.homeDirectoryForCurrentUser.path
+                // The provider config override is not a login home. A synthetic
+                // HOME prevents macOS CLI Keychain access for isolated profiles.
+                environment["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
                 environment["USER"] = NSUserName()
             }
             process.environment = environment

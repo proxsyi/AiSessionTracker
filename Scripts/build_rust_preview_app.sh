@@ -1,10 +1,20 @@
 #!/bin/bash
-# Builds the fixture-only "Session Tracker (Rust Preview)" bundle and stops.
-# It signs ad hoc, writes beside (never over) the real app's dist output, and
-# never starts what it built: the owner launches the bundle themselves.
+# Build a local, ad-hoc-signed preview without launching it.
+# Pass --live-dev for the separately identified, CLI-connected developer build.
+# Neither mode builds, installs, or publishes the production app.
 set -euo pipefail
 
 APP_NAME="Session Tracker (Rust Preview)"
+BUNDLE_ID="com.proxsyi.sessiontracker.rustpreview"
+LIVE_DEV=false
+if [[ "${1:-}" == "--live-dev" && "$#" == 1 ]]; then
+    LIVE_DEV=true
+    APP_NAME="Session Tracker Rust Dev"
+    BUNDLE_ID="${BUNDLE_ID}.menubardev.signin"
+elif [[ "$#" != 0 ]]; then
+    echo "Usage: $0 [--live-dev]" >&2
+    exit 2
+fi
 EXECUTABLE="CombinedSessionTrackerRustPreview"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
@@ -20,17 +30,39 @@ WORK_DIR="$(mktemp -d "${SCRATCH_ROOT}/rust-preview-build.XXXXXX")"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-swift build -c release --product "${EXECUTABLE}"
+if [[ "$LIVE_DEV" == true ]]; then
+    swift build --disable-automatic-resolution -c release --product "${EXECUTABLE}" \
+        -Xswiftc -DRUST_PREVIEW_DEVELOPMENT_WINDOW -Xswiftc -DRUST_PREVIEW_ENABLE_CODEX_SIGN_IN
+else
+    swift build --disable-automatic-resolution -c release --product "${EXECUTABLE}"
+fi
 
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE}"
 cp "Resources/RustPreviewInfo.plist" "${APP_DIR}/Contents/Info.plist"
 cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
+if [[ "$LIVE_DEV" == true ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_NAME" "$APP_DIR/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_NAME" "$APP_DIR/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :NSHumanReadableCopyright Local development build. Not a release." "$APP_DIR/Contents/Info.plist"
+    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-multi-account-menu --bin ais-codex-transport)
+    for helper in ais-claude-usage ais-multi-account-menu ais-codex-transport; do
+        install -m 755 "RustCore/target/release/$helper" "$APP_DIR/Contents/Resources/$helper"
+    done
+    mkdir "$WORK_DIR/claude-cli-build"
+    cp Scripts/claude-cli/{package.json,package-lock.json,read.mjs} "$WORK_DIR/claude-cli-build/"
+    (cd "$WORK_DIR/claude-cli-build" && npm ci --omit=optional --ignore-scripts --no-fund --no-audit &&
+        bun build ./read.mjs --compile --outfile "$APP_DIR/Contents/Resources/ais-claude-cli")
+    for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport; do
+        codesign --force --sign - "$APP_DIR/Contents/Resources/$helper"
+    done
+fi
 
 PLIST_EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_DIR}/Contents/Info.plist")"
 PLIST_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP_DIR}/Contents/Info.plist")"
 [[ "${PLIST_EXECUTABLE}" == "${EXECUTABLE}" ]] || { echo "ERROR: preview plist executable mismatch: ${PLIST_EXECUTABLE}" >&2; exit 1; }
-[[ "${PLIST_BUNDLE_ID}" == "com.proxsyi.sessiontracker.rustpreview" ]] || { echo "ERROR: preview bundle identifier mismatch: ${PLIST_BUNDLE_ID}" >&2; exit 1; }
+[[ "${PLIST_BUNDLE_ID}" == "$BUNDLE_ID" ]] || { echo "ERROR: preview bundle identifier mismatch: ${PLIST_BUNDLE_ID}" >&2; exit 1; }
 
 xattr -cr "${APP_DIR}"
 find "${APP_DIR}" -name "._*" -delete
@@ -60,5 +92,5 @@ if [[ "${verified}" != true ]]; then
 fi
 
 echo "Built (not launched): ${DIST_APP_DIR}"
-echo "Bundle ID: com.proxsyi.sessiontracker.rustpreview (fixture data only)"
+echo "Bundle ID: $BUNDLE_ID"
 echo "Launch it yourself from Finder when ready."

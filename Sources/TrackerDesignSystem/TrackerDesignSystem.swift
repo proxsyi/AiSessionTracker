@@ -572,6 +572,7 @@ public struct TrackerSettingsWindow<Content: View, Footer: View>: View {
     private let topLeadingInset: CGFloat
     private let frameWidth: CGFloat
     private let frameHeight: CGFloat
+    private let showsTabRail: Bool
     private let content: Content
     private let footer: Footer
 
@@ -583,6 +584,7 @@ public struct TrackerSettingsWindow<Content: View, Footer: View>: View {
         topLeadingInset: CGFloat,
         frameWidth: CGFloat,
         frameHeight: CGFloat,
+        showsTabRail: Bool = true,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footer: () -> Footer
     ) {
@@ -593,23 +595,25 @@ public struct TrackerSettingsWindow<Content: View, Footer: View>: View {
         self.topLeadingInset = topLeadingInset
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
+        self.showsTabRail = showsTabRail
         self.content = content()
         self.footer = footer()
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            TrackerSettingsTabRail(
-                selection: $selectedTab,
-                accent: accent,
-                secondary: secondary,
-                clearGlass: clearGlass
-            )
-            .padding(.leading, 8 + topLeadingInset)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-
-            Divider()
+            if showsTabRail {
+                TrackerSettingsTabRail(
+                    selection: $selectedTab,
+                    accent: accent,
+                    secondary: secondary,
+                    clearGlass: clearGlass
+                )
+                .padding(.leading, 8 + topLeadingInset)
+                .padding(.trailing, 8)
+                .padding(.vertical, 8)
+                Divider()
+            }
 
             ScrollView {
                 content.padding(20)

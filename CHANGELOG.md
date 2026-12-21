@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Rust developer preview
+
+- Enroll Claude and Codex profiles through the official CLIs. Keep each CLI profile and Tracker’s local records separate from existing sessions.
+- Show verified per-profile usage, session and weekly reset times, and the next-session countdown in the shared menu-bar dashboard.
+- Share the provider Settings layout, add click-to-copy for Codex sign-in codes, and document the opt-in local build.
+- This is not a release: same-provider multi-account acceptance and scheduled wake/ping handoff are not signed off.
+
 ## CLI Preview 0.2.0 beta 1 (2026-12-15)
 
 Source-only prerelease. Session Tracker 0.1.7 remains the current signed and notarized download.

@@ -1,0 +1,259 @@
+import AppKit
+import SwiftUI
+import TrackerDesignSystem
+
+@MainActor
+struct RustPreviewDashboardView: View {
+    @ObservedObject var model: RustPreviewAppModel
+    @State private var refreshedAt: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Session Tracker")
+                .font(.system(size: 14, weight: .semibold))
+
+            Picker("Provider", selection: $model.selectedProvider) {
+                ForEach(PreviewProvider.allCases) { provider in
+                    Text(provider.rawValue)
+                        .tag(provider)
+                        .accessibilityIdentifier("rust-preview-provider-tab-\(provider.rawValue.lowercased())")
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityIdentifier("rust-preview-provider-tabs")
+
+            if selectedProfiles.count > 3 {
+                ScrollView(.vertical) { selectedProviderContent }
+                    .frame(height: 280)
+            } else {
+                // Use intrinsic height for short lists so MenuBarExtra's
+                // initial fitting pass cannot collapse the account area.
+                selectedProviderContent
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            footer
+        }
+        .trackerGlassContainer(spacing: 12)
+        .padding(16)
+        .frame(width: 360, alignment: .topLeading)
+        .background(TrackerWindowGlassBackground(clearGlass: model.settingsFeature.prefersClearGlass).ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rust-preview-account-dashboard")
+    }
+
+    private var selectedAccountProvider: MultiAccountProvider {
+        model.selectedProvider == .claude ? .claude : .codex
+    }
+
+    private var selectedProfiles: [MultiAccountProfile] {
+        model.multiAccountStore.profiles(for: selectedAccountProvider)
+    }
+
+    private var selectedProviderContent: some View {
+        RustPreviewProviderDashboardCard(
+            provider: selectedAccountProvider,
+            profiles: selectedProfiles,
+            usage: model.profileUsage,
+            settings: model.accountDisplaySettings,
+            claudeHistory: model.claudeWeeklyHistory
+        )
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Button("Settings") { RustPreviewSettingsWindow.shared.show(model: model) }
+                .trackerGhostButton()
+                .accessibilityIdentifier("rust-preview-open-settings")
+            if let refreshedAt {
+                Text("Refreshed \(refreshedAt.formatted(date: .omitted, time: .shortened))")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("rust-preview-refresh-confirmation")
+            }
+            Spacer(minLength: 4)
+            Button(model.isRefreshingUsage ? "Refreshing…" : "Refresh") {
+                Task {
+                    await model.refreshProfileUsage()
+                    refreshedAt = .now
+                }
+            }
+            .disabled(model.isRefreshingUsage)
+            .trackerGhostButton()
+            .help("Refresh usage for signed-in accounts.")
+            .accessibilityIdentifier("rust-preview-refresh")
+            Button("Quit") { NSApplication.shared.terminate(nil) }
+                .trackerGhostButton()
+                .accessibilityIdentifier("rust-preview-quit")
+        }
+    }
+}
+
+@MainActor
+private struct RustPreviewProviderDashboardCard: View {
+    let provider: MultiAccountProvider
+    let profiles: [MultiAccountProfile]
+    let usage: [String: [MultiAccountReading]]
+    @ObservedObject var settings: RustPreviewAccountDisplaySettingsModel
+    @ObservedObject var claudeHistory: TrackerWeeklyHistoryStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if profiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No accounts added")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Add an account in Settings.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("rust-preview-empty-provider-\(provider.rawValue)")
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(profiles) { profile in
+                        RustPreviewAccountDashboardRow(
+                            profile: profile,
+                            readings: usage[profile.id] ?? [],
+                            displaySettings: settings.displaySettings(for: profile),
+                            claudeHistory: claudeHistory
+                        )
+                    }
+                }
+            }
+
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rust-preview-provider-card-\(provider.rawValue.lowercased())")
+    }
+}
+
+@MainActor
+private struct RustPreviewAccountDashboardRow: View {
+    let profile: MultiAccountProfile
+    let readings: [MultiAccountReading]
+    let displaySettings: AccountDisplaySettings
+
+    @ObservedObject var claudeHistory: TrackerWeeklyHistoryStore
+    @AppStorage(TrackerTerminalPreferences.claudeHistory, store: RustPreviewIdentity.appPreferences) private var recordWeekly = false
+    @AppStorage("claudeShowWeeklyTrend", store: RustPreviewIdentity.appPreferences) private var showTrend = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(profile.label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let statusLabel {
+                        Text(statusLabel)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                if displaySettings.showNextSession { nextSessionBadge }
+            }
+
+            if displaySettings.showSession || displaySettings.showWeekly {
+                HStack(alignment: .top, spacing: 12) {
+                    if displaySettings.showSession { metricCell(title: "Session · 5h", window: .fiveHour) }
+                    if displaySettings.showWeekly { metricCell(title: "Weekly · 7d", window: .weekly) }
+                }
+            }
+            if recordWeekly, showTrend, displaySettings.showWeekly, let key = RustPreviewAppModel.claudeHistoryKey(profile) {
+                TrackerWeeklyTrend(title: "Weekly trend",
+                    points: claudeHistory.points(for: key, since: Date().addingTimeInterval(-7 * 86_400)), color: .orange)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .trackerGlassPanel(cornerRadius: 13)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rust-preview-dashboard-account-row-\(profile.id)")
+    }
+
+    private var statusLabel: String? {
+        switch profile.authState {
+        case .stub: "Not connected"
+        case .signedOut: "Sign-in needed"
+        case .signedIn: nil
+        case .failed: "Sign-in failed"
+        }
+    }
+
+    private func metricCell(title: String, window: MultiAccountWindow) -> some View {
+        let reading = readings.first { $0.window == window }
+        return VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if let percent = reading?.usedPercent, percent.isFinite {
+                    Text("\(Int(min(max(percent, 0), 100).rounded()))%")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .accessibilityLabel("\(Int(min(max(percent, 0), 100).rounded()))% used")
+                    usageBar(percent: percent, window: window)
+                } else {
+                    Text("—  Unavailable")
+                        .font(.system(size: 10))
+                        .accessibilityLabel("Usage unavailable")
+                    usageBar(percent: nil, window: window)
+                }
+                if let timestamp = reading?.resetsAtUnix {
+                    let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+                    let detail = date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+                    Text("Resets \(detail)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(date.formatted(date: .complete, time: .shortened))
+                        .accessibilityLabel("\(window.displayName) resets \(detail)")
+                } else {
+                    Text("Reset unavailable")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading)
+            .accessibilityIdentifier("rust-preview-metric-\(title.lowercased().replacingOccurrences(of: " ", with: "-") )")
+    }
+
+    private func usageBar(percent: Double?, window: MultiAccountWindow) -> some View {
+        let fraction = CGFloat(min(max(percent ?? 0, 0), 100) / 100)
+        let fill = window == .fiveHour
+            ? Color(red: 0.29, green: 0.89, blue: 0.64)
+            : Color(red: 1.00, green: 0.82, blue: 0.36)
+        return GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.32))
+                if fraction > 0 {
+                    Capsule().fill(fill).frame(width: geometry.size.width * fraction)
+                }
+            }
+        }
+        .frame(height: 4)
+        .accessibilityHidden(true)
+    }
+
+    private var nextSessionBadge: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text("NEXT SESSION")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+            if let timestamp = readings.first(where: { $0.window == .fiveHour })?.resetsAtUnix {
+                Text(Date(timeIntervalSince1970: TimeInterval(timestamp)), style: .relative)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            } else {
+                Text("No reset")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Next session unavailable")
+            }
+        }
+        .accessibilityIdentifier("rust-preview-next-session")
+    }
+}

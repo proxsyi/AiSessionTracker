@@ -22,14 +22,14 @@ import TrackerDesignSystem
 
 // MARK: - Models
 
-enum MultiAccountProvider: String, CaseIterable, Identifiable, Codable {
+enum MultiAccountProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case claude, codex
 
     var id: String { rawValue }
     var displayName: String { self == .claude ? "Claude" : "Codex" }
 }
 
-enum MultiAccountAuthState: String, Codable {
+enum MultiAccountAuthState: String, Codable, Sendable {
     case stub, signedOut, signedIn, failed
 
     var displayName: String {
@@ -47,7 +47,7 @@ enum MultiAccountAuthState: String, Codable {
 /// `workspaceDisplayName` is a human label only, shown to the user but
 /// never trusted to merge two accounts — matching
 /// `ai_session_tracker_core::accounts::AccountIdentity`.
-struct MultiAccountProfile: Identifiable, Equatable, Codable {
+struct MultiAccountProfile: Identifiable, Equatable, Codable, Sendable {
     var id: String
     var provider: MultiAccountProvider
     var label: String
@@ -83,13 +83,13 @@ enum MultiAccountMenuSelection: Equatable, Hashable {
     }
 }
 
-enum MultiAccountWindow: String {
+enum MultiAccountWindow: String, Sendable {
     case fiveHour, weekly
 
     var displayName: String { self == .fiveHour ? "Five-hour" : "Weekly" }
 }
 
-struct MultiAccountReading {
+struct MultiAccountReading: Sendable {
     var accountId: String
     var window: MultiAccountWindow
     var scope: String
@@ -99,7 +99,7 @@ struct MultiAccountReading {
     var freshness: Freshness
     var refreshFailed: Bool
 
-    enum Freshness: String { case fresh, stale, unknown }
+    enum Freshness: String, Sendable { case fresh, stale, unknown }
 }
 
 struct MultiAccountWindowValue: Equatable {
@@ -456,11 +456,11 @@ struct MultiAccountMenuBridge {
     /// `--fixture-menu` mode is ever backed by anything beyond fixtures.
     static let defaultTimeout: TimeInterval = 5
 
-    /// Locate the repository root by walking up from a source file path
-    /// until `Package.swift` is found, then the debug build of the named
-    /// Rust binary. Dev-only: this preview never ships, so the binary is
-    /// never bundled or signed.
+    /// Prefer signed helpers packaged with a dev app. Tests and standalone
+    /// development binaries can fall back to the checkout’s debug helpers.
     static func defaultHelperURL(name: String = "ais-multi-account-menu", from filePath: String = #filePath) -> URL {
+        if let bundled = Bundle.main.url(forResource: name, withExtension: nil),
+           FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
         var url = URL(fileURLWithPath: filePath)
         while url.pathComponents.count > 1 {
             url.deleteLastPathComponent()
@@ -819,27 +819,28 @@ private struct PendingAmbiguousProfileAdd: Identifiable {
     var id: String { profile.id }
 }
 
+@MainActor
 struct MultiAccountMenuSection: View {
     @State private var provider: MultiAccountProvider
     @Binding var store: MultiAccountStore
+    @ObservedObject var accountDisplaySettings: RustPreviewAccountDisplaySettingsModel
     @State private var fiveHour: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var weekly: [MultiAccountProvider: MultiAccountWindowResult] = [:]
     @State private var loadError: String?
-    /// Set by the most recent add/rename/remove/reorder/select/migrate attempt,
-    /// whether it failed at the process boundary (helper missing, timed
-    /// out, bad output) or was an expected domain rejection (`ok ==
-    /// false`, e.g. duplicate id, unknown profile, schema mismatch).
-    /// Cleared on the next attempt, success or failure, so it never
-    /// shows a stale message after a later action.
+    /// Set by the most recent add/rename/remove/reorder/select attempt.
     @State private var mutationError: String?
     @State private var newProfileLabel: String = ""
-    @State private var newProfileEmail: String = ""
+    @State private var showingAddProfile = false
+    @State private var isAddingProfile = false
+    @State private var accountNameDrafts: [String: String] = [:]
     @State private var pendingAmbiguousProfileAdd: PendingAmbiguousProfileAdd?
     let bridge: MultiAccountMenuBridge
     let storeFile: MultiAccountStoreFile
     private let providers: [MultiAccountProvider]
     private let presentation: MultiAccountMenuPresentation
     private let clearGlass: Bool
+    private let onSignIn: ((String) -> Void)?
+    private let onEnroll: ((String) -> Void)?
 
     init(
         bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
@@ -847,15 +848,23 @@ struct MultiAccountMenuSection: View {
         store: Binding<MultiAccountStore>,
         providers: [MultiAccountProvider] = MultiAccountProvider.allCases,
         presentation: MultiAccountMenuPresentation = .menu,
-        clearGlass: Bool = true
+        clearGlass: Bool = true,
+        accountDisplaySettings: RustPreviewAccountDisplaySettingsModel? = nil,
+        onSignIn: ((String) -> Void)? = nil,
+        onEnroll: ((String) -> Void)? = nil
     ) {
         self.bridge = bridge
         self.storeFile = storeFile
         self.providers = providers.isEmpty ? MultiAccountProvider.allCases : providers
         self.presentation = presentation
         self.clearGlass = clearGlass
+        self.onSignIn = onSignIn
+        self.onEnroll = onEnroll
         self._provider = State(initialValue: providers.first ?? .claude)
         self._store = store
+        self._accountDisplaySettings = ObservedObject(
+            wrappedValue: accountDisplaySettings ?? RustPreviewAccountDisplaySettingsModel()
+        )
     }
 
     private var accounts: [MultiAccountProfile] { store.profiles(for: provider) }
@@ -890,7 +899,6 @@ struct MultiAccountMenuSection: View {
                     }
 
                     accountPicker
-                    migrationRow
                     addProfileRow
                     identityReviewPanel
 
@@ -910,80 +918,217 @@ struct MultiAccountMenuSection: View {
     }
 
     private var settingsPresentation: some View {
-        TrackerSettingsSection("Codex accounts") {
+        TrackerSettingsSection("\(provider.displayName) accounts") {
             VStack(alignment: .leading, spacing: 10) {
                 TrackerSettingsCaption(
-                    "Fixture profiles only. Sign-in, network access, and Keychain are disabled in this preview."
+                    "Accounts appear on the dashboard in this order."
                 )
 
+                sharedDisplaySettingsPanel
+
                 if accounts.isEmpty {
-                    TrackerSettingsCaption("No Codex profiles yet.")
+                    TrackerSettingsCaption("No \(provider.displayName) profiles yet.")
                 } else {
                     ForEach(accounts) { profile in
                         settingsAccountRow(profile)
                     }
                 }
 
-                if !accounts.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TrackerSettingsFieldLabel("Usage account")
-                        accountPicker
-                    }
+                Button("Add Profile…") {
+                    newProfileLabel = ""
+                    pendingAmbiguousProfileAdd = nil
+                    mutationError = nil
+                    showingAddProfile = true
                 }
+                .trackerPrimaryButton(accent: provider == .claude ? Color(red: 0.90, green: 0.39, blue: 0.27) : Color(red: 0.06, green: 0.58, blue: 0.40))
+                .accessibilityIdentifier("rust-preview-add-profile-\(provider.rawValue)")
+                .sheet(isPresented: $showingAddProfile) { addProfileSheet }
 
-                HStack(spacing: 8) {
-                    TextField("Codex profile name", text: $newProfileLabel)
-                        .textFieldStyle(.plain)
-                        .modifier(TrackerGlassField(clearGlass: clearGlass))
-                    Button("Add profile") { Task { await addProfile(signedIn: false) } }
-                        .trackerPrimaryButton(accent: Color(red: 0.06, green: 0.58, blue: 0.40))
-                        .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                identityReviewPanel
-
-                if let mutationError {
+                if let mutationError, !showingAddProfile {
                     Text(mutationError).foregroundColor(.red).font(.system(size: 11))
+                }
+                if let persistenceError = accountDisplaySettings.persistenceError {
+                    TrackerSettingsCaption(persistenceError)
                 }
             }
         }
     }
 
+    private var addProfileSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add \(provider.displayName) Profile").font(.headline)
+            if pendingAmbiguousProfileAdd != nil {
+                identityReviewPanel
+            } else {
+                TextField("Account name", text: $newProfileLabel)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("rust-preview-add-profile-label-\(provider.rawValue)")
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { showingAddProfile = false }
+                        .keyboardShortcut(.cancelAction)
+                    Button(onEnroll == nil ? "Add Profile" : "Continue to Sign In") { Task { await addProfile() } }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(newProfileLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("rust-preview-submit-profile")
+                }
+            }
+            if let mutationError {
+                Text(mutationError).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .disabled(isAddingProfile)
+        .interactiveDismissDisabled(isAddingProfile)
+    }
+
+    private var sharedDisplaySettingsPanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            TrackerSettingsFieldLabel("Shared display settings")
+            HStack(spacing: 0) {
+                sharedDisplayTile("Session", detail: "5 hours", keyPath: \.showSession)
+                Divider().frame(height: 36).padding(.horizontal, 4)
+                sharedDisplayTile("Weekly", detail: "7 days", keyPath: \.showWeekly)
+                Divider().frame(height: 36).padding(.horizontal, 4)
+                sharedDisplayTile("Next Session", detail: "Reset time", keyPath: \.showNextSession)
+            }
+            .padding(.vertical, 7)
+            .trackerGlassPanel(cornerRadius: 11, clearGlass: clearGlass)
+            .disabled(accountDisplaySettings.persistenceError != nil)
+            TrackerSettingsCaption("Applies to \(provider.displayName) profiles using Shared.")
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("rust-preview-shared-display-settings-\(provider.rawValue)")
+    }
+
+    private func sharedDisplayTile(
+        _ title: String, detail: String, keyPath: WritableKeyPath<AccountDisplaySettings, Bool>
+    ) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1).accessibilityHidden(true)
+            Text(detail).font(.system(size: 9)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Toggle(title, isOn: displayBinding(for: nil, keyPath: keyPath))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .accessibilityLabel("Show \(title)")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private func settingsAccountRow(_ profile: MultiAccountProfile) -> some View {
         let index = accounts.firstIndex(where: { $0.id == profile.id }) ?? 0
-        return HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(profile.label).font(.system(size: 12, weight: .medium))
-                TrackerSettingsCaption("Fixture profile · \(profile.authState.displayName)")
-            }
-            Spacer(minLength: 4)
-            Button {
-                Task { await moveProfile(profile.id, by: -1) }
-            } label: {
-                Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
-            }
-            .help("Move account up")
-            .accessibilityLabel("Move \(profile.label) up")
-            .accessibilityHint("Moves this account closer to the top of the list.")
-            .accessibilityIdentifier("rust-preview-codex-profile-move-up-\(profile.id)")
-            .disabled(index == 0)
-            .trackerGhostButton()
-
-            Button {
-                Task { await moveProfile(profile.id, by: 1) }
-            } label: {
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-            }
-            .help("Move account down")
-            .accessibilityLabel("Move \(profile.label) down")
-            .accessibilityHint("Moves this account farther from the top of the list.")
-            .accessibilityIdentifier("rust-preview-codex-profile-move-down-\(profile.id)")
-            .disabled(index == accounts.count - 1)
-            .trackerGhostButton()
-
-            Button("Remove") { Task { await removeProfile(profile.id) } }
+        let scope = accountDisplaySettings.scope(forProfileID: profile.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("Account name", text: accountNameBinding(for: profile))
+                    .textFieldStyle(.plain)
+                    .modifier(TrackerGlassField(clearGlass: clearGlass))
+                    .accessibilityIdentifier("rust-preview-account-name-\(profile.id)")
+                Button("Save name") {
+                    Task { await renameProfile(profile.id, newLabel: accountNameDrafts[profile.id] ?? profile.label) }
+                }
                 .trackerGhostButton()
+                .disabled((accountNameDrafts[profile.id] ?? profile.label).trimmingCharacters(in: .whitespaces).isEmpty
+                          || (accountNameDrafts[profile.id] ?? profile.label) == profile.label)
+                .accessibilityIdentifier("rust-preview-rename-profile-\(profile.id)")
+                Button {
+                    Task { await moveProfile(profile.id, by: -1) }
+                } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+                }
+                .help("Move account up")
+                .accessibilityLabel("Move \(profile.label) up")
+                .accessibilityIdentifier("rust-preview-profile-move-up-\(profile.id)")
+                .disabled(index == 0)
+                .trackerGhostButton()
+                Button {
+                    Task { await moveProfile(profile.id, by: 1) }
+                } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                }
+                .help("Move account down")
+                .accessibilityLabel("Move \(profile.label) down")
+                .accessibilityIdentifier("rust-preview-profile-move-down-\(profile.id)")
+                .disabled(index == accounts.count - 1)
+                .trackerGhostButton()
+                Button("Remove") { Task { await removeProfile(profile.id) } }
+                    .trackerGhostButton()
+            }
+
+            HStack {
+                TrackerSettingsCaption("These settings apply only to this account.")
+                Spacer(minLength: 4)
+                Button(profile.authState == .signedIn ? "Sign In Again" : "Sign In") { onSignIn?(profile.id) }
+                    .trackerGhostButton()
+                    .disabled(onSignIn == nil)
+                    .help(onSignIn == nil ? "Sign-in unavailable" : "Sign in to this account")
+                    .accessibilityIdentifier("rust-preview-profile-sign-in-\(profile.id)")
+            }
+            Picker("Display settings scope", selection: scopeBinding(for: profile)) {
+                Text("Shared").tag(AccountSettingsScope.shared)
+                Text("Custom").tag(AccountSettingsScope.custom)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("rust-preview-account-settings-scope-\(profile.id)")
+
+            if scope == .custom {
+                displaySettingsToggles(for: profile)
+                    .padding(.leading, 10)
+                    .accessibilityIdentifier("rust-preview-custom-display-settings-\(profile.id)")
+            }
         }
-        .accessibilityIdentifier("rust-preview-codex-profile-\(profile.id)")
+        .padding(10)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func displaySettingsToggles(for profile: MultiAccountProfile?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Show session · 5h", isOn: displayBinding(for: profile, keyPath: \.showSession))
+            Toggle("Show weekly · 7d", isOn: displayBinding(for: profile, keyPath: \.showWeekly))
+            Toggle("Show next session", isOn: displayBinding(for: profile, keyPath: \.showNextSession))
+        }
+        .toggleStyle(.switch)
+        .disabled(accountDisplaySettings.persistenceError != nil)
+    }
+
+    private func displayBinding(
+        for profile: MultiAccountProfile?,
+        keyPath: WritableKeyPath<AccountDisplaySettings, Bool>
+    ) -> Binding<Bool> {
+        Binding(
+            get: {
+                let current = profile.map { accountDisplaySettings.displaySettings(for: $0) }
+                    ?? accountDisplaySettings.sharedSettings(for: provider)
+                return current[keyPath: keyPath]
+            },
+            set: { newValue in
+                var current = profile.map { accountDisplaySettings.displaySettings(for: $0) }
+                    ?? accountDisplaySettings.sharedSettings(for: provider)
+                current[keyPath: keyPath] = newValue
+                if let profile {
+                    accountDisplaySettings.setCustomSettings(current, forProfileID: profile.id)
+                } else {
+                    accountDisplaySettings.setSharedSettings(current, for: provider)
+                }
+            }
+        )
+    }
+
+    private func scopeBinding(for profile: MultiAccountProfile) -> Binding<AccountSettingsScope> {
+        Binding(
+            get: { accountDisplaySettings.scope(forProfileID: profile.id) },
+            set: { accountDisplaySettings.setScope($0, for: profile) }
+        )
+    }
+
+    private func accountNameBinding(for profile: MultiAccountProfile) -> Binding<String> {
+        Binding(
+            get: { accountNameDrafts[profile.id] ?? profile.label },
+            set: { accountNameDrafts[profile.id] = $0 }
+        )
     }
 
     private var accountPickerSelection: Binding<String> {
@@ -1014,33 +1159,15 @@ struct MultiAccountMenuSection: View {
         }
     }
 
-    @ViewBuilder
-    private var migrationRow: some View {
-        if store.hasMigrated(provider) {
-            Text("Legacy single-account settings already migrated.")
-                .font(.system(size: 10)).foregroundColor(.secondary)
-        } else {
-            Button("Migrate legacy single-account settings") {
-                Task { await migrateLegacy() }
-            }
-            .font(.system(size: 11))
-        }
-    }
-
     private var addProfileRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                TextField("Label", text: $newProfileLabel)
+                TextField("Account name", text: $newProfileLabel)
                     .textFieldStyle(.roundedBorder).font(.system(size: 11))
-                    .accessibilityIdentifier("rust-preview-add-profile-label")
-                TextField("Email (optional)", text: $newProfileEmail)
-                    .textFieldStyle(.roundedBorder).font(.system(size: 11))
-                    .accessibilityIdentifier("rust-preview-add-profile-email")
-                Button("Add") { Task { await addProfile(signedIn: true) } }.font(.system(size: 11))
+                    .accessibilityIdentifier("rust-preview-add-profile-label-\(provider.rawValue)")
+                Button("Add profile") { Task { await addProfile() } }.font(.system(size: 11))
                     .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityIdentifier("rust-preview-add-profile")
-                Button("Add stub") { Task { await addProfile(signedIn: false) } }.font(.system(size: 11))
-                    .disabled(newProfileLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityIdentifier("rust-preview-add-profile-\(provider.rawValue)")
             }
             ForEach(accounts) { profile in
                 HStack(spacing: 6) {
@@ -1155,23 +1282,33 @@ struct MultiAccountMenuSection: View {
         await applyMutation(.setSelection(provider: provider, tag: tag), label: "Selection")
     }
 
-    private func migrateLegacy() async {
-        let op = MultiAccountStoreOperation.migrateOnce(
-            provider: provider, email: "owner@example.com", workspaceDisplayName: nil,
-            scheduleOwner: "\(provider.rawValue)-legacy-schedule", signedIn: true
-        )
-        await applyMutation(op, label: "Migration")
+    private func renameProfile(_ id: String, newLabel: String) async {
+        let label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return }
+        await applyMutation(.renameProfile(id: id, newLabel: label), label: "Rename account")
+        if store.profiles.first(where: { $0.id == id })?.label == label {
+            accountNameDrafts[id] = nil
+        }
     }
 
-    private func addProfile(signedIn: Bool) async {
-        let label = newProfileLabel.trimmingCharacters(in: .whitespaces)
+    private func addProfile() async {
+        guard !isAddingProfile else { return }
+        isAddingProfile = true
+        defer { isAddingProfile = false }
+        let label = newProfileLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { return }
-        let id = "\(provider.rawValue):\(UUID().uuidString.prefix(8))"
+        if let onEnroll {
+            newProfileLabel = ""
+            showingAddProfile = false
+            onEnroll(label)
+            return
+        }
+        let id = "\(provider.rawValue):\(UUID().uuidString.lowercased())"
         let profile = MultiAccountProfile(
             id: id, provider: provider, label: label,
-            email: newProfileEmail.isEmpty ? nil : newProfileEmail,
+            email: nil,
             workspaceId: nil, workspaceDisplayName: nil,
-            authState: signedIn ? .signedIn : .signedOut,
+            authState: .signedOut,
             scheduleOwner: "\(id)-schedule", lastRefreshUnix: nil, lastRefreshFailed: false
         )
         pendingAmbiguousProfileAdd = nil
@@ -1193,14 +1330,16 @@ struct MultiAccountMenuSection: View {
             try persist(nextStore)
             mutationError = nil
             newProfileLabel = ""
-            newProfileEmail = ""
+            showingAddProfile = false
         } catch {
             mutationError = "Add account failed: \(error)"
         }
     }
 
     private func confirmAmbiguousProfileAdd() async {
-        guard let pending = pendingAmbiguousProfileAdd else { return }
+        guard !isAddingProfile, let pending = pendingAmbiguousProfileAdd else { return }
+        isAddingProfile = true
+        defer { isAddingProfile = false }
         mutationError = nil
         do {
             let result = try await bridge.applyStoreOperation(
@@ -1225,7 +1364,7 @@ struct MultiAccountMenuSection: View {
             pendingAmbiguousProfileAdd = nil
             mutationError = nil
             newProfileLabel = ""
-            newProfileEmail = ""
+            showingAddProfile = false
         } catch {
             mutationError = "Add account failed: \(error)"
         }
@@ -1233,6 +1372,9 @@ struct MultiAccountMenuSection: View {
 
     private func removeProfile(_ id: String) async {
         await applyMutation(.removeProfile(id: id), label: "Remove account")
+        guard !store.profiles.contains(where: { $0.id == id }) else { return }
+        accountDisplaySettings.removeProfile(id)
+        accountNameDrafts.removeValue(forKey: id)
     }
 
     private func moveProfile(_ id: String, by offset: Int) async {

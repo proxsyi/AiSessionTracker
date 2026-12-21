@@ -51,7 +51,7 @@ struct ClaudeCLIUsageReader {
                 result.append(contentsOf: failedReadings(for: profile))
                 continue
             }
-            guard snapshot.accountScope == providerAccountId else {
+            guard snapshot.accountScope == providerAccountId || "claude:\(snapshot.accountScope)" == providerAccountId else {
                 result.append(contentsOf: failedReadings(for: profile))
                 continue
             }
@@ -74,7 +74,7 @@ struct ClaudeCLIUsageReader {
             throw ClaudeCLIUsageReaderError.unavailable
         }
         let snapshot = try await readSnapshot(configDirectory: configDirectory)
-        guard snapshot.accountScope == providerAccountId else {
+        guard snapshot.accountScope == providerAccountId || "claude:\(snapshot.accountScope)" == providerAccountId else {
             throw ClaudeCLIUsageReaderError.profileMismatch
         }
         return makeReadings(snapshot.usage, accountID: profile.id, now: now)
@@ -95,7 +95,6 @@ struct ClaudeCLIUsageReader {
         var environment: [String: String] = [:]
         if let configDirectory {
             environment["CLAUDE_CONFIG_DIR"] = configDirectory
-            environment["HOME"] = configDirectory
         }
         if let temporaryDirectory { environment["TMPDIR"] = temporaryDirectory }
         let usageIdentity: [String: Any]
@@ -232,8 +231,12 @@ struct ClaudeCLIUsageReader {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let year = calendar.component(.year, from: now)
-        formatter.dateFormat = "yyyy MMM d 'at' h a"
-        guard let base = formatter.date(from: "\(year) \(normalized)") else { return nil }
+        // Claude reports minute-precision resets as well as whole hours.
+        let formats = ["yyyy MMM d 'at' h:mm a", "yyyy MMM d 'at' h a"]
+        guard let base = formats.lazy.compactMap({ format -> Date? in
+            formatter.dateFormat = format
+            return formatter.date(from: "\(year) \(normalized)")
+        }).first else { return nil }
         if base > now { return base }
 
         let nowMonth = calendar.component(.month, from: now)

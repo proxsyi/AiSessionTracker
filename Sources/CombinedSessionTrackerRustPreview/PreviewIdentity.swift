@@ -16,6 +16,12 @@ enum RustPreviewIdentity {
     static let menuBarTitle = "Session Tracker (Rust Preview)"
     static let menuBarSymbolName = "chart.bar.fill"
 
+    static var appPreferences: UserDefaults {
+        let id = Bundle.main.bundleIdentifier ?? bundleIdentifier
+        let allowed = [bundleIdentifier, bundleIdentifier + ".menubardev.signin"]
+        return UserDefaults(suiteName: (allowed.contains(id) ? id : bundleIdentifier) + ".preferences") ?? defaults()
+    }
+
     enum IsolatedDefaultsError: Error {
         case suiteUnavailable(String)
     }

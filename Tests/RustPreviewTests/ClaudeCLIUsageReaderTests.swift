@@ -199,7 +199,7 @@ final class ClaudeCLIUsageReaderTests: XCTestCase {
                         return [:]
                     }
                     configDirectories.append(directory)
-                    XCTAssertEqual(environment["HOME"], directory)
+                    XCTAssertNil(environment["HOME"], "the isolated config directory must not replace the macOS login home")
                     let scope = directory == "/profiles/claude:local-a" ? scopeA : scopeB
                     return [
                         "schema": 1,

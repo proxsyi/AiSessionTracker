@@ -6,11 +6,11 @@ import Foundation
 /// `nil` when the provider omitted it — missing data is never filled
 /// with a guess, and stale readings are distinguished by callers via
 /// `observedAtUnix`, not silently rewritten here.
-struct CodexAllowanceReading: Equatable {
-    let window: String
-    let remainingPercent: Double
-    let resetsAtUnix: Int64?
-    let observedAtUnix: Int64
+public struct CodexAllowanceReading: Equatable, Sendable {
+    public let window: String
+    public let remainingPercent: Double
+    public let resetsAtUnix: Int64?
+    public let observedAtUnix: Int64
 }
 
 /// Envelope outcome kept deliberately separate: only `.bound` snapshots

@@ -20,6 +20,8 @@
 	<string>0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Fixture-only preview. Not a release.</string>
 </dict>

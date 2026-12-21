@@ -4,20 +4,14 @@ import Foundation
 enum PreviewProvider: String, CaseIterable, Identifiable {
     case claude = "Claude"
     case codex = "Codex"
-    case chatGPT = "ChatGPT"
 
     var id: String { rawValue }
 
-    /// Claude and Codex have real multi-account identity/combine
-    /// support (`MultiAccountProvider`); ChatGPT does not — it is
-    /// manual-ping-only with no five-hour window, out of scope for the
-    /// multi-account work. `nil` here is what keeps ChatGPT's display
-    /// on the single-provider fixture path unconditionally.
+    /// Both supported preview providers have multi-account display.
     var multiAccountProvider: MultiAccountProvider? {
         switch self {
         case .claude: return .claude
         case .codex: return .codex
-        case .chatGPT: return nil
         }
     }
 }
@@ -42,21 +36,20 @@ struct PreviewProviderUsage: Equatable {
 /// compiled-in fixtures, so no conforming type here opens a connection.
 /// `FixtureUsageSource` is the sole conformer.
 protocol PreviewUsageSource {
-    func usage(for provider: PreviewProvider, scenario: PreviewScenario) throws -> PreviewProviderUsage
+    func usage(for provider: PreviewProvider) throws -> PreviewProviderUsage
 }
 
 struct FixtureUsageSource: PreviewUsageSource {
-    func usage(for provider: PreviewProvider, scenario: PreviewScenario) throws -> PreviewProviderUsage {
+    func usage(for provider: PreviewProvider) throws -> PreviewProviderUsage {
         switch provider {
-        case .claude: return claude(scenario)
-        case .codex: return try codex(scenario)
-        case .chatGPT: return chatGPT(scenario)
+        case .claude: return claude()
+        case .codex: return try codex()
         }
     }
 
-    private func claude(_ scenario: PreviewScenario) -> PreviewProviderUsage {
-        let fixture = scenario.claude
-        let now = scenario.nowUnix
+    private func claude() -> PreviewProviderUsage {
+        let fixture = PreviewFixtures.claude
+        let now = PreviewFixtures.nowUnix
         return PreviewProviderUsage(
             provider: .claude, plan: "\(fixture.plan) account",
             meters: [
@@ -69,20 +62,10 @@ struct FixtureUsageSource: PreviewUsageSource {
         )
     }
 
-    private func chatGPT(_ scenario: PreviewScenario) -> PreviewProviderUsage {
-        let fixture = scenario.chatGPT
-        return PreviewProviderUsage(
-            provider: .chatGPT, plan: "\(fixture.plan) account",
-            meters: [PreviewMeter(id: "chatgpt-messages", title: "Messages", percent: fixture.messagePercent,
-                                  detail: nil, source: "fixture")],
-            notes: ["ChatGPT supports manual pings only and has no five-hour window."]
-        )
-    }
-
     /// Codex runs the harness's own per-field merge, so every number shown
     /// here carries the source that supplied it (`rust` or `web`).
-    private func codex(_ scenario: PreviewScenario) throws -> PreviewProviderUsage {
-        let fixture = try scenario.codexFixture()
+    private func codex() throws -> PreviewProviderUsage {
+        let fixture = try PreviewFixtures.codexFixture()
         let now = Date(timeIntervalSince1970: TimeInterval(fixture.nowUnix))
 
         let readings = fixture.rust.readings.compactMap { reading -> CodexRustReading? in

@@ -1,35 +1,374 @@
+import AppKit
 import GPTTrackerFeature
+import ServiceManagement
 import SwiftUI
 import TrackerDesignSystem
 
-/// The standalone preview uses the same Codex Settings shell as the released
-/// app, with fixture-only account management injected into General.
+/// The preview keeps the shared Settings shell but manages Claude and Codex
+/// profiles separately, with shared or per-account display preferences.
 @MainActor
 struct RustPreviewSettingsView: View {
     @ObservedObject var model: RustPreviewAppModel
     @State private var selectedTab: TrackerSettingsTab = .general
+    @State private var selectedSection: Section = .claude
+    @State private var menuBarSettingsOpen = false
+
+    @AppStorage("menuIcon", store: RustPreviewIdentity.appPreferences) private var menuIcon = true
+    @AppStorage("menuClaude", store: RustPreviewIdentity.appPreferences) private var menuClaude = true
+    @AppStorage("menuCodex", store: RustPreviewIdentity.appPreferences) private var menuCodex = true
+    @AppStorage("menuClaudeWindow", store: RustPreviewIdentity.appPreferences) private var menuClaudeWindow = "session"
+    @AppStorage("menuCodexWindow", store: RustPreviewIdentity.appPreferences) private var menuCodexWindow = "weekly"
+    @AppStorage("menuClaudeProfile", store: RustPreviewIdentity.appPreferences) private var menuClaudeProfile = ""
+    @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var menuCodexProfile = ""
+    @State private var loginItemStatus: SMAppService.Status = .notRegistered
+    @State private var loginItemError: String?
+    @State private var wakeStatus = "Checking…"
+    @State private var checkingWake = false
+
+    private enum Section: String, CaseIterable, Identifiable {
+        case system = "System", claude = "Claude", codex = "Codex"
+        var id: Self { self }
+        var icon: String {
+            switch self {
+            case .system: "gearshape"
+            case .claude: "sparkle"
+            case .codex: "chevron.left.forwardslash.chevron.right"
+            }
+        }
+        var accent: Color {
+            switch self {
+            case .system: Color(red: 0.39, green: 0.70, blue: 0.98)
+            case .claude: Color(red: 0.97, green: 0.60, blue: 0.44)
+            case .codex: Color(red: 0.32, green: 0.84, blue: 0.64)
+            }
+        }
+    }
 
     var body: some View {
-        GPTCombinedSettingsContent(
-            feature: model.settingsFeature,
+        VStack(spacing: 0) {
+            settingsNavigation
+
+            switch selectedSection {
+            case .system:
+                systemContent
+            case .claude:
+                providerSettings(.claude)
+            case .codex:
+                providerSettings(.codex)
+            }
+        }
+        .frame(width: 500, height: 700)
+        .background(TrackerWindowGlassBackground(clearGlass: settingsGlass).ignoresSafeArea())
+        .defaultAppStorage(Self.fixtureDefaults)
+        .onDisappear {
+            model.cancelCodexLogin()
+            model.cancelClaudeLogin()
+        }
+    }
+
+    private var settingsNavigation: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 3) {
+                ForEach(Section.allCases) { section in
+                    let selected = selectedSection == section
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { selectedSection = section }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: section.icon)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(selected ? section.accent : Color.secondary)
+                            Text(section.rawValue)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background {
+                            if selected {
+                                Capsule().fill(section.accent.opacity(0.17))
+                                    .overlay(Capsule().strokeBorder(section.accent.opacity(0.34), lineWidth: 0.75))
+                            }
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("rust-preview-settings-service-\(section.rawValue.lowercased())")
+                }
+            }
+            .padding(4)
+            .trackerGlassPanel(cornerRadius: 20, clearGlass: settingsGlass)
+
+            Button {
+                menuBarSettingsOpen.toggle()
+            } label: {
+                Label("Menu Bar", systemImage: "menubar.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 13)
+                    .frame(height: 38)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .trackerGlassPanel(cornerRadius: 20, clearGlass: settingsGlass)
+            .accessibilityIdentifier("rust-preview-settings-menu-bar")
+            .popover(isPresented: $menuBarSettingsOpen, arrowEdge: .bottom) {
+                menuBarContent
+            }
+        }
+        .trackerGlassContainer(spacing: 8)
+        .padding(.horizontal, 17)
+        .frame(width: 500, height: 56)
+    }
+
+    private func providerSettings(_ provider: MultiAccountProvider) -> some View {
+        let isClaude = provider == .claude
+        let adapter: GPTTerminalSettingsProvider? = isClaude ? GPTTerminalSettingsProvider(
+            name: "Claude", accent: Color(red: 0.73, green: 0.36, blue: 0.25),
+            sessionVisible: sharedDisplay(provider, \.showSession),
+            weeklyVisible: sharedDisplay(provider, \.showWeekly),
+            nextVisible: sharedDisplay(provider, \.showNextSession),
+            alerts: previewPreference(TrackerTerminalPreferences.claudeAlerts),
+            recordWeekly: previewPreference(TrackerTerminalPreferences.claudeHistory),
+            showTrend: previewPreference("claudeShowWeeklyTrend", default: true),
+            pingAlerts: ["claudePingFailure", "claudeSessionAvailable", "claudePingStarted", "claudePingSucceeded"]
+                .map { previewPreference($0, default: true) },
+            serviceOutage: previewPreference("claudeOutageAlerts", default: true),
+            serviceDegraded: previewPreference("claudeDegradedAlerts", default: true),
+            clearHistory: { model.claudeWeeklyHistory.clear() },
+            refreshDisabled: model.isRefreshingUsage || !model.multiAccountStore.profiles(for: provider).contains { $0.authState == .signedIn },
+            refresh: { Task { await model.refreshProfileUsage() } },
+            close: { RustPreviewSettingsWindow.shared.close() }
+        ) : nil
+        return GPTCombinedSettingsContent(
+            feature: isClaude ? model.claudeSettingsFeature : model.settingsFeature,
             tab: .codex,
             topLeadingInset: 0,
+            onOpenSystemSettings: { selectedSection = .system },
             selectedTab: $selectedTab,
-            accountProviderLabel: "Codex",
-            additionalGeneralContent: AnyView(
-                VStack(alignment: .leading, spacing: 12) {
-                    RustPreviewMultiAccountSettingsSection(
-                        feature: model.settingsFeature,
-                        store: $model.multiAccountStore,
-                        bridge: model.multiAccountBridge,
-                        storeFile: model.multiAccountStoreFile
-                    )
-                    RustPreviewCodexLoginSettingsSection(model: model)
+            terminalGeneral: AnyView(
+                VStack(alignment: .leading, spacing: 14) {
+                    providerContent(provider)
+                    providerAccountSettings(provider)
                 }
-            )
+            ),
+            terminalProvider: adapter,
+            previewNextSession: sharedDisplay(provider, \.showNextSession),
+            previewUsage: (sharedDisplay(provider, \.showSession), sharedDisplay(provider, \.showWeekly)),
+            previewShortcut: previewPreference("commandIShortcutEnabled", default: true),
+            previewRefresh: { Task { await model.refreshProfileUsage() } },
+            previewRefreshing: model.isRefreshingUsage
         )
-        .defaultAppStorage(Self.fixtureDefaults)
-        .onDisappear { model.cancelCodexLogin() }
+        .id(provider)
+    }
+
+    private func previewPreference(_ key: String, default fallback: Bool = false) -> Binding<Bool> {
+        Binding(get: { RustPreviewIdentity.appPreferences.object(forKey: key) as? Bool ?? fallback },
+                set: { value in
+                    model.objectWillChange.send()
+                    RustPreviewIdentity.appPreferences.set(value, forKey: key)
+                })
+    }
+
+    private func sharedDisplay(_ provider: MultiAccountProvider, _ path: WritableKeyPath<AccountDisplaySettings, Bool>) -> Binding<Bool> {
+        Binding {
+            model.accountDisplaySettings.sharedSettings(for: provider)[keyPath: path]
+        } set: { value in
+            var settings = model.accountDisplaySettings.sharedSettings(for: provider)
+            settings[keyPath: path] = value
+            model.accountDisplaySettings.setSharedSettings(settings, for: provider)
+        }
+    }
+
+    private var settingsGlass: Bool {
+        selectedSection == .claude ? model.claudeSettingsFeature.prefersClearGlass : model.settingsFeature.prefersClearGlass
+    }
+
+    private var systemContent: some View {
+        TrackerSettingsWindow(selectedTab: $selectedTab, accent: Color(red: 0.06, green: 0.58, blue: 0.40),
+                              clearGlass: settingsGlass, topLeadingInset: 0, frameWidth: 500, frameHeight: 640,
+                              showsTabRail: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                TrackerSettingsCard(clearGlass: settingsGlass) {
+                    TrackerSettingsSection("Launch at Login") {
+                        Toggle("Launch Session Tracker at login", isOn: Binding(
+                            get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }, set: setLoginItem
+                        ))
+                        .disabled(!canRegisterLoginItem)
+                        if loginItemStatus == .requiresApproval {
+                            Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                        }
+                        if let loginItemError { TrackerSettingsCaption(loginItemError) }
+                    }
+                }
+                TrackerSettingsCard(clearGlass: settingsGlass) {
+                    TrackerSettingsSection("Wake Support") {
+                        LabeledContent("Wake Helper", value: wakeStatus)
+                        Button(checkingWake ? "Checking…" : "Check Wake Setup") { refreshWakeSetup() }
+                            .disabled(checkingWake)
+                        TrackerSettingsCaption("The dev build won’t change existing wake alarms until it has its own verified ping schedule.")
+                    }
+                }
+            }
+            .trackerSettingsCardStack()
+        } footer: {
+            TrackerSettingsFooter(accent: Color(red: 0.06, green: 0.58, blue: 0.40),
+                                  testTitle: model.isRefreshingUsage ? "Refreshing…" : "Refresh usage",
+                                  testDisabled: model.isRefreshingUsage,
+                                  onTest: { Task { await model.refreshProfileUsage() } },
+                                  onCancel: { RustPreviewSettingsWindow.shared.close() },
+                                  onSave: { RustPreviewSettingsWindow.shared.close() }) { EmptyView() }
+        }
+        .onAppear {
+            loginItemStatus = SMAppService.mainApp.status
+            refreshWakeSetup()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItemStatus = SMAppService.mainApp.status
+        }
+    }
+
+    private func refreshWakeSetup() {
+        guard !checkingWake else { return }
+        checkingWake = true
+        Task {
+            let text = await Task.detached(priority: .utility) { Self.wakeHelperStatus() }.value
+            wakeStatus = text
+            checkingWake = false
+        }
+    }
+
+    private nonisolated static func wakeHelperStatus() -> String {
+        let path = "/Library/PrivilegedHelperTools/com.proxsyi.sessiontracker.cli-wake"
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              (attrs[.ownerAccountID] as? NSNumber)?.intValue == 0,
+              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o4755
+        else { return "Not installed" }
+
+        func query(_ action: String) -> String? {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = [action]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
+            return String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return query("version") == "cli-wake-2" && query("status") == "ready"
+            ? "Installed and ready" : "Not ready"
+    }
+
+    private var canRegisterLoginItem: Bool {
+        guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return false }
+        let location = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        return location == "/Applications" || location == userApps
+    }
+
+    private func setLoginItem(_ value: Bool) {
+        guard canRegisterLoginItem else { return }
+        loginItemError = nil
+        do {
+            if value, loginItemStatus == .notRegistered { try SMAppService.mainApp.register() }
+            if !value, loginItemStatus == .enabled || loginItemStatus == .requiresApproval { try SMAppService.mainApp.unregister() }
+        } catch { loginItemError = "macOS couldn’t change the login item." }
+        loginItemStatus = SMAppService.mainApp.status
+    }
+
+    private var menuBarContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Menu Bar").font(.headline)
+                Spacer()
+                Button("Done") { menuBarSettingsOpen = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            Toggle("Show combined star-and-ring icon", isOn: $menuIcon)
+                .disabled(menuIcon && !menuClaude && !menuCodex)
+            menuBarProvider("Claude", provider: .claude, enabled: $menuClaude, window: $menuClaudeWindow, profileID: $menuClaudeProfile)
+            menuBarProvider("Codex", provider: .codex, enabled: $menuCodex, window: $menuCodexWindow, profileID: $menuCodexProfile)
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func menuBarProvider(_ name: String, provider: MultiAccountProvider, enabled: Binding<Bool>,
+                                 window: Binding<String>, profileID: Binding<String>) -> some View {
+        let othersVisible = menuIcon || (provider == .claude ? menuCodex : menuClaude)
+        let profiles = model.multiAccountStore.profiles(for: provider).filter { $0.authState == .signedIn }
+        return VStack(alignment: .leading, spacing: 8) {
+            Toggle("Show \(name) percentage", isOn: enabled)
+                .disabled(enabled.wrappedValue && !othersVisible)
+            Picker("\(name) percentage source", selection: window) {
+                Text("Session (5 hours)").tag("session")
+                Text("Weekly (7 days)").tag("weekly")
+            }
+            .disabled(!enabled.wrappedValue)
+            Picker("\(name) account", selection: profileID) {
+                Text("Use the only signed-in account").tag("")
+                ForEach(profiles) { Text($0.label).tag($0.id) }
+            }
+            .disabled(!enabled.wrappedValue || profiles.isEmpty)
+        }
+    }
+
+    private func providerContent(_ provider: MultiAccountProvider) -> some View {
+        TrackerSettingsSection(provider == .claude ? "Claude Code" : "Codex") {
+            TrackerSettingsCaption("Not connected")
+        }
+    }
+
+    @ViewBuilder
+    private func providerAccountSettings(_ provider: MultiAccountProvider) -> some View {
+        RustPreviewMultiAccountSettingsSection(
+            provider: provider,
+            feature: model.settingsFeature,
+            store: $model.multiAccountStore,
+            bridge: model.multiAccountBridge,
+            storeFile: model.multiAccountStoreFile,
+            accountDisplaySettings: model.accountDisplaySettings,
+            onSignIn: profileSignIn(for: provider),
+            onEnroll: profileEnrollment(for: provider)
+        )
+        if provider == .codex, model.allowsLiveSignIn, model.loginCoordinator != nil || model.loginError {
+            RustPreviewCodexLoginSettingsSection(model: model)
+        }
+        if provider == .claude, let state = model.claudeLoginState {
+            TrackerSettingsSection("Claude Code sign-in") {
+                switch state {
+                case .waiting:
+                    Text("Finish signing in through Claude Code.")
+                    Button("Cancel") { model.cancelClaudeLogin() }
+                case let .confirm(_, identity, _):
+                    Text(identity.label)
+                    Button("Use This Account") { model.confirmClaudeLogin() }
+                    Button("Cancel") { model.cancelClaudeLogin() }
+                case .saving:
+                    ProgressView("Saving account…")
+                case let .failed(message):
+                    Text(message).foregroundStyle(.red)
+                    Button("Dismiss") { model.cancelClaudeLogin() }
+                }
+            }
+        }
+    }
+
+    private func profileSignIn(for provider: MultiAccountProvider) -> ((String) -> Void)? {
+        switch provider {
+        case .claude: return model.allowsClaudeSignIn ? { model.startClaudeLogin(profileID: $0) } : nil
+        case .codex: return model.allowsLiveSignIn ? { model.startCodexLogin(profileID: $0) } : nil
+        }
+    }
+
+    private func profileEnrollment(for provider: MultiAccountProvider) -> ((String) -> Void)? {
+        switch provider {
+        case .claude: return model.allowsClaudeSignIn ? { model.enrollClaudeProfile(named: $0) } : nil
+        case .codex: return model.allowsLiveSignIn ? { model.enrollCodexProfile(named: $0) } : nil
+        }
     }
 
     private static var fixtureDefaults: UserDefaults {
@@ -47,15 +386,6 @@ private struct RustPreviewCodexLoginSettingsSection: View {
     var body: some View {
         TrackerSettingsSection("Codex profile sign-in") {
             VStack(alignment: .leading, spacing: 8) {
-                TrackerSettingsCaption("This starts the official CLI sign-in in the selected profile's isolated home. Credentials stay CLI-owned; the shared-app sign-in remains disabled. Identity is saved only after you confirm it.")
-                ForEach(model.multiAccountStore.profiles.filter { $0.provider == .codex }) { profile in
-                    HStack {
-                        Text(profile.label).font(.system(size: 12, weight: .medium))
-                        Spacer()
-                        Button("Log in") { model.startCodexLogin(profileID: profile.id) }
-                            .accessibilityIdentifier("rust-preview-codex-login-profile-\(profile.id)")
-                    }
-                }
                 if let coordinator = model.loginCoordinator {
                     RustPreviewCodexLoginStateView(
                         coordinator: coordinator,
@@ -76,6 +406,9 @@ private struct RustPreviewCodexLoginStateView: View {
     let onConfirm: () -> Void
     let onCancel: () -> Void
     let onOpen: (URL) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var copiedCode: String?
+    @State private var copyFeedbackTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -87,7 +420,27 @@ private struct RustPreviewCodexLoginStateView: View {
                 }
             case let .awaitingVerification(code, url):
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Code: \(code)").textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        guard NSPasteboard.general.setString(code, forType: .string) else { return }
+                        copyFeedbackTask?.cancel()
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { copiedCode = code }
+                        copyFeedbackTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_400_000_000)
+                            guard !Task.isCancelled else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { copiedCode = nil }
+                        }
+                    } label: {
+                        Label(copiedCode == code ? "Copied" : code,
+                              systemImage: copiedCode == code ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .id(copiedCode == code)
+                            .transition(.opacity)
+                    }
+                    .trackerGhostButton()
+                    .help("Copy the Codex sign-in code")
+                    .accessibilityLabel(copiedCode == code ? "Code copied" : "Copy Codex sign-in code")
+                    .accessibilityIdentifier("rust-preview-codex-copy-code")
                     Text(url.absoluteString).textSelection(.enabled)
                     HStack {
                         Button("Open verification page") { onOpen(url) }
@@ -125,25 +478,34 @@ private struct RustPreviewCodexLoginStateView: View {
             }
         }
         .font(.system(size: 12))
+        .onDisappear { copyFeedbackTask?.cancel(); copiedCode = nil }
     }
 }
 
 @MainActor
 private struct RustPreviewMultiAccountSettingsSection: View {
+    let provider: MultiAccountProvider
     @ObservedObject var feature: GPTFeatureState
     @Binding var store: MultiAccountStore
     let bridge: MultiAccountMenuBridge
     let storeFile: MultiAccountStoreFile
+    @ObservedObject var accountDisplaySettings: RustPreviewAccountDisplaySettingsModel
+    let onSignIn: ((String) -> Void)?
+    let onEnroll: ((String) -> Void)?
 
     var body: some View {
         MultiAccountMenuSection(
             bridge: bridge,
             storeFile: storeFile,
             store: $store,
-            providers: [.codex],
+            providers: [provider],
             presentation: .settings,
-            clearGlass: feature.prefersClearGlass
+            clearGlass: feature.prefersClearGlass,
+            accountDisplaySettings: accountDisplaySettings,
+            onSignIn: onSignIn,
+            onEnroll: onEnroll
         )
-        .accessibilityIdentifier("rust-preview-codex-multi-account-section")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rust-preview-\(provider.rawValue.lowercased())-multi-account-section")
     }
 }
