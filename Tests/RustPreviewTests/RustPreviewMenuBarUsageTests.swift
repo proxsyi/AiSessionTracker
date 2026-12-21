@@ -1,0 +1,31 @@
+import XCTest
+@testable import CombinedSessionTrackerRustPreview
+
+final class RustPreviewMenuBarUsageTests: XCTestCase {
+    private func profile(_ id: String) -> MultiAccountProfile {
+        MultiAccountProfile(id: id, provider: .codex, label: id, email: nil,
+                            workspaceId: nil, workspaceDisplayName: nil,
+                            authState: .signedIn, scheduleOwner: id)
+    }
+
+    private func reading(_ id: String, _ window: MultiAccountWindow, _ usage: Double) -> MultiAccountReading {
+        MultiAccountReading(accountId: id, window: window, scope: "test", usedPercent: usage,
+                            totalCapacity: nil, resetsAtUnix: nil, freshness: .fresh, refreshFailed: false)
+    }
+
+    func testCombinedUsesTheSelectedWindowAcrossEveryAccount() {
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [reading("first", .fiveHour, 10), reading("first", .weekly, 40)],
+                        "second": [reading("second", .fiveHour, 60), reading("second", .weekly, 100)]]
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .weekly, weeklyOverride: false), 70)
+    }
+
+    func testWeeklyOverrideShowsFullUsageEvenInSessionMode() {
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [reading("first", .fiveHour, 10), reading("first", .weekly, 100)],
+                        "second": [reading("second", .weekly, 100)]]
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: "", window: .fiveHour, weeklyOverride: true), 100)
+    }
+}

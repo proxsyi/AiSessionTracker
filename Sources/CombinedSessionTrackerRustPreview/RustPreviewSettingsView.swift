@@ -17,9 +17,11 @@ struct RustPreviewSettingsView: View {
     @AppStorage("menuClaude", store: RustPreviewIdentity.appPreferences) private var menuClaude = true
     @AppStorage("menuCodex", store: RustPreviewIdentity.appPreferences) private var menuCodex = true
     @AppStorage("menuClaudeWindow", store: RustPreviewIdentity.appPreferences) private var menuClaudeWindow = "session"
-    @AppStorage("menuCodexWindow", store: RustPreviewIdentity.appPreferences) private var menuCodexWindow = "weekly"
+    @AppStorage("menuCodexWindow", store: RustPreviewIdentity.appPreferences) private var menuCodexWindow = "session"
     @AppStorage("menuClaudeProfile", store: RustPreviewIdentity.appPreferences) private var menuClaudeProfile = ""
     @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var menuCodexProfile = ""
+    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuClaudeWeeklyOverride = false
+    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = false
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
     @State private var loginItemError: String?
     @State private var wakeStatus = "Checking…"
@@ -289,15 +291,15 @@ struct RustPreviewSettingsView: View {
             }
             Toggle("Show combined star-and-ring icon", isOn: $menuIcon)
                 .disabled(menuIcon && !menuClaude && !menuCodex)
-            menuBarProvider("Claude", provider: .claude, enabled: $menuClaude, window: $menuClaudeWindow, profileID: $menuClaudeProfile)
-            menuBarProvider("Codex", provider: .codex, enabled: $menuCodex, window: $menuCodexWindow, profileID: $menuCodexProfile)
+            menuBarProvider("Claude", provider: .claude, enabled: $menuClaude, window: $menuClaudeWindow, profileID: $menuClaudeProfile, weeklyOverride: $menuClaudeWeeklyOverride)
+            menuBarProvider("Codex", provider: .codex, enabled: $menuCodex, window: $menuCodexWindow, profileID: $menuCodexProfile, weeklyOverride: $menuCodexWeeklyOverride)
         }
         .padding(20)
         .frame(width: 440)
     }
 
     private func menuBarProvider(_ name: String, provider: MultiAccountProvider, enabled: Binding<Bool>,
-                                 window: Binding<String>, profileID: Binding<String>) -> some View {
+                                 window: Binding<String>, profileID: Binding<String>, weeklyOverride: Binding<Bool>) -> some View {
         let othersVisible = menuIcon || (provider == .claude ? menuCodex : menuClaude)
         let profiles = model.multiAccountStore.profiles(for: provider).filter { $0.authState == .signedIn }
         return VStack(alignment: .leading, spacing: 8) {
@@ -308,11 +310,14 @@ struct RustPreviewSettingsView: View {
                 Text("Weekly (7 days)").tag("weekly")
             }
             .disabled(!enabled.wrappedValue)
-            Picker("\(name) account", selection: profileID) {
+            Picker("\(name) account or average", selection: profileID) {
                 Text("First signed-in account").tag("")
+                Text("All signed-in accounts (average)").tag(RustPreviewMenuBarUsage.allAccounts)
                 ForEach(profiles) { Text($0.label).tag($0.id) }
             }
             .disabled(!enabled.wrappedValue || profiles.isEmpty)
+            Toggle("Show 100% when all weekly limits are reached", isOn: weeklyOverride)
+                .disabled(!enabled.wrappedValue)
         }
     }
 
