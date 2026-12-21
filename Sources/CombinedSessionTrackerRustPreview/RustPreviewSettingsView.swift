@@ -60,6 +60,25 @@ struct RustPreviewSettingsView: View {
             }
         }
         .frame(width: 500, height: 700)
+        .accessibilityHidden(menuBarSettingsOpen)
+        .overlay(alignment: .top) {
+            if menuBarSettingsOpen {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.28)
+                        .contentShape(Rectangle())
+                        .onTapGesture { menuBarSettingsOpen = false }
+                        .accessibilityHidden(true)
+                    menuBarContent
+                        .padding(.horizontal, 16)
+                        .padding(.top, 66)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            }
+        }
+        .onExitCommand {
+            if menuBarSettingsOpen { menuBarSettingsOpen = false }
+        }
         .background(TrackerWindowGlassBackground(clearGlass: settingsGlass).ignoresSafeArea())
         .defaultAppStorage(Self.fixtureDefaults)
         .onDisappear {
@@ -113,9 +132,6 @@ struct RustPreviewSettingsView: View {
             .buttonStyle(.plain)
             .trackerGlassPanel(cornerRadius: 20, clearGlass: settingsGlass)
             .accessibilityIdentifier("rust-preview-settings-menu-bar")
-            .popover(isPresented: $menuBarSettingsOpen, arrowEdge: .bottom) {
-                menuBarContent
-            }
         }
         .trackerGlassContainer(spacing: 8)
         .padding(.horizontal, 17)
@@ -282,43 +298,113 @@ struct RustPreviewSettingsView: View {
     }
 
     private var menuBarContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Menu Bar").font(.headline)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "menubar.rectangle")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Menu Bar").font(.system(size: 17, weight: .semibold))
+                    Text("Choose what appears beside the clock.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Done") { menuBarSettingsOpen = false }
+                    .trackerGhostButton()
                     .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("rust-preview-menu-bar-done")
             }
-            Toggle("Show combined star-and-ring icon", isOn: $menuIcon)
-                .disabled(menuIcon && !menuClaude && !menuCodex)
-            menuBarProvider("Claude", provider: .claude, enabled: $menuClaude, window: $menuClaudeWindow, profileID: $menuClaudeProfile, weeklyOverride: $menuClaudeWeeklyOverride)
-            menuBarProvider("Codex", provider: .codex, enabled: $menuCodex, window: $menuCodexWindow, profileID: $menuCodexProfile, weeklyOverride: $menuCodexWeeklyOverride)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("PREVIEW").font(.caption2.weight(.semibold)).tracking(1)
+                        .foregroundStyle(.secondary)
+                    RustPreviewMenuBarLabel(model: model)
+                        .accessibilityIdentifier("rust-preview-menu-bar-live-sample")
+                }
+                Spacer()
+                Toggle("Show icon", isOn: $menuIcon)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(menuIcon && !menuClaude && !menuCodex)
+            }
+            .padding(11)
+            .trackerGlassPanel(cornerRadius: 12, clearGlass: settingsGlass)
+
+            HStack(alignment: .top, spacing: 10) {
+                menuBarProvider(.claude, enabled: $menuClaude, window: $menuClaudeWindow,
+                                profileID: $menuClaudeProfile, weeklyOverride: $menuClaudeWeeklyOverride)
+                menuBarProvider(.codex, enabled: $menuCodex, window: $menuCodexWindow,
+                                profileID: $menuCodexProfile, weeklyOverride: $menuCodexWeeklyOverride)
+            }
         }
-        .padding(20)
-        .frame(width: 440)
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .center) {
+            RoundedRectangle(cornerRadius: 18).fill(.regularMaterial)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.16), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rust-preview-menu-bar-panel")
     }
 
-    private func menuBarProvider(_ name: String, provider: MultiAccountProvider, enabled: Binding<Bool>,
+    private func menuBarProvider(_ provider: MultiAccountProvider, enabled: Binding<Bool>,
                                  window: Binding<String>, profileID: Binding<String>, weeklyOverride: Binding<Bool>) -> some View {
+        let section: Section = provider == .claude ? .claude : .codex
+        let name = section.rawValue
         let othersVisible = menuIcon || (provider == .claude ? menuCodex : menuClaude)
         let profiles = model.multiAccountStore.profiles(for: provider).filter { $0.authState == .signedIn }
-        return VStack(alignment: .leading, spacing: 8) {
-            Toggle("Show \(name) percentage", isOn: enabled)
-                .disabled(enabled.wrappedValue && !othersVisible)
-            Picker("\(name) percentage source", selection: window) {
-                Text("Session (5 hours)").tag("session")
-                Text("Weekly (7 days)").tag("weekly")
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(name, systemImage: section.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(section.accent)
+                Spacer()
+                Toggle("Show \(name) percentage", isOn: enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(enabled.wrappedValue && !othersVisible)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Usage window").font(.caption).foregroundStyle(.secondary)
+                Picker("\(name) usage window", selection: window) {
+                    Text("5 hours").tag("session")
+                    Text("7 days").tag("weekly")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
             }
             .disabled(!enabled.wrappedValue)
-            Picker("\(name) account or average", selection: profileID) {
-                Text("First signed-in account").tag("")
-                Text("All signed-in accounts (average)").tag(RustPreviewMenuBarUsage.allAccounts)
-                ForEach(profiles) { Text($0.label).tag($0.id) }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Account").font(.caption).foregroundStyle(.secondary)
+                Picker("\(name) account", selection: profileID) {
+                    Text("First signed-in").tag("")
+                    Text("All accounts (average)").tag(RustPreviewMenuBarUsage.allAccounts)
+                    ForEach(profiles) { Text($0.label).tag($0.id) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .disabled(!enabled.wrappedValue || profiles.isEmpty)
-            Toggle("Show 100% when all weekly limits are reached", isOn: weeklyOverride)
-                .disabled(!enabled.wrappedValue)
+            Divider()
+            Toggle(isOn: weeklyOverride) {
+                Text("Show 100% if all accounts hit their weekly limit")
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .toggleStyle(.checkbox)
+            .disabled(!enabled.wrappedValue)
         }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .trackerGlassPanel(cornerRadius: 12, tint: section.accent.opacity(0.12), clearGlass: settingsGlass)
     }
 
     private func providerContent(_ provider: MultiAccountProvider) -> some View {
