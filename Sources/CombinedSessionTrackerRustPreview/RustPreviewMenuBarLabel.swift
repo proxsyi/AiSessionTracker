@@ -14,17 +14,27 @@ struct RustPreviewMenuBarLabel: View {
     @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var codexProfile = ""
 
     var body: some View {
-        let claude = percent(for: .claude, selectedID: claudeProfile, source: claudeWindow)
-        let codex = percent(for: .codex, selectedID: codexProfile, source: codexWindow)
-        Image(nsImage: Self.indicator(icon: showIcon || (!showClaude && !showCodex), claude: claude, codex: codex,
-                                      showClaude: showClaude, showCodex: showCodex))
-            .accessibilityLabel(([ "Session Tracker" ] + (showClaude ? ["Claude \(Self.label(claude))"] : [])
-                                 + (showCodex ? ["Codex \(Self.label(codex))"] : [])).joined(separator: ", "))
+        let presentation = Self.presentation(model: model, preferences: RustPreviewIdentity.appPreferences)
+        Image(nsImage: presentation.image).accessibilityLabel(presentation.accessibilityLabel)
     }
 
-    private func percent(for provider: MultiAccountProvider, selectedID: String, source: String) -> Int? {
+    static func presentation(model: RustPreviewAppModel, preferences: UserDefaults) -> (image: NSImage, accessibilityLabel: String) {
+        let showIcon = preferences.object(forKey: "menuIcon") as? Bool ?? true
+        let showClaude = preferences.object(forKey: "menuClaude") as? Bool ?? true
+        let showCodex = preferences.object(forKey: "menuCodex") as? Bool ?? true
+        let claude = percent(model: model, for: .claude, selectedID: preferences.string(forKey: "menuClaudeProfile") ?? "",
+                            source: preferences.string(forKey: "menuClaudeWindow") ?? "session")
+        let codex = percent(model: model, for: .codex, selectedID: preferences.string(forKey: "menuCodexProfile") ?? "",
+                            source: preferences.string(forKey: "menuCodexWindow") ?? "weekly")
+        return (indicator(icon: showIcon || (!showClaude && !showCodex), claude: claude, codex: codex,
+                          showClaude: showClaude, showCodex: showCodex),
+                (["Session Tracker"] + (showClaude ? ["Claude \(label(claude))"] : [])
+                    + (showCodex ? ["Codex \(label(codex))"] : [])).joined(separator: ", "))
+    }
+
+    private static func percent(model: RustPreviewAppModel, for provider: MultiAccountProvider, selectedID: String, source: String) -> Int? {
         let signedIn = model.multiAccountStore.profiles(for: provider).filter { $0.authState == .signedIn }
-        let selected = selectedID.isEmpty ? (signedIn.count == 1 ? signedIn.first : nil)
+        let selected = selectedID.isEmpty ? signedIn.first
                                          : signedIn.first { $0.id == selectedID }
         guard let selected else { return nil }
         let window: MultiAccountWindow = source == "weekly" ? .weekly : .fiveHour

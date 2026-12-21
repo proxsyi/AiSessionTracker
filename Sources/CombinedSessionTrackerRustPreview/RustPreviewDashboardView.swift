@@ -5,9 +5,17 @@ import TrackerDesignSystem
 @MainActor
 struct RustPreviewDashboardView: View {
     @ObservedObject var model: RustPreviewAppModel
+    @ObservedObject var panelLayout = RustPreviewPanelLayout(isNative: false)
+    var onIdealHeight: ((CGFloat, CGFloat) -> Void)? = nil
     @State private var refreshedAt: Date?
+    @State private var measuredAccountsHeight: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let maximumAccountsHeight: CGFloat = 280
+    private static let accountListTop = "account-list-top"
 
     var body: some View {
+        let viewportSnapshot = panelLayout.viewportHeight
         VStack(alignment: .leading, spacing: 12) {
             Text("Session Tracker")
                 .font(.system(size: 14, weight: .semibold))
@@ -23,24 +31,78 @@ struct RustPreviewDashboardView: View {
             .labelsHidden()
             .accessibilityIdentifier("rust-preview-provider-tabs")
 
-            if selectedProfiles.count > 3 {
-                ScrollView(.vertical) { selectedProviderContent }
-                    .frame(height: 280)
-            } else {
-                // Use intrinsic height for short lists so MenuBarExtra's
-                // initial fitting pass cannot collapse the account area.
-                selectedProviderContent
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            accountViewport
 
             footer
         }
         .trackerGlassContainer(spacing: 12)
         .padding(16)
         .frame(width: 360, alignment: .topLeading)
-        .background(TrackerWindowGlassBackground(clearGlass: model.settingsFeature.prefersClearGlass).ignoresSafeArea())
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            if onIdealHeight != nil {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: RustPreviewPopoverHeightPreference.self,
+                                           value: geometry.size.height.rounded(.up))
+                }
+            }
+        }
+        .onPreferenceChange(RustPreviewPopoverHeightPreference.self) { height in
+            guard height.isFinite, height > 0 else { return }
+            onIdealHeight?(height, viewportSnapshot)
+        }
+        .background {
+            if !panelLayout.isNative {
+                TrackerWindowGlassBackground(clearGlass: model.settingsFeature.prefersClearGlass).ignoresSafeArea()
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-account-dashboard")
+    }
+
+    /// Keep a single scroll view and a stable footer across both providers.
+    /// The host gets one finite, animated ideal height instead of exchanging
+    /// an intrinsic stack for a scroll view as the account count changes.
+    private var accountViewport: some View {
+        let initialHeight: CGFloat = selectedProfiles.isEmpty ? 38 : 104
+        let fullHeight = measuredAccountsHeight ?? initialHeight
+        let height = panelLayout.isNative ? panelLayout.viewportHeight : min(fullHeight, Self.maximumAccountsHeight)
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                selectedProviderContent
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(1)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: RustPreviewAccountHeightPreference.self,
+                                value: geometry.size.height.rounded(.up)
+                            )
+                        }
+                    }
+                    .id(Self.accountListTop)
+            }
+            .frame(height: height, alignment: .top)
+            .scrollIndicators(.never)
+            .scrollDisabled(fullHeight <= height)
+            .clipped()
+            .onChange(of: selectedAccountProvider) { _ in
+                proxy.scrollTo(Self.accountListTop, anchor: .top)
+            }
+            .onPreferenceChange(RustPreviewAccountHeightPreference.self) { newHeight in
+                guard newHeight.isFinite, newHeight > 0, newHeight != measuredAccountsHeight else { return }
+                if panelLayout.isNative {
+                    measuredAccountsHeight = newHeight
+                    panelLayout.requestViewport(min(newHeight, Self.maximumAccountsHeight))
+                } else if measuredAccountsHeight == nil || reduceMotion {
+                    measuredAccountsHeight = newHeight
+                } else {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        measuredAccountsHeight = newHeight
+                    }
+                }
+            }
+        }
     }
 
     private var selectedAccountProvider: MultiAccountProvider {
@@ -88,6 +150,20 @@ struct RustPreviewDashboardView: View {
                 .trackerGhostButton()
                 .accessibilityIdentifier("rust-preview-quit")
         }
+    }
+}
+
+private enum RustPreviewPopoverHeightPreference: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private enum RustPreviewAccountHeightPreference: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

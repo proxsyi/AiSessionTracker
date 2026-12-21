@@ -309,7 +309,7 @@ struct RustPreviewSettingsView: View {
             }
             .disabled(!enabled.wrappedValue)
             Picker("\(name) account", selection: profileID) {
-                Text("Use the only signed-in account").tag("")
+                Text("First signed-in account").tag("")
                 ForEach(profiles) { Text($0.label).tag($0.id) }
             }
             .disabled(!enabled.wrappedValue || profiles.isEmpty)

@@ -618,7 +618,7 @@ public struct TrackerSettingsWindow<Content: View, Footer: View>: View {
             ScrollView {
                 content.padding(20)
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .clipped()
 
             Divider()

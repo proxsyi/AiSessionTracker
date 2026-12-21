@@ -4,13 +4,19 @@ import SwiftUI
 @MainActor
 struct RustPreviewApp: App {
     @StateObject private var appModel = RustPreviewMenuBarFixtureModel.make()
-    @Environment(\.openWindow) private var openWindow
+#if RUST_PREVIEW_DEVELOPMENT_WINDOW
+    @StateObject private var statusController = RustPreviewStatusItemController()
+#endif
     @AppStorage("commandIShortcutEnabled", store: RustPreviewIdentity.appPreferences) private var commandIShortcutEnabled = true
 
     var body: some Scene {
 #if RUST_PREVIEW_DEVELOPMENT_WINDOW
         WindowGroup("Session Tracker Preview — Development Window", id: "session-tracker-preview-dashboard") {
             RustPreviewRootView(appModel: appModel)
+                .task {
+                    guard statusController.install(model: appModel) else { return }
+                    await appModel.refreshProfileUsage()
+                }
         }
         .commands {
             CommandGroup(replacing: .appSettings) {
@@ -18,25 +24,18 @@ struct RustPreviewApp: App {
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(after: .appSettings) {
-                Button("Open Tracker Menu") {
-                    if let dashboard = NSApplication.shared.windows.first(where: { $0.title == "Session Tracker Preview — Development Window" }) {
-                        if dashboard.isMiniaturized { dashboard.deminiaturize(nil) }
-                        dashboard.makeKeyAndOrderFront(nil)
-                    } else {
-                        openWindow(id: "session-tracker-preview-dashboard")
-                    }
-                }
+                Button("Open Tracker Menu") { statusController.toggle() }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(!commandIShortcutEnabled)
             }
         }
-#endif
-
+#else
         MenuBarExtra {
             RustPreviewRootView(appModel: appModel)
         } label: {
             RustPreviewMenuBarLabel(model: appModel)
         }
         .menuBarExtraStyle(.window)
+#endif
     }
 }
