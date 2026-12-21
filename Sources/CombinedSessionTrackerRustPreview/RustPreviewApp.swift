@@ -15,6 +15,7 @@ struct RustPreviewApp: App {
             RustPreviewRootView(appModel: appModel)
                 .task {
                     guard statusController.install(model: appModel) else { return }
+                    appModel.startPingScheduler()
                     await appModel.refreshProfileUsage()
                 }
         }

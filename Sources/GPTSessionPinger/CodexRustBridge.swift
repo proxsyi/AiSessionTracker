@@ -45,7 +45,7 @@ extension CodexRustBridgeError: LocalizedError {
 ///   handlers.
 /// - The inherited helper environment is an ALLOWLIST (PATH/LANG/LC_ALL/TMPDIR).
 ///   Explicit profile variables are added only after path and permission checks;
-///   Claude's private profile directory supplies both HOME and CLAUDE_CONFIG_DIR
+///   Claude's private profile uses CLAUDE_CONFIG_DIR while keeping host HOME
 ///   so the CLI's home-level account metadata is isolated too. The helper also
 ///   spawns its SDK child with a cleared environment.
 /// - Errors returned to callers are fixed sanitized cases; no
@@ -164,11 +164,27 @@ public struct CodexRustBridge {
 
     /// Bounded I/O for the packaged Claude ping runner. The caller must
     /// prepare explicit account-scoped consent and a provider-local slot.
-    public static func runClaudePingHelper(executable: String, arguments: [String], stdin: Data) async throws -> [String: Any] {
+    public static func runClaudePingHelper(executable: String, arguments: [String], stdin: Data, claudeConfigDirectory: String? = nil) async throws -> [String: Any] {
         guard URL(fileURLWithPath: executable).lastPathComponent == "ais-claude-cli-ping",
               stdin.count <= 4096 else { throw CodexRustBridgeError.invalidOutput }
         return try await Self(helperPath: executable, timeout: 80, maxOutputBytes: 2048,
-                              usesHostHomeForMetadata: true).runHelper(arguments: arguments, stdin: stdin)
+                              usesHostHomeForMetadata: true,
+                              claudeConfigDirectoryOverride: claudeConfigDirectory).runHelper(arguments: arguments, stdin: stdin)
+    }
+
+    public static func runBoundCodexPingHelper(executable: String, arguments: [String], stdin: Data,
+                                              profileHome: URL) async throws -> [String: Any] {
+        let path = profileHome.standardizedFileURL.path
+        let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+        guard URL(fileURLWithPath: executable).lastPathComponent == "ais-codex-cli-ping",
+              stdin.count <= 4096, profileHome.isFileURL, path != defaultHome,
+              !path.hasPrefix(defaultHome + "/"),
+              profileHome.resolvingSymlinksInPath().path == path,
+              ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue == 0o700
+        else { throw CodexRustBridgeError.invalidOutput }
+        return try await Self(helperPath: executable, timeout: 70, maxOutputBytes: 2048,
+                              codexHomePath: path, usesHostHomeForMetadata: true)
+            .runHelper(arguments: arguments, stdin: stdin)
     }
 
     /// Candidate-only terminal ping transport uses the same bounded subprocess I/O.

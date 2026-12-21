@@ -46,15 +46,15 @@ if [[ "$LIVE_DEV" == true ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_NAME" "$APP_DIR/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_NAME" "$APP_DIR/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :NSHumanReadableCopyright Local development build. Not a release." "$APP_DIR/Contents/Info.plist"
-    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-multi-account-menu --bin ais-codex-transport)
-    for helper in ais-claude-usage ais-multi-account-menu ais-codex-transport; do
+    (cd RustCore && cargo build --release --locked --bin ais-claude-usage --bin ais-multi-account-menu --bin ais-codex-transport --bin ais-codex-cli-ping --bin ais-claude-cli-ping)
+    for helper in ais-claude-usage ais-multi-account-menu ais-codex-transport ais-codex-cli-ping ais-claude-cli-ping; do
         install -m 755 "RustCore/target/release/$helper" "$APP_DIR/Contents/Resources/$helper"
     done
     mkdir "$WORK_DIR/claude-cli-build"
     cp Scripts/claude-cli/{package.json,package-lock.json,read.mjs} "$WORK_DIR/claude-cli-build/"
     (cd "$WORK_DIR/claude-cli-build" && npm ci --omit=optional --ignore-scripts --no-fund --no-audit &&
         bun build ./read.mjs --compile --outfile "$APP_DIR/Contents/Resources/ais-claude-cli")
-    for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport; do
+    for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport ais-codex-cli-ping ais-claude-cli-ping; do
         codesign --force --sign - "$APP_DIR/Contents/Resources/$helper"
     done
 fi

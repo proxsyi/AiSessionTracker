@@ -57,6 +57,16 @@ fn run(
     }
     let mut command = restricted_command(bridge);
     command.arg(mode).arg(cli).env("HOME", home);
+    if let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+        let config = PathBuf::from(config);
+        if !private_directory(&config)
+            || std::env::var_os("HOME")
+                .is_some_and(|home| config.starts_with(PathBuf::from(home).join(".claude")))
+        {
+            return None;
+        }
+        command.env("CLAUDE_CONFIG_DIR", config);
+    }
     run_bounded(command, input, timeout, 4096)
 }
 

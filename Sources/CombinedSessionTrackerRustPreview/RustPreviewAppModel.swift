@@ -30,6 +30,7 @@ final class RustPreviewAppModel: ObservableObject {
     @Published private(set) var profileUsage: [String: [MultiAccountReading]] = [:]
     @Published private(set) var isRefreshingUsage = false
     @Published private(set) var claudeLoginState: ClaudeProfileLoginState?
+    lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
     private var claudeLoginTask: Task<Void, Never>?
     private let claudeEnrollmentCLI: ClaudeProfileEnrollmentCLI?
     var allowsClaudeSignIn: Bool { claudeEnrollmentCLI != nil }
@@ -105,6 +106,23 @@ final class RustPreviewAppModel: ObservableObject {
         self.loginValidationGate = loginValidationGate
         self.loginValidationResultGate = loginValidationResultGate
         self.openExternalURL = openExternalURL ?? { _ = NSWorkspace.shared.open($0) }
+    }
+
+    func startPingScheduler() {
+        guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
+        pingScheduler.start(profiles: { [weak self] in
+            guard let self else { return [] }
+            return self.multiAccountStoreFile.load().profiles
+        }, send: { [weak self] profile, account, model, due in
+            guard let self else { return .blocked }
+            let executable = switch profile.provider {
+            case .claude: self.claudeEnrollmentCLI?.executable.path
+            case .codex: try? Self.codexExecutablePath()
+            }
+            guard let executable else { return .blocked }
+            return await RustPreviewPingDispatch.send(profile: profile, expected: account, model: model,
+                date: due, storage: self.multiAccountStoreFile.fileURL.deletingLastPathComponent(), cli: executable)
+        })
     }
 
     func reloadMultiAccountStore() {

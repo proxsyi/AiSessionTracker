@@ -167,6 +167,9 @@ struct RustPreviewSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     providerContent(provider)
                     providerAccountSettings(provider)
+                    if model.allowsLiveSignIn || model.allowsClaudeSignIn {
+                        RustPreviewPingScheduleSettings(scheduler: model.pingScheduler, profiles: model.multiAccountStore.profiles)
+                    }
                 }
             ),
             terminalProvider: adapter,
