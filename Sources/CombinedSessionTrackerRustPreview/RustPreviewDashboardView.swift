@@ -306,12 +306,12 @@ private struct RustPreviewAccountDashboardRow: View {
                     Text("\(Int(min(max(percent, 0), 100).rounded()))%")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .accessibilityLabel("\(Int(min(max(percent, 0), 100).rounded()))% used")
-                    usageBar(percent: percent, window: window)
+                    usageBar(percent: percent)
                 } else {
                     Text("—  Unavailable")
                         .font(.system(size: 10))
                         .accessibilityLabel("Usage unavailable")
-                    usageBar(percent: nil, window: window)
+                    usageBar(percent: nil)
                 }
                 if let timestamp = reading?.resetsAtUnix {
                     let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
@@ -332,11 +332,16 @@ private struct RustPreviewAccountDashboardRow: View {
             .accessibilityIdentifier("rust-preview-metric-\(title.lowercased().replacingOccurrences(of: " ", with: "-") )")
     }
 
-    private func usageBar(percent: Double?, window: MultiAccountWindow) -> some View {
+    private func usageBar(percent: Double?) -> some View {
         let fraction = CGFloat(min(max(percent ?? 0, 0), 100) / 100)
-        let fill = window == .fiveHour
-            ? Color(red: 0.29, green: 0.89, blue: 0.64)
-            : Color(red: 1.00, green: 0.82, blue: 0.36)
+        let fill: Color = switch percent ?? 0 {
+        case 100...: Color(nsColor: NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(white: dark ? 0.48 : 0.29, alpha: 1)
+        })
+        case 50...: Color(red: 1.00, green: 0.82, blue: 0.36)
+        default: Color(red: 0.29, green: 0.89, blue: 0.64)
+        }
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.32))
