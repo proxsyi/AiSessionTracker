@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.7
 
 - Add optional Stacked Pings for Claude and Codex. Space signed-in accounts out after each daily start time, with separate spacing for each provider.
 
