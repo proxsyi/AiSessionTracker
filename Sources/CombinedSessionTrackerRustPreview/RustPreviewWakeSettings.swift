@@ -3,12 +3,13 @@ import TrackerDesignSystem
 
 struct RustPreviewWakeSettings: View {
     @ObservedObject var wake: RustPreviewWakeSupport
+    @Binding var enabled: Bool
 
     var body: some View {
         TrackerSettingsSection("Wake Support") {
             TrackerSettingsCaption(wake.status)
             if wake.installed {
-                Toggle("Wake this Mac for scheduled pings", isOn: Binding(get: { wake.enabled }, set: wake.setEnabled))
+                Toggle("Wake this Mac for scheduled pings", isOn: $enabled)
                     .disabled(wake.testTarget != nil)
                 if wake.testTarget == nil {
                     Button("Run wake test") { wake.beginTest() }.trackerGhostButton()

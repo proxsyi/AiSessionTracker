@@ -254,10 +254,10 @@ final class RustPreviewPingScheduler: ObservableObject {
     @discardableResult
     func save(slots: [Slot], claudeModel: String, codexModel: String, claudeEffort: String? = nil,
               codexEffort: String? = nil, text: String = defaultMessage, autoStart: Bool = false,
-              claudeStacking: Stacking? = nil, codexStacking: Stacking? = nil, consent: Bool) -> Bool {
+              claudeStacking: Stacking? = nil, codexStacking: Stacking? = nil, consent: Bool, accountProfiles: [MultiAccountProfile]? = nil) -> Bool {
         let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
         guard started, let first = sorted.first else { return false }
-        let signedIn = profiles().filter { $0.authState == .signedIn }
+        let signedIn = (accountProfiles ?? profiles()).filter { $0.authState == .signedIn }
         let accounts: [Account] = signedIn.compactMap { profile in
             RustPreviewPingDispatch.scope(for: profile).map {
                 Account(id: profile.id, provider: profile.provider.rawValue, scope: $0)

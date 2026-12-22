@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Apply Settings edits only after the main Save button is pressed, including notifications, menu-bar display, and account settings. Cancel leaves saved preferences unchanged.
+
 ## v2.0.8
 
 - Show the next scheduled ping on each account card, including Stacked Pings offsets, or the next available session when no earlier ping is scheduled.

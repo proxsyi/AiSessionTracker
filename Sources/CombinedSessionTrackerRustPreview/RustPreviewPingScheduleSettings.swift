@@ -205,7 +205,8 @@ final class RustPreviewPingerDraft: ObservableObject {
     }
 
     @discardableResult
-    func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
+    func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults,
+              profiles: [MultiAccountProfile]? = nil) -> Bool {
         guard stackingValid else { return false }
         let slots = dailySlots
         func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
@@ -216,7 +217,7 @@ final class RustPreviewPingerDraft: ObservableObject {
         }
         let claude = effortToSave(provider: .claude, modelID: claudeModel, preferred: claudeEffort)
         let codex = effortToSave(provider: .codex, modelID: codexModel, preferred: codexEffort)
-        if !scheduleOn || !scheduler.hasSignedInAccounts {
+        if !scheduleOn || !(profiles?.contains { $0.authState == .signedIn } ?? scheduler.hasSignedInAccounts) {
             let snapshot = InactiveSettings(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
                 claudeEffort: claude ?? "", codexEffort: codex ?? "", text: text, autoStart: autoStart,
                 claudeStacking: claudeStacking, codexStacking: codexStacking)
@@ -228,7 +229,7 @@ final class RustPreviewPingerDraft: ObservableObject {
         }
         guard scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
                              claudeEffort: claude, codexEffort: codex, text: text,
-                             autoStart: autoStart, claudeStacking: claudeStacking, codexStacking: codexStacking, consent: true) else { return false }
+                             autoStart: autoStart, claudeStacking: claudeStacking, codexStacking: codexStacking, consent: true, accountProfiles: profiles) else { return false }
         defaults.removeObject(forKey: Self.inactiveKey)
         defaults.set(true, forKey: Self.scheduleEnabledKey)
         return true

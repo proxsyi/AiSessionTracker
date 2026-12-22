@@ -863,6 +863,62 @@ struct TrackerAccountNameDraft {
 final class TrackerAccountNameEdits: ObservableObject {
     @Published private var drafts: [String: TrackerAccountNameDraft] = [:]
 
+    private struct Order {
+        let original: [String]
+        var edited: [String]
+    }
+    @Published private var orders: [MultiAccountProvider: Order] = [:]
+    @Published private var removals: [String: MultiAccountProfile] = [:]
+
+    var hasChanges: Bool { !changed.isEmpty || !orders.isEmpty || !removals.isEmpty }
+    var removedIDs: Set<String> { Set(removals.keys) }
+
+    func order(_ accounts: [MultiAccountProfile], for provider: MultiAccountProvider) -> [MultiAccountProfile] {
+        guard let draft = orders[provider], let sorted = Self.reordered(accounts, ids: draft.edited) else { return accounts }
+        return sorted
+    }
+
+    func stageOrder(_ ids: [String], provider: MultiAccountProvider, current: [MultiAccountProfile]) {
+        let original = current.map(\.id)
+        orders[provider] = ids == original ? nil : .init(original: original, edited: ids)
+    }
+
+    func toggleRemoval(_ profile: MultiAccountProfile) {
+        removals[profile.id] = removals[profile.id] == nil ? profile : nil
+    }
+
+    func applying(to current: MultiAccountStore) throws -> MultiAccountStore {
+        var next = try TrackerAccountNameDraft.applying(changed.filter { removals[$0.original.id] == nil }, to: current)
+        for (provider, draft) in orders {
+            let present = next.profiles(for: provider)
+            guard present.map(\.id) == draft.original,
+                  let sorted = Self.reordered(present, ids: draft.edited) else {
+                throw TrackerAccountNameDraft.SaveError.changedProfile
+            }
+            var iterator = sorted.makeIterator()
+            next.profiles = next.profiles.map { $0.provider == provider ? iterator.next() ?? $0 : $0 }
+        }
+        for original in removals.values {
+            guard let actual = current.profiles.first(where: { $0.id == original.id }),
+                  actual.provider == original.provider, actual.authState == original.authState,
+                  actual.providerAccountId == original.providerAccountId, actual.email == original.email,
+                  actual.workspaceId == original.workspaceId, actual.scheduleOwner == original.scheduleOwner
+            else { throw TrackerAccountNameDraft.SaveError.changedProfile }
+            next.profiles.removeAll { $0.id == original.id }
+            for index in next.selections.indices where next.selections[index].provider == original.provider.rawValue &&
+                next.selections[index].tag == original.id {
+                next.selections[index].tag = MultiAccountMenuSelection.combinedTag
+            }
+        }
+        return next
+    }
+
+    private static func reordered(_ accounts: [MultiAccountProfile], ids: [String]) -> [MultiAccountProfile]? {
+        guard accounts.count == ids.count, Set(ids).count == ids.count else { return nil }
+        let sorted = ids.compactMap { id in accounts.first(where: { $0.id == id }) }
+        return sorted.count == accounts.count ? sorted : nil
+    }
+
     var changed: [TrackerAccountNameDraft] { drafts.values.filter(\.hasChange) }
 
     func text(for profile: MultiAccountProfile) -> String { drafts[profile.id]?.text ?? profile.label }
@@ -874,7 +930,7 @@ final class TrackerAccountNameEdits: ObservableObject {
     }
 
     func keepOnly(_ ids: [String]) { drafts = drafts.filter { ids.contains($0.key) } }
-    func reset() { drafts.removeAll() }
+    func reset() { drafts.removeAll(); orders.removeAll(); removals.removeAll() }
 }
 
 @MainActor
@@ -899,6 +955,7 @@ struct MultiAccountMenuSection: View {
     private let onSignIn: ((String) -> Void)?
     private let onEnroll: ((String) -> Void)?
     private let accountName: (MultiAccountProfile) -> Binding<String>
+    @ObservedObject private var accountEdits: TrackerAccountNameEdits
 
     init(
         bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
@@ -910,7 +967,8 @@ struct MultiAccountMenuSection: View {
         accountDisplaySettings: RustPreviewAccountDisplaySettingsModel? = nil,
         onSignIn: ((String) -> Void)? = nil,
         onEnroll: ((String) -> Void)? = nil,
-        accountName: @escaping (MultiAccountProfile) -> Binding<String> = { .constant($0.label) }
+        accountName: @escaping (MultiAccountProfile) -> Binding<String> = { .constant($0.label) },
+        accountEdits: TrackerAccountNameEdits? = nil
     ) {
         self.bridge = bridge
         self.storeFile = storeFile
@@ -920,6 +978,7 @@ struct MultiAccountMenuSection: View {
         self.onSignIn = onSignIn
         self.onEnroll = onEnroll
         self.accountName = accountName
+        self.accountEdits = accountEdits ?? TrackerAccountNameEdits()
         self._provider = State(initialValue: providers.first ?? .claude)
         self._store = store
         self._accountDisplaySettings = ObservedObject(
@@ -927,7 +986,7 @@ struct MultiAccountMenuSection: View {
         )
     }
 
-    private var accounts: [MultiAccountProfile] { store.profiles(for: provider) }
+    private var accounts: [MultiAccountProfile] { accountEdits.order(store.profiles(for: provider), for: provider) }
     private var selection: MultiAccountMenuSelection { store.selection(for: provider) }
 
     var body: some View {
@@ -1073,12 +1132,14 @@ struct MultiAccountMenuSection: View {
     private func settingsAccountRow(_ profile: MultiAccountProfile) -> some View {
         let index = accounts.firstIndex(where: { $0.id == profile.id }) ?? 0
         let scope = accountDisplaySettings.scope(forProfileID: profile.id)
+        let removed = accountEdits.removedIDs.contains(profile.id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 TextField("Account name", text: accountName(profile))
                     .textFieldStyle(.plain)
                     .modifier(TrackerGlassField(clearGlass: clearGlass))
                     .accessibilityIdentifier("rust-preview-account-name-\(profile.id)")
+                    .disabled(removed)
                 Button {
                     Task { await moveProfile(profile.id, by: -1) }
                 } label: {
@@ -1087,7 +1148,7 @@ struct MultiAccountMenuSection: View {
                 .help("Move account up")
                 .accessibilityLabel("Move \(profile.label) up")
                 .accessibilityIdentifier("rust-preview-profile-move-up-\(profile.id)")
-                .disabled(index == 0)
+                .disabled(removed || index == 0)
                 .trackerGhostButton()
                 Button {
                     Task { await moveProfile(profile.id, by: 1) }
@@ -1097,9 +1158,9 @@ struct MultiAccountMenuSection: View {
                 .help("Move account down")
                 .accessibilityLabel("Move \(profile.label) down")
                 .accessibilityIdentifier("rust-preview-profile-move-down-\(profile.id)")
-                .disabled(index == accounts.count - 1)
+                .disabled(removed || index == accounts.count - 1)
                 .trackerGhostButton()
-                Button("Remove") { Task { await removeProfile(profile.id) } }
+                Button(removed ? "Undo Remove" : "Remove") { accountEdits.toggleRemoval(profile) }
                     .trackerGhostButton()
             }
 
@@ -1108,7 +1169,7 @@ struct MultiAccountMenuSection: View {
                 Spacer(minLength: 4)
                 Button(profile.authState == .signedIn ? "Sign In Again" : "Sign In") { onSignIn?(profile.id) }
                     .trackerGhostButton()
-                    .disabled(onSignIn == nil)
+                    .disabled(removed || onSignIn == nil)
                     .help(onSignIn == nil ? "Sign-in unavailable" : "Sign in to this account")
                     .accessibilityIdentifier("rust-preview-profile-sign-in-\(profile.id)")
             }
@@ -1117,10 +1178,11 @@ struct MultiAccountMenuSection: View {
                 Text("Custom").tag(AccountSettingsScope.custom)
             }
             .pickerStyle(.segmented)
+            .disabled(removed)
             .accessibilityIdentifier("rust-preview-account-settings-scope-\(profile.id)")
 
             if scope == .custom {
-                displaySettingsToggles(for: profile)
+                displaySettingsToggles(for: profile).disabled(removed)
                     .padding(.leading, 10)
                     .accessibilityIdentifier("rust-preview-custom-display-settings-\(profile.id)")
             }
@@ -1400,6 +1462,7 @@ struct MultiAccountMenuSection: View {
         }
     }
 
+    // Non-Settings legacy dashboard actions are explicitly immediate.
     private func removeProfile(_ id: String) async {
         await applyMutation(.removeProfile(id: id), label: "Remove account")
         guard !store.profiles.contains(where: { $0.id == id }) else { return }
@@ -1412,9 +1475,6 @@ struct MultiAccountMenuSection: View {
         let destination = index + offset
         guard orderedIds.indices.contains(destination) else { return }
         orderedIds.swapAt(index, destination)
-        await applyMutation(
-            .reorderProfiles(provider: provider, accountIDs: orderedIds),
-            label: "Reorder accounts"
-        )
+        accountEdits.stageOrder(orderedIds, provider: provider, current: store.profiles(for: provider))
     }
 }
