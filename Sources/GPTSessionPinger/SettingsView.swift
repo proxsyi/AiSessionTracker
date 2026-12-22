@@ -147,7 +147,7 @@ struct SettingsView: View {
     let accountProviderLabel: String?
     let additionalGeneralContent: AnyView?
     let terminalProvider: GPTTerminalSettingsProvider?
-    let previewNextSession: Binding<Bool>?
+    let previewSessionDisplay: AnyView?
     let previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)?
     let previewShortcut: Binding<Bool>?
     let previewRefresh: (() -> Void)?
@@ -206,7 +206,7 @@ struct SettingsView: View {
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
         terminalProvider: GPTTerminalSettingsProvider? = nil,
-        previewNextSession: Binding<Bool>? = nil,
+        previewSessionDisplay: AnyView? = nil,
         previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)? = nil,
         previewShortcut: Binding<Bool>? = nil,
         previewRefresh: (() -> Void)? = nil,
@@ -235,7 +235,7 @@ struct SettingsView: View {
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
         self.terminalProvider = terminalProvider
-        self.previewNextSession = previewNextSession
+        self.previewSessionDisplay = previewSessionDisplay
         self.previewUsage = previewUsage
         self.previewShortcut = previewShortcut
         self.previewRefresh = previewRefresh
@@ -606,12 +606,14 @@ struct SettingsView: View {
 
     private var codexSessionDisplaySection: some View {
         TrackerSettingsSection("Session display") {
-            TrackerSessionDisplaySettings(nextPossible: terminalProvider?.nextVisible ?? $codexDraft.showNextPossibleCountdown, scheduled: $codexDraft.showScheduledCountdown,
-                focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
-                autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: clearGlass,
-                supportsAutoStart: !terminalMode, showsAutoStartHint: previewNextSession == nil)
-            if let previewNextSession {
-                toggleRow("Show next session", isOn: previewNextSession)
+            if let previewSessionDisplay {
+                previewSessionDisplay
+            } else {
+                TrackerSessionDisplaySettings(nextPossible: terminalProvider?.nextVisible ?? $codexDraft.showNextPossibleCountdown,
+                    scheduled: $codexDraft.showScheduledCountdown,
+                    focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
+                    autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: clearGlass,
+                    supportsAutoStart: !terminalMode)
             }
         }
     }

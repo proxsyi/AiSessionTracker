@@ -21,6 +21,45 @@ struct AccountDisplaySettings: Codable, Equatable {
     var showSession: Bool
     var showWeekly: Bool
     var showNextSession: Bool
+    // Optional fields let previous archives preserve their visibility preference.
+    private var sessionOptions: SessionOptions? = nil
+
+    struct SessionOptions: Codable, Equatable {
+        var possible = true
+        var scheduled = true
+        var any: Bool { possible || scheduled }
+    }
+
+    private var preferredSessionOptions: SessionOptions {
+        guard let sessionOptions, sessionOptions.any else { return .init() }
+        return sessionOptions
+    }
+
+    var showNextPossible: Bool {
+        get { showNextSession && preferredSessionOptions.possible }
+        set {
+            guard newValue != showNextPossible else { return }
+            let updated = SessionOptions(possible: newValue, scheduled: showNextScheduled)
+            sessionOptions = updated.possible == updated.scheduled ? nil : updated
+            showNextSession = updated.any
+        }
+    }
+
+    var showNextScheduled: Bool {
+        get { showNextSession && preferredSessionOptions.scheduled }
+        set {
+            guard newValue != showNextScheduled else { return }
+            let updated = SessionOptions(possible: showNextPossible, scheduled: newValue)
+            sessionOptions = updated.possible == updated.scheduled ? nil : updated
+            showNextSession = updated.any
+        }
+    }
+
+    init(showSession: Bool, showWeekly: Bool, showNextSession: Bool) {
+        self.showSession = showSession
+        self.showWeekly = showWeekly
+        self.showNextSession = showNextSession
+    }
 
     static let allVisible = AccountDisplaySettings(
         showSession: true,

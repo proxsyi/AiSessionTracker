@@ -482,7 +482,7 @@ public struct GPTCombinedSettingsContent: View {
     private let accountProviderLabel: String?
     private let additionalGeneralContent: AnyView?
     private let terminalProvider: GPTTerminalSettingsProvider?
-    private let previewNextSession: Binding<Bool>?
+    private let previewSessionDisplay: AnyView?
     private let previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)?
     private let previewShortcut: Binding<Bool>?
     private let previewRefresh: (() -> Void)?
@@ -506,7 +506,7 @@ public struct GPTCombinedSettingsContent: View {
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
         terminalProvider: GPTTerminalSettingsProvider? = nil,
-        previewNextSession: Binding<Bool>? = nil,
+        previewSessionDisplay: AnyView? = nil,
         previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)? = nil,
         previewShortcut: Binding<Bool>? = nil,
         previewRefresh: (() -> Void)? = nil,
@@ -529,7 +529,7 @@ public struct GPTCombinedSettingsContent: View {
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
         self.terminalProvider = terminalProvider
-        self.previewNextSession = previewNextSession
+        self.previewSessionDisplay = previewSessionDisplay
         self.previewUsage = previewUsage
         self.previewShortcut = previewShortcut
         self.previewRefresh = previewRefresh
@@ -558,7 +558,7 @@ public struct GPTCombinedSettingsContent: View {
             accountProviderLabel: accountProviderLabel,
             additionalGeneralContent: additionalGeneralContent,
             terminalProvider: terminalProvider,
-            previewNextSession: previewNextSession,
+            previewSessionDisplay: previewSessionDisplay,
             previewUsage: previewUsage,
             previewShortcut: previewShortcut,
             previewRefresh: previewRefresh,

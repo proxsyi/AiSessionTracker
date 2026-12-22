@@ -223,6 +223,28 @@ final class RustPreviewPingSchedulerTests: XCTestCase {
         XCTAssertEqual(scheduler.nextSession(for: account, readings: [:]), .scheduled(now.addingTimeInterval(9 * 3600)))
     }
 
+    @MainActor
+    func testExplicitSessionTimingsKeepAvailabilitySeparateFromWaterfallSchedule() throws {
+        let suite = "tracker.scheduler.display-mode." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = try XCTUnwrap(calendar.date(from: .init(year: 2026, month: 12, day: 21, hour: 4)))
+        let profiles = [profile("one", .codex, "codex-1"), profile("two", .codex, "codex-2")]
+        let scheduler = RustPreviewPingScheduler(defaults: defaults, clock: { now }, calendar: calendar)
+        scheduler.start(profiles: { profiles }, send: { _, _, _, _ in .blocked })
+        let reset = now.addingTimeInterval(1200)
+        let readings = ["two": [MultiAccountReading(accountId: "two", window: .fiveHour, scope: "fixture",
+            usedPercent: 27, resetsAtUnix: Int64(reset.timeIntervalSince1970), freshness: .fresh, refreshFailed: false)]]
+        XCTAssertNil(scheduler.nextScheduledSession(for: profiles[1]))
+        XCTAssertEqual(scheduler.nextPossibleSession(for: profiles[1], readings: readings), reset)
+        XCTAssertTrue(scheduler.save(slots: [.init(hour: 5, minute: 0)], claudeModel: "", codexModel: "codex-fixture",
+            autoStart: true, codexStacking: .init(enabled: true, spacingMinutes: 120), consent: true))
+        XCTAssertEqual(scheduler.nextScheduledSession(for: profiles[1]), now.addingTimeInterval(3 * 3600))
+        XCTAssertEqual(scheduler.nextPossibleSession(for: profiles[1], readings: readings), reset)
+    }
+
     private func profile(_ id: String, _ provider: MultiAccountProvider, _ identity: String) -> MultiAccountProfile {
         MultiAccountProfile(id: id, provider: provider, label: id, email: nil,
                             providerAccountId: identity, workspaceId: nil, workspaceDisplayName: nil,
