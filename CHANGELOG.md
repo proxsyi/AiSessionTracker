@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.8
 
 - Show the next scheduled ping on each account card, including Stacked Pings offsets, or the next available session when no earlier ping is scheduled.
 - Show only Close when Settings has no pending edits, even if the saved ping schedule needs its accounts updated.
