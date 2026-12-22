@@ -6,6 +6,30 @@ struct RustPreviewPingModel: Identifiable, Sendable {
     let name: String
     let efforts: [String]
 
+    // Public Anthropic input/output rates for short pings are the proxy here;
+    // these are not measured Claude Code subscription usage percentages.
+    static func recommendedClaudeModel(in models: [Self]) -> String? {
+        for family in ["claude-haiku-5-5", "claude-haiku-4-5"] {
+            if let model = models.first(where: { $0.id == family || $0.id.hasPrefix(family + "-") }) {
+                return model.id
+            }
+        }
+        return nil
+    }
+
+    var claudePickerName: String {
+        let cleaned = name.replacingOccurrences(
+            of: #"(?i)\s*\((?:default(?:\s*(?:,|/|and)\s*recommended)?|recommended)\)"#,
+            with: "", options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty && !["default", "recommended", "default and recommended", "default recommended"].contains(cleaned.lowercased()) {
+            return cleaned
+        }
+        let model = id.split(separator: "-")
+        guard model.count >= 4 else { return id }
+        return "Claude \(model[1].capitalized) \(model[2]).\(model[3])"
+    }
+
     static func sorted(_ models: [Self], provider: MultiAccountProvider) -> [Self] {
         let families = provider == .claude ? ["haiku", "sonnet", "opus"] : ["nano", "mini", "luna", "terra", "sol", "astra"]
         func rank(_ model: Self) -> Int { families.firstIndex(where: model.id.lowercased().contains) ?? families.count }
@@ -209,6 +233,7 @@ struct RustPreviewPingScheduleSettings: View {
 
     private func modelFields(selected: Binding<String>, effort: Binding<String>) -> some View {
         let choices = model.pingModels[provider] ?? []
+        let recommended = provider == .claude ? RustPreviewPingModel.recommendedClaudeModel(in: choices) : nil
         let current = choices.first(where: { $0.id == selected.wrappedValue })
         let allowed = provider == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
         let available = allowed.filter { current?.efforts.contains($0) == true }
@@ -221,7 +246,10 @@ struct RustPreviewPingScheduleSettings: View {
                 } else {
                     Picker("\(provider.displayName) model", selection: selected) {
                         Text("Choose a model").tag("")
-                        ForEach(choices) { Text($0.name).tag($0.id) }
+                        ForEach(choices) { choice in
+                            let name = provider == .claude ? choice.claudePickerName : choice.name
+                            Text(choice.id == recommended ? "\(name) (recommended)" : name).tag(choice.id)
+                        }
                         if !selected.wrappedValue.isEmpty && current == nil { Text(selected.wrappedValue).tag(selected.wrappedValue) }
                     }.labelsHidden()
                         .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
