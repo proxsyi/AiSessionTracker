@@ -140,6 +140,15 @@ final class RustPreviewPingerDraft: ObservableObject {
         autoStart = plan.autoStart ?? false
     }
 
+    static func keepImportedPlanInactive(_ plan: RustPreviewPingScheduler.Plan, defaults: UserDefaults) {
+        guard defaults.object(forKey: inactiveKey) == nil else { return }
+        let imported = InactiveSettings(slots: plan.slots, claudeModel: plan.claudeModel,
+            codexModel: plan.codexModel, claudeEffort: plan.claudeEffort ?? "",
+            codexEffort: plan.codexEffort ?? "", text: plan.pingText ?? RustPreviewPingScheduler.defaultMessage,
+            autoStart: false)
+        if let data = try? JSONEncoder().encode(imported) { defaults.set(data, forKey: inactiveKey) }
+    }
+
     @discardableResult
     func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
         let slots = times.map { time -> RustPreviewPingScheduler.Slot in

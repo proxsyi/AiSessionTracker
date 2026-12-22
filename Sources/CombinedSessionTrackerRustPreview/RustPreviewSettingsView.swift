@@ -194,6 +194,10 @@ struct RustPreviewSettingsView: View {
 
     private func savePingSettings() -> Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return true }
+        if pingerDraft.scheduleOn && TrackerProductionHandoff.olderPingerRunning {
+            pingSaveError = "Quit Session Tracker Rust Dev or the older CLI candidate before enabling pings here."
+            return false
+        }
         guard pingerDraft.save(to: model.pingScheduler, models: model.pingModels, defaults: RustPreviewIdentity.appPreferences) else {
             pingSaveError = model.pingScheduler.message ?? "Check the models, ping message, and daily times."
             return false

@@ -176,7 +176,7 @@ final class RustPreviewAppModel: ObservableObject {
             guard let self else { return [] }
             return self.multiAccountStoreFile.load().profiles
         }, send: { [weak self] profile, account, model, due in
-            guard let self else { return .blocked }
+            guard let self, !TrackerProductionHandoff.olderPingerRunning else { return .blocked }
             let executable: String
             let directory: URL
             switch profile.provider {
