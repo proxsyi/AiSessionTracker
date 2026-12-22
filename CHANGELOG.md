@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.6
 
 - Commit account name edits with the main Settings Save button, or discard them with Cancel.
 - Keep a single Liquid Glass Close button when Settings has no staged changes. Cancel slides out beside Save when edits are pending and merges back when you undo them.
