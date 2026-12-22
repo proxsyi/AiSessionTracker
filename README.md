@@ -12,31 +12,55 @@ Requires an Apple silicon Mac running macOS 13 or later. Claude Code and Codex a
 
 ## Connect an account
 
-1. Click the menu-bar icon and choose **Settings**.
-2. Select **Claude** or **Codex**, then open **General → Add Profile**.
-3. Complete the provider’s own CLI sign-in. Repeat to add another account.
+Click the Session Tracker icon in the menu bar and choose **Settings**.
 
-Open the menu-bar popup to see usage and reset times for each account. Reading usage does not send a ping. Session Tracker keeps its profile storage separate from your regular CLI sessions.
+1. Select **Claude** or **Codex** and open **General**.
+2. Scroll to **Add Profile…**, name the account, and complete the provider’s CLI sign-in. Repeat to connect another account.
+
+<img src="docs/screenshots/connect-account.png" alt="Step 1 points to the provider tab; step 2 points to Add Profile at the bottom of General." width="500">
+
+The menu-bar popup shows usage and reset times for each account. Reading usage does not send a ping, and signing in here does not replace your normal CLI login.
 
 ## Customize the menu bar
 
-In **Settings → Menu Bar**, choose **5 hours** or **7 days** for each provider. Pick a specific account, use the first signed-in account, or select **Show combined usage**. Combined usage averages verified readings across all signed-in accounts for that provider; it shows no total when a reading is missing. By default, the menu bar shows **100%** when every signed-in account for that provider reaches its verified weekly limit, even with the five-hour window selected.
+1. Open **Settings → Menu Bar**.
+2. Pick **5 hours** or **7 days** for each provider.
+3. Turn on **Show combined usage** to average verified readings across signed-in accounts for that provider. Leave it off to choose a specific account or use the first signed-in account.
 
-## Schedule pings and alerts
+<img src="docs/screenshots/menu-bar-settings.png" alt="Numbered arrows point to Menu Bar, the usage window, and Show combined usage." width="500">
 
-- In **Claude or Codex → General → Session Pinger**, choose the model and effort for each connected provider. The shared schedule starts with 5 a.m., 10 a.m., 3 p.m., and 8 p.m. in your local time. Verify your profiles, choose models, then **Save** to activate it. Turn **Schedule pings** off before saving to keep it inactive.
-- Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Session Tracker does not change billing settings.
-- In each provider’s **Alerts** tab, manage notifications and thresholds. Five-hour and weekly usage, ping, and service alerts default to on; macOS notification permission still applies.
-- **System** contains Launch at Login and Wake Support. Launch at Login defaults to on when you first open an installed copy; you can turn it off there. Wake Support requires administrator approval. Quit older copies and disable their wake support before enabling it here.
+Combined usage shows no total if a reading is missing. By default, the menu bar shows **100%** when every signed-in account for that provider has reached its verified weekly limit, even with the five-hour window selected.
+
+## Schedule pings
+
+In **Settings → Claude or Codex → General → Session Pinger**:
+
+1. After signing in, choose the model and effort for each connected provider.
+2. Leave **Schedule pings** on.
+3. Review the shared daily times. They start at 5 a.m., 10 a.m., 3 p.m., and 8 p.m. in your local time.
+4. Click **Save** to activate the schedule. To stop it, turn **Schedule pings** off and save again.
+
+<img src="docs/screenshots/session-pinger-settings.png" alt="Numbered arrows point to the ping model area, Schedule pings toggle, daily times, and Save button." width="500">
+
+Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Session Tracker does not change billing settings.
+
+## Manage alerts
+
+Open **Settings → Claude or Codex → Alerts**. Each provider has its own settings.
+
+1. **Enable notifications** is the master switch. macOS notification permission still applies.
+2. Pick usage thresholds separately for the five-hour session and the weekly window.
+3. Choose which ping events to report. Scroll down to configure service outage and degraded-performance alerts.
+
+<img src="docs/screenshots/alert-settings.png" alt="Numbered arrows point to the master notification switch, the threshold buttons, and Enable ping alerts." width="500">
+
+Usage, ping, and service alerts default to on. Turning the master switch off keeps your category choices for later.
+
+## Launch at Login and Wake Support
+
+Both controls are under **Settings → System**. Launch at Login defaults to on after you first open an installed copy. Wake Support requires administrator approval; quit older copies and disable their wake support before enabling it here.
 
 Claude scheduled delivery, wake from sleep, and Launch at Login have not been verified end to end.
-
-## Screenshots
-
-<p>
-  <img src="docs/screenshots/session-pinger-settings.png" alt="Session Pinger with the four default times" width="390">
-  <img src="docs/screenshots/menu-bar-settings.png" alt="Menu Bar settings for Claude and Codex" width="390">
-</p>
 
 ## Upgrade
 

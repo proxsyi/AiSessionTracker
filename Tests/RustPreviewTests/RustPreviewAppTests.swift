@@ -252,7 +252,12 @@ final class RustPreviewAppTests: XCTestCase {
         window.center()
         window.orderFront(nil)
         enableEnhancedAccessibilityForCurrentProcess()
-        func capture(_ name: String) throws {
+        func capture(_ name: String, _ arrows: [(String, CGPoint, CGPoint)]) throws {
+            let overlay = DocumentationCallouts(frame: host.bounds, arrows: arrows)
+            host.addSubview(overlay, positioned: .above, relativeTo: nil)
+            overlay.displayIfNeeded()
+            host.displayIfNeeded()
+            defer { overlay.removeFromSuperview() }
             let capture = Process()
             capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), export.appendingPathComponent(name).path]
@@ -260,11 +265,51 @@ final class RustPreviewAppTests: XCTestCase {
             capture.waitUntilExit()
             XCTAssertEqual(capture.terminationStatus, 0)
         }
+        func scrollContents(toBottom bottom: Bool) throws {
+            func findScroll(_ view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView { return scroll }
+                return view.subviews.lazy.compactMap(findScroll).first
+            }
+            let scroll = try XCTUnwrap(findScroll(host))
+            let document = try XCTUnwrap(scroll.documentView)
+            let maxY = max(0, document.bounds.height - scroll.contentView.bounds.height)
+            let point = NSPoint(x: 0, y: bottom == document.isFlipped ? maxY : 0)
+            scroll.contentView.scroll(to: point)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         try await Task.sleep(for: .milliseconds(400))
-        try capture("session-pinger-settings.png")
+        try capture("session-pinger-settings.png", [
+            ("1", CGPoint(x: 155, y: 222), CGPoint(x: 113, y: 222)),
+            ("2", CGPoint(x: 397, y: 251), CGPoint(x: 432, y: 284)),
+            ("3", CGPoint(x: 316, y: 388), CGPoint(x: 291, y: 423)),
+            ("4", CGPoint(x: 383, y: 632), CGPoint(x: 425, y: 661))
+        ])
         XCTAssertTrue(pressAccessibilityButton("rust-preview-settings-menu-bar", in: host))
         try await Task.sleep(for: .milliseconds(400))
-        try capture("menu-bar-settings.png")
+        try capture("menu-bar-settings.png", [
+            ("1", CGPoint(x: 369, y: 29), CGPoint(x: 406, y: 29)),
+            ("2", CGPoint(x: 201, y: 266), CGPoint(x: 176, y: 282)),
+            ("3", CGPoint(x: 205, y: 333), CGPoint(x: 174, y: 315))
+        ])
+        XCTAssertTrue(pressAccessibilityButton("Done", in: host, alsoMatchLabel: true))
+        try await Task.sleep(for: .milliseconds(250))
+        try scrollContents(toBottom: true)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(accessibilityDescription(of: host).contains("Add Profile"))
+        try capture("connect-account.png", [
+            ("1", CGPoint(x: 271, y: 60), CGPoint(x: 239, y: 43)),
+            ("2", CGPoint(x: 179, y: 591), CGPoint(x: 139, y: 594))
+        ])
+        XCTAssertTrue(pressAccessibilityButton("Alerts", in: host, alsoMatchLabel: true))
+        try await Task.sleep(for: .milliseconds(400))
+        try scrollContents(toBottom: false)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(accessibilityDescription(of: host).contains("Enable notifications"))
+        try capture("alert-settings.png", [
+            ("1", CGPoint(x: 392, y: 177), CGPoint(x: 427, y: 183)),
+            ("2", CGPoint(x: 390, y: 337), CGPoint(x: 350, y: 348)),
+            ("3", CGPoint(x: 391, y: 492), CGPoint(x: 427, y: 497))
+        ])
     }
 
     @MainActor
@@ -277,14 +322,20 @@ final class RustPreviewAppTests: XCTestCase {
         )
     }
 
-    private func pressAccessibilityButton(_ identifier: String, in root: Any) -> Bool {
+    private func pressAccessibilityButton(_ identifier: String, in root: Any, alsoMatchLabel: Bool = false) -> Bool {
         var visited = Set<ObjectIdentifier>()
         func walk(_ value: Any) -> Bool {
             guard let object = value as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { return false }
             let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
             let pressSelector = NSSelectorFromString("accessibilityPerformPress")
-            if object.responds(to: identifierSelector),
-               object.perform(identifierSelector)?.takeUnretainedValue() as? String == identifier,
+            let matchesIdentifier = object.responds(to: identifierSelector) &&
+                object.perform(identifierSelector)?.takeUnretainedValue() as? String == identifier
+            let matchesLabel = alsoMatchLabel && ["accessibilityLabel", "accessibilityTitle"].contains { attribute in
+                let selector = NSSelectorFromString(attribute)
+                return object.responds(to: selector) &&
+                    object.perform(selector)?.takeUnretainedValue() as? String == identifier
+            }
+            if matchesIdentifier || matchesLabel,
                object.responds(to: pressSelector), let implementation = object.method(for: pressSelector) {
                 typealias Press = @convention(c) (AnyObject, Selector) -> Bool
                 return unsafeBitCast(implementation, to: Press.self)(object, pressSelector)
@@ -324,5 +375,57 @@ final class RustPreviewAppTests: XCTestCase {
         }
 
         return collect(root, depth: 0).joined(separator: "\n")
+    }
+}
+
+/// On-screen labels for the opt-in README captures. The live views underneath
+/// stay unchanged, and no user storage or desktop pixels are captured.
+@MainActor
+private final class DocumentationCallouts: NSView {
+    private let arrows: [(String, CGPoint, CGPoint)]
+    override var isFlipped: Bool { true }
+
+    init(frame: NSRect, arrows: [(String, CGPoint, CGPoint)]) {
+        self.arrows = arrows
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ink = NSColor(srgbRed: 0.56, green: 0.95, blue: 0.88, alpha: 1)
+        let dark = NSColor(srgbRed: 0.07, green: 0.15, blue: 0.16, alpha: 1)
+        for (number, start, end) in arrows {
+            let angle = atan2(end.y - start.y, end.x - start.x)
+            let path = NSBezierPath()
+            path.move(to: start)
+            path.line(to: end)
+            for direction in [-0.54, 0.54] {
+                path.move(to: end)
+                path.line(to: CGPoint(x: end.x - 9 * cos(angle + direction),
+                                      y: end.y - 9 * sin(angle + direction)))
+            }
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            dark.setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            ink.setStroke()
+            path.lineWidth = 2.5
+            path.stroke()
+            let badge = NSBezierPath(ovalIn: NSRect(x: start.x - 11, y: start.y - 11, width: 22, height: 22))
+            ink.setFill()
+            badge.fill()
+            dark.setStroke()
+            badge.lineWidth = 1
+            badge.stroke()
+            let label = NSAttributedString(string: number, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold), .foregroundColor: dark
+            ])
+            let size = label.size()
+            label.draw(at: CGPoint(x: start.x - size.width / 2, y: start.y - size.height / 2))
+        }
     }
 }
