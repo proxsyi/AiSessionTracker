@@ -45,7 +45,7 @@ async function managedConfigPresent() {
 }
 
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-const fullModelId = value => typeof value === "string" && /^claude-(haiku|sonnet|opus)-[0-9a-z.-]{2,85}$/.test(value);
+const fullModelId = value => typeof value === "string" && /^claude-(haiku|sonnet|opus|fable)-[0-9a-z.-]{2,85}$/.test(value);
 
 async function sendRequest() {
   let length = 0;

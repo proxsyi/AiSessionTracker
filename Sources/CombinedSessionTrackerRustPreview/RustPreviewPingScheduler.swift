@@ -64,7 +64,7 @@ final class RustPreviewPingScheduler: ObservableObject {
         private static func validModel(_ model: String, for provider: MultiAccountProvider) -> Bool {
             let characters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-._")
             return (1...99).contains(model.utf8.count) && model.unicodeScalars.allSatisfy(characters.contains) &&
-                (provider == .codex || ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: model.hasPrefix))
+                (provider == .codex || ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"].contains(where: model.hasPrefix))
         }
     }
 

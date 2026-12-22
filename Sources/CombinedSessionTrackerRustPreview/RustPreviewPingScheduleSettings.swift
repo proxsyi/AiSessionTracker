@@ -31,12 +31,33 @@ struct RustPreviewPingModel: Identifiable, Sendable {
     }
 
     static func sorted(_ models: [Self], provider: MultiAccountProvider) -> [Self] {
-        let families = provider == .claude ? ["haiku", "sonnet", "opus"] : ["nano", "mini", "luna", "terra", "sol", "astra"]
-        func rank(_ model: Self) -> Int { families.firstIndex(where: model.id.lowercased().contains) ?? families.count }
-        var seen = Set<String>()
-        return models.filter { seen.insert($0.id).inserted }.sorted {
-            rank($0) == rank($1) ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : rank($0) < rank($1)
+        let families = provider == .claude ? ["haiku", "sonnet", "opus", "fable"] : ["luna", "terra", "sol", "astra"]
+        func words(_ value: String) -> [String] {
+            value.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
         }
+        func version(_ value: String) -> [Int] {
+            // Versions are compact numeric components. Dated model IDs use
+            // a longer suffix, which must not be mistaken for a version.
+            let parts = words(value).drop(while: { Int($0) == nil })
+            return parts.prefix(while: { $0.count <= 3 && Int($0) != nil }).compactMap { Int($0) }
+        }
+        var seen = Set<String>()
+        return models.filter { seen.insert($0.id).inserted }.map { model in
+            let names = words(model.id) + words(model.name)
+            let rank = families.firstIndex(where: names.contains) ?? families.count
+            let idVersion = version(model.id)
+            return (model: model, rank: rank, version: idVersion.isEmpty ? version(model.name) : idVersion)
+        }.sorted { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            for index in 0..<max(lhs.version.count, rhs.version.count) {
+                let left = index < lhs.version.count ? lhs.version[index] : 0
+                let right = index < rhs.version.count ? rhs.version[index] : 0
+                if left != right { return left < right }
+            }
+            let order = lhs.model.name.localizedStandardCompare(rhs.model.name)
+            if order == .orderedSame { return lhs.model.id < rhs.model.id }
+            return order == .orderedAscending
+        }.map(\.model)
     }
 }
 

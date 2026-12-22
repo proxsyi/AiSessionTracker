@@ -113,9 +113,14 @@ fn dispatch(
         return "blocked_billing";
     }
     if request.model.len() > 99
-        || !["claude-haiku-", "claude-sonnet-", "claude-opus-"]
-            .iter()
-            .any(|p| request.model.starts_with(p))
+        || ![
+            "claude-haiku-",
+            "claude-sonnet-",
+            "claude-opus-",
+            "claude-fable-",
+        ]
+        .iter()
+        .any(|p| request.model.starts_with(p))
         || !request
             .model
             .bytes()

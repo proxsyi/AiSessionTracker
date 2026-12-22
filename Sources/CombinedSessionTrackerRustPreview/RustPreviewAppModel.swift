@@ -138,7 +138,7 @@ final class RustPreviewAppModel: ObservableObject {
                           (1...256).contains(records.count) else { continue }
                     choices = records.compactMap { row in
                         guard let id = (row["id"] as? String) ?? (row["choice"] as? String),
-                              ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix),
+                              ["claude-haiku-", "claude-sonnet-", "claude-opus-", "claude-fable-"].contains(where: id.hasPrefix),
                               let name = row["name"] as? String else { return nil }
                         return RustPreviewPingModel(id: id, name: name, efforts: row["effort"] as? [String] ?? [])
                     }
