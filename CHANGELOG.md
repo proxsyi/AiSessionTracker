@@ -1,36 +1,16 @@
 # Changelog
 
-## Unreleased — Rust developer preview
+## v0.2.0
 
-- Enroll Claude and Codex profiles through the official CLIs. Keep each CLI profile and Tracker’s local records separate from existing sessions.
-- Show verified per-profile usage, session and weekly reset times, and the next-session countdown in the shared menu-bar dashboard.
-- Share the provider Settings layout, add click-to-copy for Codex sign-in codes, and document the opt-in local build.
-- This is not a release: same-provider multi-account acceptance and scheduled wake/ping handoff are not signed off.
+- One Session Tracker app for Claude Code and Codex, with official CLI sign-in and isolated per-account usage. The former standalone apps and ChatGPT web tracking are not part of this release.
+- See session and weekly usage, resets, and individual or combined usage in the menu bar. Combined usage averages the verified percentages for the chosen window.
+- Use one opt-in schedule for verified Claude and Codex profiles, with up to eight local times and a separate chat for each account and model. The model and effort pickers mark lower-cost choices; exhausted accounts skip and unconfirmed sends never retry automatically.
+- Keep provider notifications opt-in and manage ping settings with the main Settings Save button.
+- Import local CLI preview profile labels and schedule preferences as inactive settings. Reconnect through the official CLIs and review the schedule before enabling it; credentials and wake settings are not copied.
 
-## CLI Preview 0.2.0 beta 1 (2026-12-15)
+## CLI Preview 0.2.0 beta 1 (2026-12-15) — source only
 
-Source-only prerelease. Session Tracker 0.1.7 remains the current signed and notarized download.
-
-- Remove the redundant unavailable suffix from blocked Codex percentage rows, keeping their reset and red percentage.
-
-- Show the Claude five-hour reset alongside usage when the CLI reports it. Remove manual Ping now controls without changing scheduled pings.
-
-- Match Claude and Codex usage labels and refresh actions. Retire Claude Code status-line setup from Settings without changing existing terminal configuration.
-
-- Restore the Settings layout and place terminal sign-in, model and schedule controls under each provider. Show next scheduled times from the CLI timers without enabling legacy ping routes.
-- Read Claude Code and Codex usage windows and model catalogs through their installed CLIs without sending prompts.
-- Add separate opt-in daily schedules, account-bound credit confirmation, and an isolated Codex sign-in for the dedicated ping conversation.
-- Reserve each scheduled slot before dispatch. Skip exhausted limits quietly and never retry an uncertain delivery automatically.
-- Package a Finder-launchable local candidate that keeps the published app's settings and update identity separate.
-- Share the bounded subprocess runner for both provider pings and keep captured helper output out of application logs.
-
-- Add default-off CLI alerts, local weekly history, custom messages, and a separate auto-start opt-in.
-- Offer optional isolated CLI wake alarms after administrator installation and a separate enable step.
-- Limit the CLI build to Claude and Codex; preserve the legacy ChatGPT-web product.
-- Offer dedicated Codex browser sign-in without a device code, group models by usage class, and edit active daily ping times in place.
-- Restore the native Ping editor for both providers, use only reported model efforts, remove the separate credits checkbox, and add opt-in visibility control for newly discovered Claude limits.
-
-Add a verified installed state for the optional CLI wake helper and accept elapsed-time reset labels reported by Claude Code. Live scheduled sends, physical wake, and public distribution of this CLI build remain unverified.
+[Claude Code and Codex CLI prerelease](https://github.com/proxsyi/AiSessionTracker/releases/tag/cli-v0.2.0-beta.1). This preview is not an in-app update or notarized installer.
 
 ## v0.1.7
 
