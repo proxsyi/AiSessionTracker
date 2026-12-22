@@ -397,7 +397,7 @@ struct RustPreviewPingScheduleSettings: View {
                 .accessibilityIdentifier("tracker-ping-stacking-help-\(provider.rawValue)")
                 .onHover { hoveringStackingHelp = $0 }
                 .onExitCommand { pinnedStackingHelp = false; hoveringStackingHelp = false }
-                .overlay(alignment: .topLeading) {
+                .overlay(alignment: .bottomLeading) {
                     if hoveringStackingHelp || pinnedStackingHelp {
                         Text(stackingHelp)
                             .font(.caption)
@@ -408,7 +408,7 @@ struct RustPreviewPingScheduleSettings: View {
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
                             .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.4), lineWidth: 1) }
                             .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                            .alignmentGuide(.top) { $0[.bottom] + 8 }
+                            .offset(y: -26)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
