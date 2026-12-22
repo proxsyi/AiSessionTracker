@@ -65,6 +65,90 @@ final class RustPreviewPingSchedulerTests: XCTestCase {
         XCTAssertEqual(observed, ["Reply READY.:low", "Reply READY.:low"])
     }
 
+    @MainActor
+    func testStackedDispatchUsesSavedOrderAndWrapsAcrossMidnight() async throws {
+        let suite = "tracker.scheduler.stacking." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let start = try XCTUnwrap(calendar.date(from: .init(year: 2026, month: 1, day: 20)))
+        let at: (Int) -> Date = { start.addingTimeInterval(TimeInterval($0 * 3600)) }
+        var clock = at(4)
+        let fixed = (1...4).map { number in
+            profile("claude-\(number)", .claude, "claude:08bd014a-b8b4-4630-bfb7-c8198143af0\(number)")
+        } + [profile("codex-1", .codex, "workspace-seat-1")]
+        var current = fixed
+        let scheduler = RustPreviewPingScheduler(defaults: defaults, clock: { clock }, calendar: calendar)
+        var sent: [String] = []
+        var wakeDate: Date?
+        scheduler.onNextFireDateChange = { wakeDate = $0 }
+        scheduler.start(profiles: { current }, send: { profile, _, _, _ in sent.append(profile.id); return .sent })
+        XCTAssertTrue(scheduler.save(slots: [5, 14, 23].map { .init(hour: $0, minute: 0) },
+            claudeModel: "claude-haiku-fixture", codexModel: "codex-fixture", autoStart: true,
+            claudeStacking: .init(enabled: true, spacingMinutes: 120), consent: true))
+        let plan = try XCTUnwrap(scheduler.plan)
+        XCTAssertGreaterThan(plan.timeline.count, 8)
+        XCTAssertTrue(plan.hasStackedAccounts)
+        XCTAssertFalse(plan.stacking(for: .codex).enabled)
+        XCTAssertEqual(wakeDate, at(5))
+        XCTAssertEqual(scheduler.nextEvent(for: .claude)?.date, at(5))
+        XCTAssertEqual(scheduler.nextEvent(for: .codex)?.date, at(5))
+        current.reverse() // Not saved; this must not change the verified schedule order.
+        clock = at(5)
+        let first = await scheduler.fire(due: clock)
+        let duplicate = await scheduler.fire(due: clock)
+        XCTAssertEqual(first, .sent)
+        XCTAssertEqual(duplicate, .quietSkip)
+        XCTAssertEqual(Set(sent), ["claude-1", "claude-4", "codex-1"])
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(scheduler.nextEvent(for: .claude)?.date, at(7))
+        XCTAssertEqual(scheduler.nextEvent(for: .codex)?.date, at(14))
+        sent.removeAll()
+        clock = at(7)
+        let second = await scheduler.fire(due: clock)
+        XCTAssertEqual(second, .sent)
+        XCTAssertEqual(sent, ["claude-2"])
+        sent.removeAll()
+        clock = at(25)
+        let afterMidnight = await scheduler.fire(due: clock)
+        XCTAssertEqual(afterMidnight, .sent)
+        XCTAssertEqual(sent, ["claude-2"])
+    }
+
+    @MainActor
+    func testStackingDraftPersistsIndependentlyAndOldPlansDefaultOff() throws {
+        let suite = "tracker.scheduler.compatibility." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let oldPlan = """
+        {"hour":5,"minute":0,"accounts":[{"id":"codex","provider":"codex","scope":"51eeae5d-754b-4e91-b715-84631e61990b"}],
+        "claudeModel":"","codexModel":"fixture-codex","consent":true}
+        """
+        let decoded = try JSONDecoder().decode(RustPreviewPingScheduler.Plan.self, from: Data(oldPlan.utf8))
+        XCTAssertTrue(decoded.valid)
+        XCTAssertEqual(decoded.stacking(for: .codex), .init())
+        XCTAssertEqual(decoded.timeline[.init(hour: 5, minute: 0)]?.map(\.id), ["codex"])
+
+        let scheduler = RustPreviewPingScheduler(defaults: defaults)
+        let draft = RustPreviewPingerDraft()
+        draft.loadOnce(from: nil, defaults: defaults)
+        XCTAssertFalse(draft.hasChanges)
+        draft.codexStacking.enabled = true
+        draft.codexStacking.spacingMinutes = 95
+        XCTAssertTrue(draft.hasChanges)
+        draft.codexStacking = .init()
+        XCTAssertFalse(draft.hasChanges)
+        draft.claudeStacking.enabled = true
+        draft.claudeStacking.spacingMinutes = 65
+        XCTAssertTrue(draft.save(to: scheduler, models: [:], defaults: defaults))
+        let reloaded = RustPreviewPingerDraft()
+        reloaded.loadOnce(from: nil, defaults: defaults)
+        XCTAssertEqual(reloaded.claudeStacking, .init(enabled: true, spacingMinutes: 65))
+        XCTAssertEqual(reloaded.codexStacking, .init())
+        XCTAssertFalse(reloaded.hasChanges)
+    }
+
     private func profile(_ id: String, _ provider: MultiAccountProvider, _ identity: String) -> MultiAccountProfile {
         MultiAccountProfile(id: id, provider: provider, label: id, email: nil,
                             providerAccountId: identity, workspaceId: nil, workspaceDisplayName: nil,

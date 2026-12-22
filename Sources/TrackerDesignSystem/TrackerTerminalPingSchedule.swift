@@ -40,11 +40,12 @@ public final class TrackerTerminalPingSchedule {
     }
     public var nextFireDate: Date? { timer.nextFireDate }
 
-    public init(clock: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent, send: @escaping Send) {
+    public init(clock: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent,
+                matchingPolicy: Calendar.MatchingPolicy = .nextTime, send: @escaping Send) {
         now = clock
         self.calendar = calendar
         self.send = send
-        timer = TrackerDailyScheduler(clock: clock, calendar: calendar)
+        timer = TrackerDailyScheduler(clock: clock, calendar: calendar, matchingPolicy: matchingPolicy)
         timer.onFireSlot = { [weak self] due in
             guard let self else { return }
             let expectedGeneration = self.generation
