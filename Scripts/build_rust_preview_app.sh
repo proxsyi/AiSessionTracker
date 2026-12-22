@@ -86,8 +86,21 @@ if [[ "$LIVE_DEV" == true || "$PRODUCTION" == true ]]; then
         signing=(--force --options runtime --timestamp --sign "$identity")
     fi
     for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport ais-codex-cli-ping ais-claude-cli-ping SessionTrackerPreviewWakeHelper; do
-        codesign "${signing[@]}" "$APP_DIR/Contents/Resources/$helper"
+        if [[ "$PRODUCTION" == true && "$helper" == ais-claude-cli ]]; then
+            codesign "${signing[@]}" --entitlements Resources/ClaudeHelper.entitlements "$APP_DIR/Contents/Resources/$helper"
+        else
+            codesign "${signing[@]}" "$APP_DIR/Contents/Resources/$helper"
+        fi
     done
+    if [[ "$PRODUCTION" == true ]]; then
+        # Empty input reaches the argument guard without using a CLI account.
+        if probe="$("$APP_DIR/Contents/Resources/ais-claude-cli" </dev/null 2>/dev/null)"; then
+            echo "ERROR: signed Claude helper unexpectedly accepted empty input." >&2; exit 1
+        fi
+        [[ "$probe" == '{"error":"invalid_request"}' ]] || {
+            echo "ERROR: signed Claude helper failed its startup smoke check." >&2; exit 1;
+        }
+    fi
 fi
 
 PLIST_EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_DIR}/Contents/Info.plist")"
