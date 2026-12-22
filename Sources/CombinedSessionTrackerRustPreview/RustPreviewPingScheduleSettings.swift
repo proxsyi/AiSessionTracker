@@ -222,6 +222,8 @@ struct RustPreviewPingScheduleSettings: View {
     let provider: MultiAccountProvider
     let clearGlass: Bool
     @State private var attemptedCatalogRefresh = false
+    @State private var hoveringStackingHelp = false
+    @State private var pinnedStackingHelp = false
     private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
     private var providerProfiles: [MultiAccountProfile] { profiles.filter { $0.provider == provider } }
     private var stacking: Binding<RustPreviewPingScheduler.Stacking> {
@@ -340,7 +342,7 @@ struct RustPreviewPingScheduleSettings: View {
                     }
                 }
                 Divider()
-                stackingControls
+                stackingControls.zIndex(1)
                 Divider()
                 Toggle("Start sessions when available", isOn: $draft.autoStart)
                     .toggleStyle(.switch).controlSize(.small)
@@ -380,13 +382,36 @@ struct RustPreviewPingScheduleSettings: View {
                 Toggle("Stacked Pings", isOn: stacking.enabled)
                     .toggleStyle(.switch).controlSize(.small)
                     .accessibilityIdentifier("tracker-ping-stacking-\(provider.rawValue)")
-                Image(systemName: "questionmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-                    .help(stackingHelp)
-                    .accessibilityLabel("About Stacked Pings: \(stackingHelp)")
+                Button {
+                    pinnedStackingHelp.toggle()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("About Stacked Pings")
+                .accessibilityHint(stackingHelp)
+                .accessibilityIdentifier("tracker-ping-stacking-help-\(provider.rawValue)")
+                .onHover { hoveringStackingHelp = $0 }
+                .onExitCommand { pinnedStackingHelp = false; hoveringStackingHelp = false }
+                .overlay(alignment: .topLeading) {
+                    if hoveringStackingHelp || pinnedStackingHelp {
+                        Text(stackingHelp)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(10)
+                            .frame(width: 220, alignment: .leading)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+                            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.4), lineWidth: 1) }
+                            .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                            .alignmentGuide(.top) { $0[.bottom] + 8 }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
             }
             .accessibilityElement(children: .contain)
             TrackerSettingsCaption(stacking.wrappedValue.enabled
