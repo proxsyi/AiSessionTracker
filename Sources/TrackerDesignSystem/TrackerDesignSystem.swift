@@ -787,6 +787,9 @@ public struct TrackerSettingsFooter<Status: View>: View {
     private let testDisabled: Bool
     private let saveDisabled: Bool
     private let matchesActionButtonSize: Bool
+    private let hasChanges: Bool?
+    private let onClose: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let onTest: () -> Void
     private let onCancel: () -> Void
     private let onSave: () -> Void
@@ -798,6 +801,8 @@ public struct TrackerSettingsFooter<Status: View>: View {
         testDisabled: Bool = false,
         saveDisabled: Bool = false,
         matchesActionButtonSize: Bool = false,
+        hasChanges: Bool? = nil,
+        onClose: (() -> Void)? = nil,
         onTest: @escaping () -> Void,
         onCancel: @escaping () -> Void,
         onSave: @escaping () -> Void,
@@ -808,6 +813,8 @@ public struct TrackerSettingsFooter<Status: View>: View {
         self.testDisabled = testDisabled
         self.saveDisabled = saveDisabled
         self.matchesActionButtonSize = matchesActionButtonSize
+        self.hasChanges = hasChanges
+        self.onClose = onClose
         self.onTest = onTest
         self.onCancel = onCancel
         self.onSave = onSave
@@ -822,7 +829,9 @@ public struct TrackerSettingsFooter<Status: View>: View {
                     .trackerGhostButton()
                     .disabled(testDisabled)
                 Spacer()
-                if matchesActionButtonSize {
+                if let hasChanges {
+                    stagedActions(hasChanges)
+                } else if matchesActionButtonSize {
                     Button("Cancel", action: onCancel).buttonStyle(TrackerMatchedFooterButtonStyle())
                     Button("Save", action: onSave).buttonStyle(TrackerMatchedFooterButtonStyle(accent: accent))
                         .disabled(saveDisabled)
@@ -835,6 +844,30 @@ public struct TrackerSettingsFooter<Status: View>: View {
         }
         .padding(16)
     }
+    private func stagedActions(_ dirty: Bool) -> some View {
+        ZStack(alignment: .trailing) {
+            if dirty {
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(TrackerMatchedFooterButtonStyle(accent: Color(red: 0.72, green: 0.20, blue: 0.24)))
+                    .accessibilityIdentifier("tracker-settings-cancel")
+                    .offset(x: -74)
+                    .transition(reduceMotion ? .opacity : .offset(x: 74).combined(with: .opacity))
+            }
+            Button {
+                if dirty { onSave() } else { onClose?() }
+            } label: {
+                Text(dirty ? "Save" : "Close").contentTransition(.identity)
+            }
+            .buttonStyle(TrackerMatchedFooterButtonStyle(accent: accent))
+            .accessibilityIdentifier(dirty ? "tracker-settings-save" : "tracker-settings-close")
+            .disabled(dirty && saveDisabled)
+            .zIndex(1)
+        }
+        .trackerGlassContainer(spacing: 7)
+        .frame(width: 140, height: 28, alignment: .trailing)
+        .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.82), value: dirty)
+    }
+
 }
 
 public extension View {

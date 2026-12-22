@@ -97,7 +97,7 @@ final class RustPreviewPingerDraft: ObservableObject {
     private static let scheduleEnabledKey = "tracker-ping-schedule-enabled"
     private static let inactiveKey = "rust-preview-inactive-ping-settings-v1"
 
-    private struct InactiveSettings: Codable {
+    private struct InactiveSettings: Codable, Equatable {
         let slots: [RustPreviewPingScheduler.Slot]
         let claudeModel: String
         let codexModel: String
@@ -106,6 +106,22 @@ final class RustPreviewPingerDraft: ObservableObject {
         let text: String
         let autoStart: Bool
     }
+
+    private var baseline: InactiveSettings?
+    private var baselineEnabled = true
+
+    private var snapshot: InactiveSettings {
+        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
+            let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
+            return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
+        }
+        return .init(slots: slots, claudeModel: claudeModel, codexModel: codexModel, claudeEffort: claudeEffort,
+                     codexEffort: codexEffort, text: text, autoStart: autoStart)
+    }
+
+    var hasChanges: Bool { baseline.map { $0 != snapshot || baselineEnabled != scheduleOn } ?? false }
+
+    func reset() { loaded = false; baseline = nil }
 
     private static func makeTimes(from slots: [RustPreviewPingScheduler.Slot]) -> [Time] {
         let now = Date()
@@ -118,6 +134,11 @@ final class RustPreviewPingerDraft: ObservableObject {
     func loadOnce(from plan: RustPreviewPingScheduler.Plan?, defaults: UserDefaults) {
         guard !loaded else { return }
         loaded = true
+        defer { baseline = snapshot; baselineEnabled = scheduleOn }
+        times = Self.makeTimes(from: [5, 10, 15, 20].map { .init(hour: $0, minute: 0) })
+        claudeModel = ""; codexModel = ""; claudeEffort = ""; codexEffort = ""
+        text = RustPreviewPingScheduler.defaultMessage
+        autoStart = false
         guard let plan else {
             scheduleOn = defaults.object(forKey: Self.scheduleEnabledKey) as? Bool ?? (defaults.data(forKey: Self.inactiveKey) == nil)
             if let data = defaults.data(forKey: Self.inactiveKey),
@@ -144,10 +165,7 @@ final class RustPreviewPingerDraft: ObservableObject {
 
     @discardableResult
     func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
-        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
-            let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
-            return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
-        }
+        let slots = snapshot.slots
         func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
             guard let entry = models[provider]?.first(where: { $0.id == modelID }) else {
                 return preferred.isEmpty ? nil : preferred

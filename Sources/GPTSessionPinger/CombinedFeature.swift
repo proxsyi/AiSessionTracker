@@ -241,6 +241,16 @@ public final class GPTFeatureState: ObservableObject {
         return settings.alertThresholds(for: track)
     }
 
+    public var terminalAppearance: GPTTerminalAppearanceDraft {
+        get { .init(clearGlass: settings.preferClearGlass, showHistoryChart: settings.showHistoryChart,
+                    autoShowNewLimits: settings.automaticallyShowNewUsageTracks) }
+        set {
+            settings.preferClearGlass = newValue.clearGlass
+            settings.showHistoryChart = newValue.showHistoryChart
+            settings.automaticallyShowNewUsageTracks = newValue.autoShowNewLimits
+        }
+    }
+
     public var prefersClearGlass: Bool { settings.preferClearGlass }
     public var commandIEnabled: Bool { settings.enableCommandIShortcut }
     public var wakeHelperInstalled: Bool { codexSessionPinger.wakeHelperInstalled }
@@ -478,6 +488,8 @@ public struct GPTCombinedSettingsContent: View {
     private let previewRefresh: (() -> Void)?
     private let previewRefreshing: Bool
     private let previewSave: (() -> Bool)?
+    private let previewHasChanges: Bool?
+    private let previewAppearance: Binding<GPTTerminalAppearanceDraft>?
 
     public init(
         feature: GPTFeatureState,
@@ -498,7 +510,9 @@ public struct GPTCombinedSettingsContent: View {
         previewShortcut: Binding<Bool>? = nil,
         previewRefresh: (() -> Void)? = nil,
         previewRefreshing: Bool = false,
-        previewSave: (() -> Bool)? = nil
+        previewSave: (() -> Bool)? = nil,
+        previewHasChanges: Bool? = nil,
+        previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil
     ) {
         self.feature = feature
         self.tab = tab
@@ -519,12 +533,14 @@ public struct GPTCombinedSettingsContent: View {
         self.previewRefresh = previewRefresh
         self.previewRefreshing = previewRefreshing
         self.previewSave = previewSave
+        self.previewHasChanges = previewHasChanges
+        self.previewAppearance = previewAppearance
     }
 
     public var body: some View {
         SettingsView(
             topLeadingInset: topLeadingInset,
-            saveOnDisappear: true,
+            saveOnDisappear: previewHasChanges == nil,
             showsUpdateControls: false,
             combinedMode: true,
             codexDeviceLoginAllowed: feature.codexDeviceLoginAllowed,
@@ -544,7 +560,9 @@ public struct GPTCombinedSettingsContent: View {
             previewShortcut: previewShortcut,
             previewRefresh: previewRefresh,
             previewRefreshing: previewRefreshing,
-            previewSave: previewSave
+            previewSave: previewSave,
+            previewHasChanges: previewHasChanges,
+            previewAppearance: previewAppearance
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

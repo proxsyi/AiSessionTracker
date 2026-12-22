@@ -14,6 +14,7 @@ struct RustPreviewSettingsView: View {
     @State private var selectedSection: Section = .claude
     @State private var menuBarSettingsOpen = false
     @State private var pingSaveError: String?
+    @State private var appearanceDrafts: [MultiAccountProvider: GPTTerminalAppearanceDraft] = [:]
 
     @AppStorage("menuIcon", store: RustPreviewIdentity.appPreferences) private var menuIcon = true
     @AppStorage("menuClaude", store: RustPreviewIdentity.appPreferences) private var menuClaude = true
@@ -90,6 +91,8 @@ struct RustPreviewSettingsView: View {
             Text(pingSaveError ?? "")
         }
         .onDisappear {
+            pingerDraft.reset()
+            appearanceDrafts.removeAll()
             model.cancelCodexLogin()
             model.cancelClaudeLogin()
         }
@@ -187,9 +190,47 @@ struct RustPreviewSettingsView: View {
             previewShortcut: previewPreference("commandIShortcutEnabled", default: true),
             previewRefresh: { Task { await model.refreshProfileUsage() } },
             previewRefreshing: model.isRefreshingUsage,
-            previewSave: savePingSettings
+            previewSave: saveSettings,
+            previewHasChanges: hasChanges,
+            previewAppearance: appearanceBinding(provider)
         )
         .id(provider)
+    }
+
+    private var hasChanges: Bool { pingerNeedsSave || !appearanceDrafts.isEmpty }
+
+    private var pingerNeedsSave: Bool {
+        guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return false }
+        if pingerDraft.hasChanges { return true }
+        guard pingerDraft.scheduleOn else { return false }
+        let current = model.multiAccountStore.profiles.filter { $0.authState == .signedIn }.compactMap { profile in
+            RustPreviewPingDispatch.scope(for: profile).map {
+                RustPreviewPingScheduler.Account(id: profile.id, provider: profile.provider.rawValue, scope: $0)
+            }
+        }
+        let saved = model.pingScheduler.plan?.accounts ?? []
+        return current.count != saved.count || current.contains { !saved.contains($0) }
+    }
+
+    private func appearanceFeature(_ provider: MultiAccountProvider) -> GPTFeatureState {
+        provider == .claude ? model.claudeSettingsFeature : model.settingsFeature
+    }
+
+    private func appearanceBinding(_ provider: MultiAccountProvider) -> Binding<GPTTerminalAppearanceDraft> {
+        Binding {
+            appearanceDrafts[provider] ?? appearanceFeature(provider).terminalAppearance
+        } set: { value in
+            appearanceDrafts[provider] = value == appearanceFeature(provider).terminalAppearance ? nil : value
+        }
+    }
+
+    private func saveSettings() -> Bool {
+        guard !pingerNeedsSave || savePingSettings() else { return false }
+        for (provider, appearance) in appearanceDrafts {
+            appearanceFeature(provider).terminalAppearance = appearance
+        }
+        appearanceDrafts.removeAll()
+        return true
     }
 
     private func savePingSettings() -> Bool {
@@ -224,7 +265,8 @@ struct RustPreviewSettingsView: View {
     }
 
     private var settingsGlass: Bool {
-        selectedSection == .claude ? model.claudeSettingsFeature.prefersClearGlass : model.settingsFeature.prefersClearGlass
+        let provider: MultiAccountProvider = selectedSection == .claude ? .claude : .codex
+        return appearanceBinding(provider).wrappedValue.clearGlass
     }
 
     private var systemContent: some View {
@@ -259,9 +301,11 @@ struct RustPreviewSettingsView: View {
                                   testTitle: model.isRefreshingUsage ? "Refreshing…" : "Refresh usage",
                                   testDisabled: model.isRefreshingUsage,
                                   matchesActionButtonSize: true,
+                                  hasChanges: hasChanges,
+                                  onClose: { RustPreviewSettingsWindow.shared.close() },
                                   onTest: { Task { await model.refreshProfileUsage() } },
                                   onCancel: { RustPreviewSettingsWindow.shared.close() },
-                                  onSave: { if savePingSettings() { RustPreviewSettingsWindow.shared.close() } }) { EmptyView() }
+                                  onSave: { if saveSettings() { RustPreviewSettingsWindow.shared.close() } }) { EmptyView() }
         }
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status

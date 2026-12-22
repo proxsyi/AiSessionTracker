@@ -3,12 +3,14 @@ import SwiftUI
 
 /// Settings only appears when invoked explicitly from the menu-bar app.
 @MainActor
-final class RustPreviewSettingsWindow {
+final class RustPreviewSettingsWindow: NSObject, NSWindowDelegate {
     static let shared = RustPreviewSettingsWindow()
 
     private var controller: NSWindowController?
 
     func close() { controller?.window?.close() }
+
+    func windowWillClose(_ notification: Notification) { controller = nil }
 
     func show(model: RustPreviewAppModel) {
         // Let SwiftUI finish handling the menu-bar click before taking focus.
@@ -21,6 +23,7 @@ final class RustPreviewSettingsWindow {
                 window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
                 window.isReleasedWhenClosed = false
                 window.isRestorable = false
+                window.delegate = self
                 window.setContentSize(NSSize(width: 500, height: 700))
                 window.center()
                 controller = NSWindowController(window: window)
