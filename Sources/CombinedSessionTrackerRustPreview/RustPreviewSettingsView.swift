@@ -164,14 +164,12 @@ struct RustPreviewSettingsView: View {
             selectedTab: $selectedTab,
             terminalGeneral: AnyView(
                 VStack(alignment: .leading, spacing: 14) {
-                    providerContent(provider)
                     providerAccountSettings(provider)
-                    if model.allowsLiveSignIn || model.allowsClaudeSignIn {
-                        RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler,
-                            draft: pingerDraft, provider: provider, clearGlass: settingsGlass)
-                    }
                 }
             ),
+            previewGeneralHeader: (model.allowsLiveSignIn || model.allowsClaudeSignIn) ?
+                AnyView(RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler,
+                    draft: pingerDraft, provider: provider, clearGlass: settingsGlass)) : nil,
             previewAlerts: AnyView(RustPreviewAlertSettings(model: model, provider: provider,
                 accent: isClaude ? Section.claude.accent : Section.codex.accent, clearGlass: settingsGlass)),
             terminalProvider: adapter,
@@ -370,12 +368,6 @@ struct RustPreviewSettingsView: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .trackerGlassPanel(cornerRadius: 12, tint: section.accent.opacity(0.12), clearGlass: settingsGlass)
-    }
-
-    private func providerContent(_ provider: MultiAccountProvider) -> some View {
-        TrackerSettingsSection(provider == .claude ? "Claude Code" : "Codex") {
-            TrackerSettingsCaption("Not connected")
-        }
     }
 
     @ViewBuilder

@@ -918,38 +918,32 @@ struct MultiAccountMenuSection: View {
     }
 
     private var settingsPresentation: some View {
-        TrackerSettingsSection("\(provider.displayName) accounts") {
-            VStack(alignment: .leading, spacing: 10) {
-                TrackerSettingsCaption(
-                    "Accounts appear on the dashboard in this order."
-                )
+        VStack(alignment: .leading, spacing: 10) {
+            sharedDisplaySettingsPanel
 
-                sharedDisplaySettingsPanel
+            if accounts.isEmpty {
+                TrackerSettingsCaption("No \(provider.displayName) profiles yet.")
+            } else {
+                ForEach(accounts) { profile in
+                    settingsAccountRow(profile)
+                }
+            }
 
-                if accounts.isEmpty {
-                    TrackerSettingsCaption("No \(provider.displayName) profiles yet.")
-                } else {
-                    ForEach(accounts) { profile in
-                        settingsAccountRow(profile)
-                    }
-                }
+            Button("Add Profile…") {
+                newProfileLabel = ""
+                pendingAmbiguousProfileAdd = nil
+                mutationError = nil
+                showingAddProfile = true
+            }
+            .trackerPrimaryButton(accent: provider == .claude ? Color(red: 0.90, green: 0.39, blue: 0.27) : Color(red: 0.06, green: 0.58, blue: 0.40))
+            .accessibilityIdentifier("rust-preview-add-profile-\(provider.rawValue)")
+            .sheet(isPresented: $showingAddProfile) { addProfileSheet }
 
-                Button("Add Profile…") {
-                    newProfileLabel = ""
-                    pendingAmbiguousProfileAdd = nil
-                    mutationError = nil
-                    showingAddProfile = true
-                }
-                .trackerPrimaryButton(accent: provider == .claude ? Color(red: 0.90, green: 0.39, blue: 0.27) : Color(red: 0.06, green: 0.58, blue: 0.40))
-                .accessibilityIdentifier("rust-preview-add-profile-\(provider.rawValue)")
-                .sheet(isPresented: $showingAddProfile) { addProfileSheet }
-
-                if let mutationError, !showingAddProfile {
-                    Text(mutationError).foregroundColor(.red).font(.system(size: 11))
-                }
-                if let persistenceError = accountDisplaySettings.persistenceError {
-                    TrackerSettingsCaption(persistenceError)
-                }
+            if let mutationError, !showingAddProfile {
+                Text(mutationError).foregroundColor(.red).font(.system(size: 11))
+            }
+            if let persistenceError = accountDisplaySettings.persistenceError {
+                TrackerSettingsCaption(persistenceError)
             }
         }
     }

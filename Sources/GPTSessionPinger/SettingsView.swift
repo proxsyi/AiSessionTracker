@@ -130,6 +130,7 @@ struct SettingsView: View {
     let onOpenSystemSettings: (() -> Void)?
     let sharedSelectedTab: Binding<TrackerSettingsTab>?
     let terminalGeneral: AnyView?
+    let previewGeneralHeader: AnyView?
     let previewAlerts: AnyView?
     let accountProviderLabel: String?
     let additionalGeneralContent: AnyView?
@@ -183,6 +184,7 @@ struct SettingsView: View {
         onOpenSystemSettings: (() -> Void)? = nil,
         selectedTab: Binding<TrackerSettingsTab>? = nil,
         terminalGeneral: AnyView? = nil,
+        previewGeneralHeader: AnyView? = nil,
         previewAlerts: AnyView? = nil,
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
@@ -207,6 +209,7 @@ struct SettingsView: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.sharedSelectedTab = selectedTab
         self.terminalGeneral = terminalGeneral
+        self.previewGeneralHeader = previewGeneralHeader
         self.previewAlerts = previewAlerts
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
@@ -285,6 +288,7 @@ struct SettingsView: View {
             switch selectedTab.wrappedValue {
             case .general:
                 if let terminalGeneral {
+                    if let previewGeneralHeader { settingsCard { previewGeneralHeader } }
                     settingsCard { terminalGeneral }
                     if !combinedMode || (serviceVisibility != nil && settingsScope != nil) {
                         settingsCard { displaySection }

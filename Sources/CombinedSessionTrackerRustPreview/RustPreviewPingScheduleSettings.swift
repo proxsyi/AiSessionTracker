@@ -60,84 +60,42 @@ struct RustPreviewPingScheduleSettings: View {
     private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
     private var providerProfiles: [MultiAccountProfile] { profiles.filter { $0.provider == provider } }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "clock.arrow.circlepath").font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Session Pinger").font(.headline)
-                    Text(connectionSummary).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(model.isRefreshingUsage ? "Refreshing…" : "Refresh Usage") {
-                    Task { await model.refreshProfileUsage() }
-                }.trackerGhostButton().disabled(model.isRefreshingUsage || profiles.isEmpty)
-            }
+    private var accent: Color { provider == .claude ? .orange : .mint }
+    private var providerIcon: String { provider == .claude ? "sparkle" : "chevron.left.forwardslash.chevron.right" }
+    private var missingModel: Bool {
+        profiles.contains { $0.provider == .claude && draft.claudeModel.isEmpty } ||
+            profiles.contains { $0.provider == .codex && draft.codexModel.isEmpty }
+    }
 
-            VStack(alignment: .leading, spacing: 10) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            header
+
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Toggle("Schedule pings", isOn: $draft.scheduleOn).toggleStyle(.switch).controlSize(.small)
+                    Text("Ping model").font(.subheadline.weight(.semibold))
                     Spacer()
                     Button(model.modelCatalogLoading ? "Refreshing…" : "Refresh Models") {
                         Task { await model.refreshPingModels(for: provider) }
-                    }.trackerGhostButton().disabled(model.modelCatalogLoading || model.isRefreshingUsage || providerProfiles.isEmpty)
+                    }.trackerGhostButton()
+                        .disabled(model.modelCatalogLoading || model.isRefreshingUsage || providerProfiles.isEmpty)
                 }
-                if let note = model.modelCatalogNote, note.hasPrefix(provider.displayName) { TrackerSettingsCaption(note) }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    if providerProfiles.isEmpty {
-                        TrackerSettingsCaption("Connect a \(provider.displayName) account to choose its ping model.")
-                    } else if provider == .claude {
-                        modelCard(.claude, selected: $draft.claudeModel, effort: $draft.claudeEffort)
-                    } else {
-                        modelCard(.codex, selected: $draft.codexModel, effort: $draft.codexEffort)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Ping message").font(.caption).foregroundStyle(.secondary)
-                        TextField("Ping message", text: $draft.text).labelsHidden()
-                    }
-                    HStack {
-                        Text("Daily times").font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button { addTime() } label: { Label("Add time", systemImage: "plus.circle") }
-                            .trackerGhostButton().disabled(draft.times.count >= 8)
-                    }
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                        ForEach($draft.times) { $slot in
-                            HStack(spacing: 8) {
-                                DatePicker("Scheduled time", selection: $slot.date, displayedComponents: .hourAndMinute).labelsHidden()
-                                Spacer(minLength: 0)
-                                Button { draft.times.removeAll { $0.id == slot.id } } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.plain).accessibilityLabel("Remove time").disabled(draft.times.count == 1)
-                            }
-                            .padding(7)
-                            .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
-                        }
-                    }
-                    Toggle("Start sessions when available", isOn: $draft.autoStart)
-                        .toggleStyle(.switch).controlSize(.small)
-                    if draft.autoStart {
-                        TrackerSettingsCaption("Starts together when every scheduled account has a fresh session and the next scheduled ping is more than five hours away.")
-                    }
+                if providerProfiles.isEmpty {
+                    TrackerSettingsCaption("Sign in below to choose a model.")
+                } else if provider == .claude {
+                    modelFields(selected: $draft.claudeModel, effort: $draft.claudeEffort)
+                } else {
+                    modelFields(selected: $draft.codexModel, effort: $draft.codexEffort)
                 }
-                .disabled(!draft.scheduleOn)
-                .opacity(draft.scheduleOn ? 1 : 0.55)
-                HStack {
-                    if let next = scheduler.next {
-                        Text("Next: \(next.formatted(date: .omitted, time: .shortened))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Save ping settings", action: save).trackerGhostButton()
-                        .disabled(profiles.isEmpty || (!draft.scheduleOn && scheduler.plan == nil))
+                if let note = model.modelCatalogNote, note.hasPrefix(provider.displayName) {
+                    TrackerSettingsCaption(note)
                 }
-                if let status = scheduler.message { TrackerSettingsCaption(status) }
             }
             .padding(11)
-            .trackerGlassPanel(cornerRadius: 12, clearGlass: clearGlass)
+            .trackerGlassPanel(cornerRadius: 12, tint: accent.opacity(0.08), clearGlass: clearGlass)
+
+            schedulePanel
         }
-        .padding(.vertical, 4)
         .accessibilityIdentifier("rust-preview-shared-ping-settings")
         .onAppear { draft.loadOnce(from: scheduler.plan) }
         .onChange(of: providerProfiles.map(\.id)) { _ in attemptedCatalogRefresh = false }
@@ -149,42 +107,131 @@ struct RustPreviewPingScheduleSettings: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: providerIcon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 32, height: 32)
+                .trackerGlassPanel(cornerRadius: 9, tint: accent.opacity(0.15), clearGlass: clearGlass)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Session Pinger").font(.system(size: 15, weight: .semibold))
+                Text(connectionSummary).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(model.isRefreshingUsage ? "Refreshing…" : "Refresh Usage") {
+                Task { await model.refreshProfileUsage() }
+            }
+            .trackerGhostButton()
+            .disabled(model.isRefreshingUsage || providerProfiles.isEmpty)
+        }
+    }
+
     private var connectionSummary: String {
         let ready = providerProfiles.filter { model.profileUsage[$0.id]?.contains { $0.usedPercent != nil } == true }.count
         let models = model.pingModels[provider]?.count ?? 0
-        return "\(ready)/\(providerProfiles.count) accounts reporting usage · \(models) models"
+        return "\(provider.displayName) · \(ready)/\(providerProfiles.count) reading usage · \(models) models"
     }
 
-    private func modelCard(_ provider: MultiAccountProvider, selected: Binding<String>, effort: Binding<String>) -> some View {
+    private var schedulePanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Shared schedule", systemImage: "link").font(.subheadline.weight(.semibold))
+                Spacer()
+                Toggle("Schedule pings", isOn: $draft.scheduleOn).toggleStyle(.switch).controlSize(.small)
+            }
+            Text("All signed-in accounts run at the same times.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Ping message").font(.caption).foregroundStyle(.secondary)
+                    TextField("Ping message", text: $draft.text).labelsHidden()
+                }
+                HStack {
+                    Text("Daily times").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { addTime() } label: { Label("Add time", systemImage: "plus.circle") }
+                        .trackerGhostButton().disabled(draft.times.count >= 8)
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 6) {
+                    ForEach($draft.times) { $slot in
+                        HStack(spacing: 7) {
+                            DatePicker("Scheduled time", selection: $slot.date, displayedComponents: .hourAndMinute).labelsHidden()
+                            Spacer(minLength: 0)
+                            Button { draft.times.removeAll { $0.id == slot.id } } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.plain).accessibilityLabel("Remove time").disabled(draft.times.count == 1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
+                    }
+                }
+                Toggle("Start sessions when available", isOn: $draft.autoStart)
+                    .toggleStyle(.switch).controlSize(.small)
+                if draft.autoStart {
+                    TrackerSettingsCaption("Waits until every account has a fresh session and the next scheduled ping is more than five hours away.")
+                }
+            }
+            .disabled(!draft.scheduleOn)
+            .opacity(draft.scheduleOn ? 1 : 0.55)
+
+            Divider()
+            HStack {
+                if let next = scheduler.next {
+                    Label("Next: \(next.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("No saved schedule").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Save ping settings", action: save)
+                    .trackerPrimaryButton(accent: accent)
+                    .disabled(draft.scheduleOn ? (profiles.isEmpty || missingModel) : scheduler.plan == nil)
+            }
+            if draft.scheduleOn && missingModel && !profiles.isEmpty {
+                TrackerSettingsCaption("Choose a model on each connected provider’s tab before saving.")
+            }
+            if let status = scheduler.message { TrackerSettingsCaption(status) }
+        }
+        .padding(11)
+        .trackerGlassPanel(cornerRadius: 12, clearGlass: clearGlass)
+    }
+
+    private func modelFields(selected: Binding<String>, effort: Binding<String>) -> some View {
         let choices = model.pingModels[provider] ?? []
         let current = choices.first(where: { $0.id == selected.wrappedValue })
         let allowed = provider == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
         let available = allowed.filter { current?.efforts.contains($0) == true }
-        return VStack(alignment: .leading, spacing: 6) {
-            Label(provider.displayName, systemImage: provider == .claude ? "sparkle" : "chevron.left.forwardslash.chevron.right")
-                .font(.subheadline.weight(.semibold))
-            if choices.isEmpty {
-                TextField("\(provider.displayName) model ID", text: selected, prompt: Text("Full model ID"))
-                    .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
-            } else {
-                Picker("\(provider.displayName) model", selection: selected) {
-                    Text("Choose a model").tag("")
-                    ForEach(choices) { Text($0.name).tag($0.id) }
-                    if !selected.wrappedValue.isEmpty && current == nil { Text(selected.wrappedValue).tag(selected.wrappedValue) }
-                }.labelsHidden()
-                    .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
-            }
-            Picker("\(provider.displayName) effort", selection: effort) {
-                Text("Model default").tag("")
-                ForEach(available, id: \.self) { Text($0.capitalized).tag($0) }
-                if !effort.wrappedValue.isEmpty && !available.contains(effort.wrappedValue) {
-                    Text(effort.wrappedValue.capitalized).tag(effort.wrappedValue)
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Model").font(.caption).foregroundStyle(.secondary)
+                if choices.isEmpty {
+                    TextField("\(provider.displayName) model ID", text: selected, prompt: Text("Full model ID"))
+                        .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
+                } else {
+                    Picker("\(provider.displayName) model", selection: selected) {
+                        Text("Choose a model").tag("")
+                        ForEach(choices) { Text($0.name).tag($0.id) }
+                        if !selected.wrappedValue.isEmpty && current == nil { Text(selected.wrappedValue).tag(selected.wrappedValue) }
+                    }.labelsHidden()
+                        .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
                 }
-            }.labelsHidden().disabled(available.isEmpty && effort.wrappedValue.isEmpty)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Effort").font(.caption).foregroundStyle(.secondary)
+                Picker("\(provider.displayName) effort", selection: effort) {
+                    Text("Model default").tag("")
+                    ForEach(available, id: \.self) { Text($0.capitalized).tag($0) }
+                    if !effort.wrappedValue.isEmpty && !available.contains(effort.wrappedValue) {
+                        Text(effort.wrappedValue.capitalized).tag(effort.wrappedValue)
+                    }
+                }.labelsHidden().disabled(available.isEmpty && effort.wrappedValue.isEmpty)
+            }
+            .frame(width: 122, alignment: .leading)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .trackerGlassPanel(cornerRadius: 8, tint: (provider == .claude ? Color.orange : Color.mint).opacity(0.10), clearGlass: clearGlass)
     }
 
     private func addTime() {
