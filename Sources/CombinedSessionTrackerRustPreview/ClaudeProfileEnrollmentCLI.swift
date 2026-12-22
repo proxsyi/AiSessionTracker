@@ -41,8 +41,13 @@ struct ClaudeProfileEnrollmentCLI {
         return after
     }
 
+    func profileDirectory(for profile: MultiAccountProfile) throws -> URL {
+        guard profile.provider == .claude else { throw Failure.rejected }
+        return try layout.profileDirectory(for: .claude, profileKey: profile.id)
+    }
+
     func readUsage(profile: MultiAccountProfile) async throws -> [MultiAccountReading] {
-        let directory = try layout.profileDirectory(for: .claude, profileKey: profile.id)
+        let directory = try profileDirectory(for: profile)
         let parser = MultiAccountMenuBridge.defaultHelperURL(name: "ais-claude-usage").path
         let runner: String
         let prefix: [String]

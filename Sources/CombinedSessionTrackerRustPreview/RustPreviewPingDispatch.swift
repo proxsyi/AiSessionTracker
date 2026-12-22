@@ -22,7 +22,7 @@ enum RustPreviewPingDispatch {
     }
 
     static func send(profile: MultiAccountProfile, expected: UUID, options: RustPreviewPingScheduler.PingOptions, date: Date,
-                     storage: URL, cli: String) async -> TrackerTerminalPingSchedule.Result {
+                     storage: URL, cli: String, profileDirectory: URL) async -> TrackerTerminalPingSchedule.Result {
         guard scope(for: profile) == expected,
               Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin"
         else { return .blocked }
@@ -31,9 +31,8 @@ enum RustPreviewPingDispatch {
         guard let helper = Bundle.main.path(forResource: helperName, ofType: nil),
               FileManager.default.isExecutableFile(atPath: helper)
         else { return .blocked }
-        let config = provider == .claude ? ClaudeCLIProfileStore.defaultDirectory(for: profile)
-                                         : CodexPreviewCLIProfileStore.defaultDirectory(for: profile)
-        guard let config else { return .blocked }
+        let config = profileDirectory.standardizedFileURL.path
+        guard profileDirectory.isFileURL, profileDirectory.resolvingSymlinksInPath().path == config else { return .blocked }
         let workspace: URL
         let ledger: URL
         do {
@@ -69,7 +68,7 @@ enum RustPreviewPingDispatch {
         } else {
             guard let data = try? JSONSerialization.data(withJSONObject: request) else { return .blocked }
             result = try? await CodexRustBridge.runBoundCodexPingHelper(executable: helper,
-                arguments: [cli, workspace.path, ledger.path], stdin: data, profileHome: URL(fileURLWithPath: config))
+                arguments: [cli, workspace.path, ledger.path], stdin: data, profileHome: profileDirectory)
         }
         switch result?["status"] as? String {
         case "delivered": return .sent

@@ -130,9 +130,9 @@ final class RustPreviewAppModel: ObservableObject {
                 switch provider {
                 case .claude:
                     guard let cli = claudeEnrollmentCLI, let bridge = Bundle.main.path(forResource: "ais-claude-cli", ofType: nil),
-                          let config = ClaudeCLIProfileStore.defaultDirectory(for: profile) else { continue }
+                          let config = try? cli.profileDirectory(for: profile) else { continue }
                     let result = try await CodexRustBridge.readLocalJSON(executable: bridge,
-                        arguments: ["models-identity", cli.executable.path], claudeConfigDirectory: config)
+                        arguments: ["models-identity", cli.executable.path], claudeConfigDirectory: config.path)
                     guard result["schema"] as? Int == 1, let scope = result["accountScope"] as? String,
                           profile.providerAccountId == "claude:" + scope, let records = result["models"] as? [[String: Any]],
                           (1...256).contains(records.count) else { continue }
@@ -174,13 +174,22 @@ final class RustPreviewAppModel: ObservableObject {
             return self.multiAccountStoreFile.load().profiles
         }, send: { [weak self] profile, account, model, due in
             guard let self else { return .blocked }
-            let executable = switch profile.provider {
-            case .claude: self.claudeEnrollmentCLI?.executable.path
-            case .codex: try? Self.codexExecutablePath()
+            let executable: String
+            let directory: URL
+            switch profile.provider {
+            case .claude:
+                guard let cli = self.claudeEnrollmentCLI,
+                      let bound = try? cli.profileDirectory(for: profile) else { return .blocked }
+                executable = cli.executable.path
+                directory = bound
+            case .codex:
+                guard let cli = try? Self.codexExecutablePath(), let store = self.codexPreviewCLIProfileStore,
+                      let bound = try? store.directoryURL(for: profile) else { return .blocked }
+                executable = cli
+                directory = bound
             }
-            guard let executable else { return .blocked }
-            return await RustPreviewPingDispatch.send(profile: profile, expected: account, options: model,
-                date: due, storage: self.multiAccountStoreFile.fileURL.deletingLastPathComponent(), cli: executable)
+            return await RustPreviewPingDispatch.send(profile: profile, expected: account, options: model, date: due,
+                storage: self.multiAccountStoreFile.fileURL.deletingLastPathComponent(), cli: executable, profileDirectory: directory)
         })
         if automaticUsageCheck == nil {
             automaticUsageCheck = Task { @MainActor [weak self] in
