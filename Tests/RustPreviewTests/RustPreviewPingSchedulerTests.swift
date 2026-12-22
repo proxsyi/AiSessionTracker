@@ -174,6 +174,55 @@ final class RustPreviewPingSchedulerTests: XCTestCase {
         XCTAssertFalse(draft.needsSave(profiles: accounts, plan: nil))
     }
 
+    @MainActor
+    func testNextSessionUsesTheAccountsEffectiveStackedTime() throws {
+        let suite = "tracker.scheduler.badge." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = try XCTUnwrap(calendar.date(from: .init(year: 2026, month: 1, day: 20, hour: 4)))
+        let accounts = [profile("one", .codex, "codex-one"), profile("two", .codex, "codex-two")]
+        let scheduler = RustPreviewPingScheduler(defaults: defaults, clock: { now }, calendar: calendar)
+        scheduler.start(profiles: { accounts }, send: { _, _, _, _ in .blocked })
+        XCTAssertTrue(scheduler.save(slots: [.init(hour: 5, minute: 0)], claudeModel: "",
+            codexModel: "codex-fixture", autoStart: true,
+            codexStacking: .init(enabled: true, spacingMinutes: 120), consent: true))
+        XCTAssertEqual(scheduler.nextSession(for: accounts[0], readings: [:]), .scheduled(now.addingTimeInterval(3600)))
+        XCTAssertEqual(scheduler.nextSession(for: accounts[1], readings: [:]), .scheduled(now.addingTimeInterval(3 * 3600)))
+        let changed = profile("two", .codex, "different-codex-seat")
+        XCTAssertEqual(scheduler.nextSession(for: changed, readings: [:]), .unavailable)
+    }
+
+    @MainActor
+    func testNextSessionUsesAvailableWindowOnlyWhenAllowed() throws {
+        let suite = "tracker.scheduler.badge." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = try XCTUnwrap(calendar.date(from: .init(year: 2026, month: 1, day: 20, hour: 1)))
+        let reset = now.addingTimeInterval(2 * 3600)
+        let weeklyReset = now.addingTimeInterval(11 * 3600)
+        let account = profile("one", .codex, "codex-one")
+        let scheduler = RustPreviewPingScheduler(defaults: defaults, clock: { now }, calendar: calendar)
+        scheduler.start(profiles: { [account] }, send: { _, _, _, _ in .blocked })
+        func reading(_ window: MultiAccountWindow, used: Double, reset: Date) -> MultiAccountReading {
+            .init(accountId: account.id, window: window, scope: "fixture", usedPercent: used,
+                  resetsAtUnix: Int64(reset.timeIntervalSince1970), freshness: .fresh, refreshFailed: false)
+        }
+        let session = reading(.fiveHour, used: 23, reset: reset)
+        let healthy = [account.id: [session, reading(.weekly, used: 10, reset: weeklyReset)]]
+        let exhausted = [account.id: [session, reading(.weekly, used: 100, reset: weeklyReset)]]
+        XCTAssertEqual(scheduler.nextSession(for: account, readings: healthy), .available(reset))
+        XCTAssertEqual(scheduler.nextSession(for: account, readings: exhausted), .available(weeklyReset))
+        XCTAssertTrue(scheduler.save(slots: [.init(hour: 10, minute: 0)], claudeModel: "", codexModel: "codex-fixture",
+                                     autoStart: true, consent: true))
+        XCTAssertEqual(scheduler.nextSession(for: account, readings: healthy), .available(reset))
+        XCTAssertEqual(scheduler.nextSession(for: account, readings: exhausted), .scheduled(now.addingTimeInterval(9 * 3600)))
+        XCTAssertEqual(scheduler.nextSession(for: account, readings: [:]), .scheduled(now.addingTimeInterval(9 * 3600)))
+    }
+
     private func profile(_ id: String, _ provider: MultiAccountProvider, _ identity: String) -> MultiAccountProfile {
         MultiAccountProfile(id: id, provider: provider, label: id, email: nil,
                             providerAccountId: identity, workspaceId: nil, workspaceDisplayName: nil,
