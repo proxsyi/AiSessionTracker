@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.4
+
+- Keep Combined Usage in the menu bar in sync with the last reported account readings across resets. A reported 0% counts in the average; a missing reading is still unavailable.
+
 ## v2.0.3
 
 - Fix the intermittent menu-bar flash on the second click. A click on the status item closes the popup once, and clicks elsewhere in the desktop still dismiss it.

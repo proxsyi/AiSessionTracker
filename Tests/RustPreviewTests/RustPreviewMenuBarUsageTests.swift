@@ -32,6 +32,28 @@ final class RustPreviewMenuBarUsageTests: XCTestCase {
             selection: RustPreviewMenuBarUsage.allAccounts, window: .weekly, weeklyOverride: false), 70)
     }
 
+    func testCombinedCountsZeroAndKeepsLastReportedReadingAfterReset() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        var current = reading("first", .fiveHour, 0)
+        current.resetsAtUnix = 2_000
+        var lastReported = reading("second", .fiveHour, 21)
+        lastReported.resetsAtUnix = 900
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [current], "second": [lastReported]]
+
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true, now: now), 11)
+        XCTAssertNil(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: "second", window: .fiveHour, weeklyOverride: false, now: now))
+    }
+
+    func testCombinedDoesNotTreatAnUnavailableReadingAsZero() {
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [reading("first", .fiveHour, 0)]]
+        XCTAssertNil(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true))
+    }
+
     func testWeeklyOverrideShowsFullUsageEvenInSessionMode() {
         let profiles = [profile("first"), profile("second")]
         let readings = ["first": [reading("first", .fiveHour, 10), reading("first", .weekly, 100)],

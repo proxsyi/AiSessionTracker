@@ -16,12 +16,12 @@ enum RustPreviewMenuBarUsage {
         let signedIn = profiles.filter { $0.authState == .signedIn }
         guard !signedIn.isEmpty else { return nil }
 
-        func used(_ id: String, _ window: MultiAccountWindow) -> Double? {
+        func used(_ id: String, _ window: MultiAccountWindow, allowLastReported: Bool = false) -> Double? {
             let matches = readings[id, default: []].filter { $0.accountId == id && $0.window == window }
             guard matches.count == 1, let reading = matches.first,
                   reading.freshness == .fresh, !reading.refreshFailed,
                   let percent = reading.usedPercent, percent.isFinite, (0...100).contains(percent),
-                  reading.resetsAtUnix.map({ Double($0) > now.timeIntervalSince1970 }) ?? true
+                  allowLastReported || (reading.resetsAtUnix.map { Double($0) > now.timeIntervalSince1970 } ?? true)
             else { return nil }
             return percent
         }
@@ -29,7 +29,10 @@ enum RustPreviewMenuBarUsage {
         if weeklyOverride && signedIn.allSatisfy({ used($0.id, .weekly) == 100 }) { return 100 }
 
         if selection == allAccounts {
-            let values = signedIn.compactMap { used($0.id, window) }
+            // Match the last successful readings shown on the account cards.
+            // A reset timestamp alone is not a new reading, so keep its last
+            // reported percentage until the provider returns a replacement.
+            let values = signedIn.compactMap { used($0.id, window, allowLastReported: true) }
             guard values.count == signedIn.count else { return nil }
             // The providers do not expose comparable quota sizes here.
             // Average the percentages rather than summing or implying capacity weighting.

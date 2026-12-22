@@ -55,10 +55,15 @@ struct RustPreviewMenuBarLabel: View {
         }
         let claudePercent = value(.claude, claude)
         let codexPercent = value(.codex, codex)
+        func accessibilityUsage(_ provider: String, _ percent: Int?, _ profile: String) -> String {
+            let value = "\(provider) \(label(percent))"
+            return percent != nil && profile == RustPreviewMenuBarUsage.allAccounts
+                ? value + " combined, based on last reported usage" : value
+        }
         return (indicator(icon: showIcon || (!showClaude && !showCodex), claude: claudePercent, codex: codexPercent,
                           showClaude: showClaude, showCodex: showCodex),
-                (["Session Tracker"] + (showClaude ? ["Claude \(label(claudePercent))"] : [])
-                    + (showCodex ? ["Codex \(label(codexPercent))"] : [])).joined(separator: ", "))
+                (["Session Tracker"] + (showClaude ? [accessibilityUsage("Claude", claudePercent, claude.profile)] : [])
+                    + (showCodex ? [accessibilityUsage("Codex", codexPercent, codex.profile)] : [])).joined(separator: ", "))
     }
 
     private static func label(_ percent: Int?) -> String { percent.map { "\($0)%" } ?? "—" }
