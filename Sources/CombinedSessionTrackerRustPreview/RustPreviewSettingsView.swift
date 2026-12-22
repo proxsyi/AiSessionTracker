@@ -333,7 +333,7 @@ struct RustPreviewSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 TrackerSettingsCard(clearGlass: settingsGlass) {
                     TrackerSettingsSection("Launch at Login") {
-                        Toggle("Launch Session Tracker at login", isOn: Binding(
+                        Toggle("Launch Ai Session Tracker at login", isOn: Binding(
                             get: { loginItemDraft ?? launchEnabled },
                             set: { loginItemDraft = $0 == launchEnabled ? nil : $0 }
                         ))

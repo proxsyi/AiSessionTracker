@@ -29,7 +29,7 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 460),
                                   styleMask: [.titled, .closable, .resizable],
                                   backing: .buffered, defer: false)
-            window.title = "Session Tracker — Development Window"
+            window.title = "Ai Session Tracker — Development Window"
             window.contentViewController = NSHostingController(rootView: RustPreviewRootView(appModel: appModel))
             window.isReleasedWhenClosed = false
             window.isRestorable = false
@@ -66,7 +66,7 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let appItem = NSMenuItem()
         menu.addItem(appItem)
-        let appMenu = NSMenu(title: "Session Tracker")
+        let appMenu = NSMenu(title: "Ai Session Tracker")
         appItem.submenu = appMenu
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
@@ -75,7 +75,7 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
         open.target = self
         appMenu.addItem(open)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Session Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Ai Session Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return menu
     }
 }

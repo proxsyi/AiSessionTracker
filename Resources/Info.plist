@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Session Tracker</string>
+	<string>Ai Session Tracker</string>
 	<key>CFBundleExecutable</key>
 	<string>CombinedSessionTracker</string>
 	<key>CFBundleIconFile</key>
@@ -11,7 +11,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.proxsyi.sessiontracker</string>
 	<key>CFBundleName</key>
-	<string>CombinedSessionTracker</string>
+	<string>Ai Session Tracker</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename the app to Ai Session Tracker while keeping existing installs, settings, and updates compatible.
+
 ## v2.0.12
 
 - Keep the menu-bar popup open while you interact with Session Tracker Settings.

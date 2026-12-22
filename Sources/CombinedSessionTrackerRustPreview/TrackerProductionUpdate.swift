@@ -79,7 +79,7 @@ final class TrackerProductionUpdater: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.response }
             available = try TrackerProductionRelease.latest(in: data, over: current)
-            status = available.map { "Version \($0.version) is available." } ?? "Session Tracker is up to date."
+            status = available.map { "Version \($0.version) is available." } ?? "Ai Session Tracker is up to date."
             RustPreviewIdentity.appPreferences.set(Date(), forKey: checkedKey)
         } catch { status = error.localizedDescription }
     }

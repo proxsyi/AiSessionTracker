@@ -24,7 +24,7 @@ final class RustPreviewSettingsWindow: NSObject, NSWindowDelegate {
             if controller == nil {
                 let content = NSHostingController(rootView: RustPreviewSettingsView(model: model))
                 let window = NSWindow(contentViewController: content)
-                window.title = "Session Tracker Settings"
+                window.title = "Ai Session Tracker Settings"
                 window.identifier = NSUserInterfaceItemIdentifier("rust-preview-settings")
                 window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
                 window.isReleasedWhenClosed = false
