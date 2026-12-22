@@ -350,22 +350,27 @@ private struct RustPreviewAccountDashboardRow: View {
     }
 
     private var nextSessionBadge: some View {
-        let scheduled = scheduledTiming
-        let possible = possibleTiming
+        let scheduled = timingPair("Scheduled", value: scheduledTiming)
+        let possible = timingPair("Possible", value: possibleTiming)
         let timing: Text
         if displaySettings.showNextScheduled && displaySettings.showNextPossible {
-            timing = Text("Scheduled / Possible - \(scheduled) / \(possible)")
-        } else if displaySettings.showNextScheduled {
-            timing = Text("Scheduled - \(scheduled)")
+            let separator = Text("  ·  ").foregroundColor(.secondary)
+            timing = Text("\(scheduled)\(separator)\(possible)")
         } else {
-            timing = Text("Possible - \(possible)")
+            timing = displaySettings.showNextScheduled ? scheduled : possible
         }
         return timing
-            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .font(.system(size: 10))
             .lineLimit(1)
             .minimumScaleFactor(0.85)
             .layoutPriority(1)
             .accessibilityIdentifier("rust-preview-next-session")
+    }
+
+    private func timingPair(_ label: String, value: Text) -> Text {
+        let name = Text(label).fontWeight(.medium).foregroundColor(.secondary)
+        let time = value.fontWeight(.semibold).monospacedDigit().foregroundColor(.primary)
+        return Text("\(name) \(time)")
     }
 
     private var scheduledTiming: Text {
