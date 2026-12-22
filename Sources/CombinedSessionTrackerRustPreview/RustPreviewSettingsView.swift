@@ -13,6 +13,7 @@ struct RustPreviewSettingsView: View {
     @State private var selectedTab: TrackerSettingsTab = .general
     @State private var selectedSection: Section = .claude
     @State private var menuBarSettingsOpen = false
+    @StateObject private var accountNameEdits: TrackerAccountNameEdits
     @State private var pingSaveError: String?
     @State private var appearanceDrafts: [MultiAccountProvider: GPTTerminalAppearanceDraft] = [:]
 
@@ -27,6 +28,11 @@ struct RustPreviewSettingsView: View {
     @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
     @State private var loginItemError: String?
+
+    init(model: RustPreviewAppModel, accountNameEdits: TrackerAccountNameEdits? = nil) {
+        self.model = model
+        _accountNameEdits = StateObject(wrappedValue: accountNameEdits ?? TrackerAccountNameEdits())
+    }
 
     private enum Section: String, CaseIterable, Identifiable {
         case system = "System", claude = "Claude", codex = "Codex"
@@ -83,16 +89,20 @@ struct RustPreviewSettingsView: View {
         .background(TrackerWindowGlassBackground(clearGlass: settingsGlass).ignoresSafeArea())
         .defaultAppStorage(RustPreviewIdentity.isProduction ? RustPreviewIdentity.appPreferences : Self.fixtureDefaults)
         .onAppear { pingerDraft.loadOnce(from: model.pingScheduler.plan, defaults: RustPreviewIdentity.appPreferences) }
-        .alert("Ping settings couldn’t be saved", isPresented: Binding(
+        .alert("Settings couldn’t be saved", isPresented: Binding(
             get: { pingSaveError != nil }, set: { if !$0 { pingSaveError = nil } }
         )) {
             Button("OK", role: .cancel) { pingSaveError = nil }
         } message: {
             Text(pingSaveError ?? "")
         }
+        .onChange(of: model.multiAccountStore.profiles.map(\.id)) { ids in
+            accountNameEdits.keepOnly(ids)
+        }
         .onDisappear {
             pingerDraft.reset()
             appearanceDrafts.removeAll()
+            accountNameEdits.reset()
             model.cancelCodexLogin()
             model.cancelClaudeLogin()
         }
@@ -197,7 +207,12 @@ struct RustPreviewSettingsView: View {
         .id(provider)
     }
 
-    private var hasChanges: Bool { pingerNeedsSave || !appearanceDrafts.isEmpty }
+    private var hasChanges: Bool { pingerNeedsSave || !appearanceDrafts.isEmpty || !accountNameEdits.changed.isEmpty }
+
+    private func accountName(_ profile: MultiAccountProfile) -> Binding<String> {
+        Binding { accountNameEdits.text(for: profile) }
+        set: { accountNameEdits.stage($0, for: profile) }
+    }
 
     private var pingerNeedsSave: Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return false }
@@ -225,7 +240,25 @@ struct RustPreviewSettingsView: View {
     }
 
     private func saveSettings() -> Bool {
-        guard !pingerNeedsSave || savePingSettings() else { return false }
+        do {
+            let names = accountNameEdits.changed
+            var renamed: MultiAccountStore?
+            if !names.isEmpty {
+                let file = model.multiAccountStoreFile
+                try file.validateExistingRegistryBeforeReplacement()
+                renamed = try TrackerAccountNameDraft.applying(names, to: file.load())
+            }
+            guard !pingerNeedsSave || savePingSettings() else { return false }
+            if let renamed {
+                try model.multiAccountStoreFile.save(renamed)
+                model.multiAccountStore = renamed
+                accountNameEdits.reset()
+            }
+        } catch {
+            pingSaveError = (error as? TrackerAccountNameDraft.SaveError)?.errorDescription
+                ?? "Couldn’t update the account names on this Mac. Try again."
+            return false
+        }
         for (provider, appearance) in appearanceDrafts {
             appearanceFeature(provider).terminalAppearance = appearance
         }
@@ -463,7 +496,8 @@ struct RustPreviewSettingsView: View {
             storeFile: model.multiAccountStoreFile,
             accountDisplaySettings: model.accountDisplaySettings,
             onSignIn: profileSignIn(for: provider),
-            onEnroll: profileEnrollment(for: provider)
+            onEnroll: profileEnrollment(for: provider),
+            accountName: accountName
         )
         if provider == .codex, model.allowsLiveSignIn, model.loginCoordinator != nil || model.loginError {
             RustPreviewCodexLoginSettingsSection(model: model)
@@ -646,6 +680,7 @@ private struct RustPreviewMultiAccountSettingsSection: View {
     @ObservedObject var accountDisplaySettings: RustPreviewAccountDisplaySettingsModel
     let onSignIn: ((String) -> Void)?
     let onEnroll: ((String) -> Void)?
+    let accountName: (MultiAccountProfile) -> Binding<String>
 
     var body: some View {
         MultiAccountMenuSection(
@@ -657,7 +692,8 @@ private struct RustPreviewMultiAccountSettingsSection: View {
             clearGlass: feature.prefersClearGlass,
             accountDisplaySettings: accountDisplaySettings,
             onSignIn: onSignIn,
-            onEnroll: onEnroll
+            onEnroll: onEnroll,
+            accountName: accountName
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-\(provider.rawValue.lowercased())-multi-account-section")

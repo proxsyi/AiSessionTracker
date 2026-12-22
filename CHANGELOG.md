@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Commit account name edits with the main Settings Save button, or discard them with Cancel.
 - Keep a single Liquid Glass Close button when Settings has no staged changes. Cancel slides out beside Save when edits are pending and merges back when you undo them.
 - Show up to three full account cards in the menu bar popup before scrolling, when the display has room.
 - Hide the Codex verification link after browser sign-in succeeds. Open verification page and Copy Link are still available while sign-in is pending.

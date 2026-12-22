@@ -822,6 +822,61 @@ private struct PendingAmbiguousProfileAdd: Identifiable {
     var id: String { profile.id }
 }
 
+struct TrackerAccountNameDraft {
+    let original: MultiAccountProfile
+    var text: String
+    var label: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasChange: Bool { label != original.label }
+
+    enum SaveError: LocalizedError {
+        case blank, changedProfile
+        var errorDescription: String? {
+            switch self {
+            case .blank: "Enter a name for each edited account."
+            case .changedProfile: "An edited account changed while Settings was open. Close Settings and try again."
+            }
+        }
+    }
+
+    static func applying(_ edits: [Self], to current: MultiAccountStore) throws -> MultiAccountStore {
+        var next = current
+        for edit in edits where edit.hasChange {
+            guard !edit.label.isEmpty else { throw SaveError.blank }
+            let original = edit.original
+            guard let index = current.profiles.firstIndex(where: { $0.id == original.id }) else {
+                throw SaveError.changedProfile
+            }
+            let actual = current.profiles[index]
+            guard actual.provider == original.provider, actual.label == original.label,
+                  actual.providerAccountId == original.providerAccountId, actual.authState == original.authState,
+                  actual.email == original.email, actual.workspaceId == original.workspaceId,
+                  actual.scheduleOwner == original.scheduleOwner
+            else { throw SaveError.changedProfile }
+            // Preserve current refresh markers, selection, order, and binding.
+            next.profiles[index].label = edit.label
+        }
+        return next
+    }
+}
+
+@MainActor
+final class TrackerAccountNameEdits: ObservableObject {
+    @Published private var drafts: [String: TrackerAccountNameDraft] = [:]
+
+    var changed: [TrackerAccountNameDraft] { drafts.values.filter(\.hasChange) }
+
+    func text(for profile: MultiAccountProfile) -> String { drafts[profile.id]?.text ?? profile.label }
+
+    func stage(_ text: String, for profile: MultiAccountProfile) {
+        var edit = drafts[profile.id] ?? .init(original: profile, text: text)
+        edit.text = text
+        drafts[profile.id] = text == edit.original.label ? nil : edit
+    }
+
+    func keepOnly(_ ids: [String]) { drafts = drafts.filter { ids.contains($0.key) } }
+    func reset() { drafts.removeAll() }
+}
+
 @MainActor
 struct MultiAccountMenuSection: View {
     @State private var provider: MultiAccountProvider
@@ -835,7 +890,6 @@ struct MultiAccountMenuSection: View {
     @State private var newProfileLabel: String = ""
     @State private var showingAddProfile = false
     @State private var isAddingProfile = false
-    @State private var accountNameDrafts: [String: String] = [:]
     @State private var pendingAmbiguousProfileAdd: PendingAmbiguousProfileAdd?
     let bridge: MultiAccountMenuBridge
     let storeFile: MultiAccountStoreFile
@@ -844,6 +898,7 @@ struct MultiAccountMenuSection: View {
     private let clearGlass: Bool
     private let onSignIn: ((String) -> Void)?
     private let onEnroll: ((String) -> Void)?
+    private let accountName: (MultiAccountProfile) -> Binding<String>
 
     init(
         bridge: MultiAccountMenuBridge = MultiAccountMenuBridge(),
@@ -854,7 +909,8 @@ struct MultiAccountMenuSection: View {
         clearGlass: Bool = true,
         accountDisplaySettings: RustPreviewAccountDisplaySettingsModel? = nil,
         onSignIn: ((String) -> Void)? = nil,
-        onEnroll: ((String) -> Void)? = nil
+        onEnroll: ((String) -> Void)? = nil,
+        accountName: @escaping (MultiAccountProfile) -> Binding<String> = { .constant($0.label) }
     ) {
         self.bridge = bridge
         self.storeFile = storeFile
@@ -863,6 +919,7 @@ struct MultiAccountMenuSection: View {
         self.clearGlass = clearGlass
         self.onSignIn = onSignIn
         self.onEnroll = onEnroll
+        self.accountName = accountName
         self._provider = State(initialValue: providers.first ?? .claude)
         self._store = store
         self._accountDisplaySettings = ObservedObject(
@@ -1018,17 +1075,10 @@ struct MultiAccountMenuSection: View {
         let scope = accountDisplaySettings.scope(forProfileID: profile.id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("Account name", text: accountNameBinding(for: profile))
+                TextField("Account name", text: accountName(profile))
                     .textFieldStyle(.plain)
                     .modifier(TrackerGlassField(clearGlass: clearGlass))
                     .accessibilityIdentifier("rust-preview-account-name-\(profile.id)")
-                Button("Save name") {
-                    Task { await renameProfile(profile.id, newLabel: accountNameDrafts[profile.id] ?? profile.label) }
-                }
-                .trackerGhostButton()
-                .disabled((accountNameDrafts[profile.id] ?? profile.label).trimmingCharacters(in: .whitespaces).isEmpty
-                          || (accountNameDrafts[profile.id] ?? profile.label) == profile.label)
-                .accessibilityIdentifier("rust-preview-rename-profile-\(profile.id)")
                 Button {
                     Task { await moveProfile(profile.id, by: -1) }
                 } label: {
@@ -1117,13 +1167,6 @@ struct MultiAccountMenuSection: View {
         Binding(
             get: { accountDisplaySettings.scope(forProfileID: profile.id) },
             set: { accountDisplaySettings.setScope($0, for: profile) }
-        )
-    }
-
-    private func accountNameBinding(for profile: MultiAccountProfile) -> Binding<String> {
-        Binding(
-            get: { accountNameDrafts[profile.id] ?? profile.label },
-            set: { accountNameDrafts[profile.id] = $0 }
         )
     }
 
@@ -1278,15 +1321,6 @@ struct MultiAccountMenuSection: View {
         await applyMutation(.setSelection(provider: provider, tag: tag), label: "Selection")
     }
 
-    private func renameProfile(_ id: String, newLabel: String) async {
-        let label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty else { return }
-        await applyMutation(.renameProfile(id: id, newLabel: label), label: "Rename account")
-        if store.profiles.first(where: { $0.id == id })?.label == label {
-            accountNameDrafts[id] = nil
-        }
-    }
-
     private func addProfile() async {
         guard !isAddingProfile else { return }
         isAddingProfile = true
@@ -1370,7 +1404,6 @@ struct MultiAccountMenuSection: View {
         await applyMutation(.removeProfile(id: id), label: "Remove account")
         guard !store.profiles.contains(where: { $0.id == id }) else { return }
         accountDisplaySettings.removeProfile(id)
-        accountNameDrafts.removeValue(forKey: id)
     }
 
     private func moveProfile(_ id: String, by offset: Int) async {

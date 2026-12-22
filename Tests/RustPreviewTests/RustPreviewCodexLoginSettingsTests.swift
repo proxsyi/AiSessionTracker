@@ -132,6 +132,65 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         XCTAssertEqual(coordinator.state, cancelledState)
     }
 
+    func testMountedAccountNameUndoAndSaveUseTheGlobalFooter() async throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = project.appendingPathComponent(".build/test-fixtures/settings-name-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let storeFile = MultiAccountStoreFile(fileURL: fixture.appendingPathComponent("accounts.json"))
+        let profile = MultiAccountProfile(
+            id: "claude:name-fixture", provider: .claude, label: "Example account",
+            email: nil, workspaceId: nil, workspaceDisplayName: nil, authState: .signedOut,
+            scheduleOwner: "fixture-schedule", lastRefreshUnix: nil
+        )
+        try storeFile.save(.init(schemaVersion: MultiAccountStore.currentSchemaVersion,
+                                 profiles: [profile], selections: [], migratedProviders: []))
+        let model = RustPreviewAppModel(multiAccountStoreFile: storeFile,
+                                        accountDisplaySettings: .init(fileURL: fixture.appendingPathComponent("display.json")),
+                                        allowsLiveSignIn: false)
+        let edits = TrackerAccountNameEdits()
+        let mounted = expectation(description: "Settings mounted")
+        let host = NSHostingView(rootView: RustPreviewSettingsView(model: model, accountNameEdits: edits).onAppear { mounted.fulfill() })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 700),
+                              styleMask: [], backing: .buffered, defer: false)
+        window.contentView = host
+        let previousActivationPolicy = NSApplication.shared.activationPolicy()
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            _ = NSApplication.shared.setActivationPolicy(previousActivationPolicy)
+        }
+        enableEnhancedAccessibilityForCurrentProcess()
+        await fulfillment(of: [mounted], timeout: 5)
+        _ = try await findEventually("tracker-settings-close", in: host)
+        XCTAssertNil(find("rust-preview-rename-profile-\(profile.id)", in: host))
+        edits.stage("Another name", for: profile)
+        _ = try await findEventually("tracker-settings-save", in: host)
+        _ = try await findEventually("tracker-settings-cancel", in: host)
+        XCTAssertEqual(storeFile.load().profiles.first?.label, "Example account")
+        edits.stage("Example account", for: profile)
+        _ = try await findEventually("tracker-settings-close", in: host)
+        edits.stage("New example name", for: profile)
+        try await pressEventually("tracker-settings-save", in: host)
+        var expected = profile
+        expected.label = "New example name"
+        XCTAssertEqual(storeFile.load().profiles.first, expected)
+    }
+
+    func testStaleNameDraftCannotRenameADifferentIdentity() throws {
+        var profile = MultiAccountProfile(id: "codex:changed", provider: .codex, label: "Original",
+                                          email: nil, providerAccountId: "initial", workspaceId: nil,
+                                          workspaceDisplayName: nil, authState: .signedIn,
+                                          scheduleOwner: "same-owner", lastRefreshUnix: nil)
+        let draft = TrackerAccountNameDraft(original: profile, text: "Edited label")
+        profile.providerAccountId = "changed"
+        let current = MultiAccountStore(schemaVersion: MultiAccountStore.currentSchemaVersion,
+                                        profiles: [profile], selections: [], migratedProviders: [])
+        XCTAssertThrowsError(try TrackerAccountNameDraft.applying([draft], to: current))
+    }
+
     func testMountedSettingsRequiresExplicitConfirmationBeforePublishingIdentity() async throws {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
