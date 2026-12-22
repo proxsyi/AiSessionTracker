@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Hide the Codex verification link after browser sign-in succeeds. Open verification page and Copy Link are still available while sign-in is pending.
+
 ## v2.0.5
 
 - Allow separate verified Codex seats in the same workspace without merging their usage or scheduled ping chats. Preserve existing account scope keys, verify the legacy member identity before adding another seat, and reject duplicate or mismatched seats.

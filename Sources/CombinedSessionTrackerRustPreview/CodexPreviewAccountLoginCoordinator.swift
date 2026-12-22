@@ -28,7 +28,6 @@ final class CodexPreviewAccountLoginCoordinator: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
-    private(set) var verificationURL: URL?
 
     private let validateIdentity: (CodexPreviewUnconfirmedAccountObservation) async throws -> Void
     private let pinIdentity: (CodexPreviewUnconfirmedAccountObservation) throws -> Void
@@ -60,7 +59,6 @@ final class CodexPreviewAccountLoginCoordinator: ObservableObject {
         }
         generation &+= 1
         let token = generation
-        verificationURL = nil
         self.session = session
         state = .starting
 
@@ -77,7 +75,6 @@ final class CodexPreviewAccountLoginCoordinator: ObservableObject {
                             return
                         }
                         sawStart = true
-                        self.verificationURL = verificationURL
                         state = .awaitingVerification(userCode: userCode, verificationURL: verificationURL)
                     case let .unconfirmedObservation(value):
                         guard sawStart, observation == nil else {
