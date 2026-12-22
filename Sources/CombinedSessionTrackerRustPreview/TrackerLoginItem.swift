@@ -35,9 +35,9 @@ enum TrackerLoginItem {
 
     static func setEnabled(_ value: Bool) throws {
         let service = SMAppService.mainApp
-        RustPreviewIdentity.appPreferences.set(value, forKey: preferenceKey)
         initialError = nil
         if value, service.status == .notRegistered || service.status == .notFound { try service.register() }
         if !value, service.status == .enabled || service.status == .requiresApproval { try service.unregister() }
+        RustPreviewIdentity.appPreferences.set(value, forKey: preferenceKey)
     }
 }

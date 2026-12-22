@@ -490,6 +490,7 @@ public struct GPTCombinedSettingsContent: View {
     private let previewSave: (() -> Bool)?
     private let previewHasChanges: Bool?
     private let previewAppearance: Binding<GPTTerminalAppearanceDraft>?
+    private let previewHistory: Binding<Bool>?
 
     public init(
         feature: GPTFeatureState,
@@ -512,7 +513,8 @@ public struct GPTCombinedSettingsContent: View {
         previewRefreshing: Bool = false,
         previewSave: (() -> Bool)? = nil,
         previewHasChanges: Bool? = nil,
-        previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil
+        previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil,
+        previewHistory: Binding<Bool>? = nil
     ) {
         self.feature = feature
         self.tab = tab
@@ -535,6 +537,7 @@ public struct GPTCombinedSettingsContent: View {
         self.previewSave = previewSave
         self.previewHasChanges = previewHasChanges
         self.previewAppearance = previewAppearance
+        self.previewHistory = previewHistory
     }
 
     public var body: some View {
@@ -562,7 +565,8 @@ public struct GPTCombinedSettingsContent: View {
             previewRefreshing: previewRefreshing,
             previewSave: previewSave,
             previewHasChanges: previewHasChanges,
-            previewAppearance: previewAppearance
+            previewAppearance: previewAppearance,
+            previewHistory: previewHistory
         )
             .environmentObject(feature.settings)
             .environmentObject(feature.history)

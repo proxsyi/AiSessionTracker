@@ -72,7 +72,7 @@ struct AccountDisplaySettings: Codable, Equatable {
 /// into its own display overrides. Persistence is local to the Rust preview.
 @MainActor
 final class RustPreviewAccountDisplaySettingsModel: ObservableObject {
-    private struct Archive: Codable {
+    private struct Archive: Codable, Equatable {
         var schemaVersion: Int
         var sharedByProvider: [String: AccountDisplaySettings]
         var scopeByProfile: [String: AccountSettingsScope]
@@ -90,6 +90,7 @@ final class RustPreviewAccountDisplaySettingsModel: ObservableObject {
     @Published private(set) var persistenceError: String?
     private let fileURL: URL
     private let loadFailed: Bool
+    private var baseline: Archive?
 
     init(fileURL: URL? = nil) {
         let resolvedURL = fileURL ?? Self.defaultFileURL()
@@ -98,6 +99,37 @@ final class RustPreviewAccountDisplaySettingsModel: ObservableObject {
         self.archive = loaded.archive
         self.persistenceError = loaded.error
         self.loadFailed = loaded.error != nil
+    }
+
+    private init(drafting source: RustPreviewAccountDisplaySettingsModel) {
+        fileURL = source.fileURL
+        archive = source.archive
+        baseline = source.archive
+        persistenceError = source.persistenceError
+        loadFailed = source.loadFailed
+    }
+
+    func makeDraft() -> RustPreviewAccountDisplaySettingsModel { .init(drafting: self) }
+    var hasChanges: Bool { baseline.map { $0 != archive } ?? false }
+
+    func saveDraft(_ draft: RustPreviewAccountDisplaySettingsModel) -> Bool {
+        guard let before = draft.baseline, draft.hasChanges else { return true }
+        let disk = Self.load(from: fileURL)
+        guard disk.error == nil else { return false }
+        var result = disk.archive
+        // Merge only the keys actually changed in Settings; a runtime
+        // refresh or a separate account operation can update other keys.
+        func merge<Key: Hashable, Value: Equatable>(_ old: [Key: Value], _ edited: [Key: Value],
+                                                     _ current: inout [Key: Value]) {
+            for key in Set(old.keys).union(edited.keys) where old[key] != edited[key] {
+                current[key] = edited[key]
+            }
+        }
+        merge(before.sharedByProvider, draft.archive.sharedByProvider, &result.sharedByProvider)
+        merge(before.scopeByProfile, draft.archive.scopeByProfile, &result.scopeByProfile)
+        merge(before.customByProfile, draft.archive.customByProfile, &result.customByProfile)
+        persist(result)
+        return persistenceError == nil
     }
 
     nonisolated static func defaultFileURL(sourceFilePath: String = #filePath) -> URL {
@@ -127,13 +159,22 @@ final class RustPreviewAccountDisplaySettingsModel: ObservableObject {
         if scope == .custom, next.customByProfile[profile.id] == nil {
             next.customByProfile[profile.id] = next.sharedByProvider[profile.provider.rawValue] ?? .allVisible
         }
-        next.scopeByProfile[profile.id] = scope
+        if let baseline {
+            let original = baseline.scopeByProfile[profile.id] ?? .shared
+            next.scopeByProfile[profile.id] = scope == original ? baseline.scopeByProfile[profile.id] : scope
+            if scope == original, original == .shared, baseline.customByProfile[profile.id] == nil,
+               next.customByProfile[profile.id] == (next.sharedByProvider[profile.provider.rawValue] ?? .allVisible) {
+                next.customByProfile[profile.id] = nil
+            }
+        } else { next.scopeByProfile[profile.id] = scope }
         persist(next)
     }
 
     func setSharedSettings(_ settings: AccountDisplaySettings, for provider: MultiAccountProvider) {
         var next = archive
-        next.sharedByProvider[provider.rawValue] = settings
+        if let baseline, settings == (baseline.sharedByProvider[provider.rawValue] ?? .allVisible) {
+            next.sharedByProvider[provider.rawValue] = baseline.sharedByProvider[provider.rawValue]
+        } else { next.sharedByProvider[provider.rawValue] = settings }
         persist(next)
     }
 
@@ -152,6 +193,7 @@ final class RustPreviewAccountDisplaySettingsModel: ObservableObject {
 
     private func persist(_ next: Archive) {
         guard !loadFailed else { return }
+        if baseline != nil { archive = next; return }
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),

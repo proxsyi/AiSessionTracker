@@ -155,6 +155,7 @@ struct SettingsView: View {
     let previewSave: (() -> Bool)?
     let previewHasChanges: Bool?
     let previewAppearance: Binding<GPTTerminalAppearanceDraft>?
+    let previewHistory: Binding<Bool>?
     private var clearGlass: Bool { previewAppearance?.wrappedValue.clearGlass ?? preferClearGlass }
     private var accent: Color { terminalProvider?.accent ?? GPTTheme.accent }
     private var terminalMode: Bool { terminalGeneral != nil }
@@ -213,6 +214,7 @@ struct SettingsView: View {
         previewSave: (() -> Bool)? = nil,
         previewHasChanges: Bool? = nil,
         previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil,
+        previewHistory: Binding<Bool>? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -241,6 +243,7 @@ struct SettingsView: View {
         self.previewSave = previewSave
         self.previewHasChanges = previewHasChanges
         self.previewAppearance = previewAppearance
+        self.previewHistory = previewHistory
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -675,11 +678,11 @@ struct SettingsView: View {
         TrackerSettingsSection("Usage display") {
             if settingsScope != .chatGPT {
                 if terminalMode {
-                    toggleRow("Record weekly usage locally", isOn: terminalProvider?.recordWeekly ?? $terminalHistory)
+                    toggleRow("Record weekly usage locally", isOn: terminalProvider?.recordWeekly ?? previewHistory ?? $terminalHistory)
                     TrackerSettingsCaption("Samples are saved on this Mac only, from the signed-in CLI. Clear the trend if you switch accounts.")
                 }
                 toggleRow("Show weekly trend", isOn: terminalProvider?.showTrend ?? previewAppearance?.showHistoryChart ?? $showHistoryChart)
-                    .disabled(terminalMode && !(terminalProvider?.recordWeekly.wrappedValue ?? terminalHistory))
+                    .disabled(terminalMode && !(terminalProvider?.recordWeekly.wrappedValue ?? previewHistory?.wrappedValue ?? terminalHistory))
             }
             toggleRow("Automatically show newly discovered limits", isOn: previewAppearance?.autoShowNewLimits ?? $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
         }
