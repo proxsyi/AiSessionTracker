@@ -11,6 +11,7 @@ final class TrackerProductionDelegate: NSObject, NSApplicationDelegate {
         guard RustPreviewIdentity.isProduction, statusController.install(model: appModel) else { return }
         appModel.startPingScheduler()
         Task { await appModel.refreshProfileUsage() }
+        Task { await TrackerProductionUpdater.shared.checkIfDue() }
     }
 
     func openMenu() { statusController.toggle() }

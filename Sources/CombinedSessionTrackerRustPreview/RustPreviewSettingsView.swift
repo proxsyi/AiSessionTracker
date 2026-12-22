@@ -243,6 +243,11 @@ struct RustPreviewSettingsView: View {
                 TrackerSettingsCard(clearGlass: settingsGlass) {
                     RustPreviewWakeSettings(wake: model.wakeSupport)
                 }
+                if RustPreviewIdentity.isProduction {
+                    TrackerSettingsCard(clearGlass: settingsGlass) {
+                        TrackerProductionUpdateSettings(updater: .shared, clearGlass: settingsGlass)
+                    }
+                }
             }
             .trackerSettingsCardStack()
         } footer: {
@@ -579,5 +584,28 @@ private struct RustPreviewMultiAccountSettingsSection: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-\(provider.rawValue.lowercased())-multi-account-section")
+    }
+}
+
+
+@MainActor
+private struct TrackerProductionUpdateSettings: View {
+    @ObservedObject var updater: TrackerProductionUpdater
+    let clearGlass: Bool
+    var body: some View {
+        TrackerSettingsSection("Updates") {
+            if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                TrackerSettingsCaption("Version \(version)")
+            }
+            if let status = updater.status { TrackerSettingsCaption(status) }
+            HStack {
+                Button(updater.busy ? "Checking…" : "Check for Updates") { Task { await updater.check() } }
+                    .trackerGhostButton().disabled(updater.busy)
+                if updater.available != nil {
+                    Button("Update & Restart") { Task { await updater.install() } }
+                        .trackerPrimaryButton(accent: .green).disabled(updater.busy)
+                }
+            }
+        }
     }
 }
