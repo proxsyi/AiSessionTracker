@@ -179,7 +179,7 @@ private struct RustPreviewProviderDashboardCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if profiles.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No accounts added")
+                    Text(provider.displayName)
                         .font(.system(size: 13, weight: .semibold))
                     Text("Add an account in Settings.")
                         .font(.system(size: 11))

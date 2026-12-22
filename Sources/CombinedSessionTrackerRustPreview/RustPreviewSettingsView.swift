@@ -194,7 +194,7 @@ struct RustPreviewSettingsView: View {
 
     private func savePingSettings() -> Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return true }
-        if pingerDraft.scheduleOn && TrackerProductionHandoff.olderPingerRunning {
+        if pingerDraft.scheduleOn && model.pingScheduler.hasSignedInAccounts && TrackerProductionHandoff.olderPingerRunning {
             pingSaveError = "Quit Session Tracker Rust Dev or the older CLI candidate before enabling pings here."
             return false
         }
@@ -375,20 +375,31 @@ struct RustPreviewSettingsView: View {
             }
             .disabled(!enabled.wrappedValue)
             VStack(alignment: .leading, spacing: 5) {
-                Text("Usage source").font(.caption).foregroundStyle(.secondary)
-                Picker("\(name) usage source", selection: profileID) {
-                    Text("First signed-in").tag("")
-                    Text("Combined usage (all accounts)").tag(RustPreviewMenuBarUsage.allAccounts)
-                    ForEach(profiles) { Text($0.label).tag($0.id) }
+                Toggle(isOn: Binding(
+                    get: { profileID.wrappedValue == RustPreviewMenuBarUsage.allAccounts },
+                    set: { profileID.wrappedValue = $0 ? RustPreviewMenuBarUsage.allAccounts : "" }
+                )) {
+                    Text("Show combined usage").font(.caption)
                 }
-                .labelsHidden()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("tracker-combined-usage-\(provider.rawValue)")
                 if profileID.wrappedValue == RustPreviewMenuBarUsage.allAccounts {
                     Text("Averages signed-in accounts for the selected window.")
                         .font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("Usage source").font(.caption).foregroundStyle(.secondary)
+                    Picker("\(name) usage source", selection: Binding(
+                        get: { profiles.contains { $0.id == profileID.wrappedValue } ? profileID.wrappedValue : "" },
+                        set: { profileID.wrappedValue = $0 }
+                    )) {
+                        Text("First signed-in").tag("")
+                        ForEach(profiles) { Text($0.label).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .disabled(!enabled.wrappedValue || profiles.isEmpty)
+            .disabled(!enabled.wrappedValue)
             Divider()
             Toggle(isOn: weeklyOverride) {
                 Text("Show 100% if all accounts hit their weekly limit")

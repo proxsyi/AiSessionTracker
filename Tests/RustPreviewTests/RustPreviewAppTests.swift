@@ -226,6 +226,47 @@ final class RustPreviewAppTests: XCTestCase {
         XCTAssertEqual(model.multiAccountStore.profiles(for: .claude).first?.id, "claude:preserve")
     }
 
+    /// Opt-in documentation export; uses an empty temporary profile registry.
+    @MainActor
+    func testExportDocumentationScreenshots() async throws {
+        guard let destination = ProcessInfo.processInfo.environment["TRACKER_DOC_SCREENSHOTS"] else {
+            throw XCTSkip("Only used when refreshing the README screenshots.")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = URL(fileURLWithPath: destination, isDirectory: true)
+        try FileManager.default.createDirectory(at: export, withIntermediateDirectories: true)
+        let model = RustPreviewAppModel(
+            multiAccountStoreFile: MultiAccountStoreFile(fileURL: root.appendingPathComponent("accounts.json")),
+            accountDisplaySettings: RustPreviewAccountDisplaySettingsModel(fileURL: root.appendingPathComponent("display.json")),
+            allowsLiveSignIn: true
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 700),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        let host = NSHostingView(rootView: RustPreviewSettingsView(model: model).preferredColorScheme(.dark))
+        window.contentView = host
+        window.setContentSize(NSSize(width: 500, height: 700))
+        window.center()
+        window.orderFront(nil)
+        enableEnhancedAccessibilityForCurrentProcess()
+        func capture(_ name: String) throws {
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), export.appendingPathComponent(name).path]
+            try capture.run()
+            capture.waitUntilExit()
+            XCTAssertEqual(capture.terminationStatus, 0)
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        try capture("session-pinger-settings.png")
+        XCTAssertTrue(pressAccessibilityButton("rust-preview-settings-menu-bar", in: host))
+        try await Task.sleep(for: .milliseconds(400))
+        try capture("menu-bar-settings.png")
+    }
+
     @MainActor
     private func enableEnhancedAccessibilityForCurrentProcess() {
         let selector = NSSelectorFromString("accessibilitySetValue:forAttribute:")

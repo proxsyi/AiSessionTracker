@@ -91,9 +91,10 @@ final class RustPreviewPingerDraft: ObservableObject {
     @Published var claudeEffort = ""
     @Published var codexEffort = ""
     @Published var text = RustPreviewPingScheduler.defaultMessage
-    @Published var scheduleOn = false
+    @Published var scheduleOn = true
     @Published var autoStart = false
     private var loaded = false
+    private static let scheduleEnabledKey = "tracker-ping-schedule-enabled"
     private static let inactiveKey = "rust-preview-inactive-ping-settings-v1"
 
     private struct InactiveSettings: Codable {
@@ -118,6 +119,7 @@ final class RustPreviewPingerDraft: ObservableObject {
         guard !loaded else { return }
         loaded = true
         guard let plan else {
+            scheduleOn = defaults.object(forKey: Self.scheduleEnabledKey) as? Bool ?? (defaults.data(forKey: Self.inactiveKey) == nil)
             if let data = defaults.data(forKey: Self.inactiveKey),
                let saved = try? JSONDecoder().decode(InactiveSettings.self, from: data) {
                 if !saved.slots.isEmpty { times = Self.makeTimes(from: saved.slots) }
@@ -140,15 +142,6 @@ final class RustPreviewPingerDraft: ObservableObject {
         autoStart = plan.autoStart ?? false
     }
 
-    static func keepImportedPlanInactive(_ plan: RustPreviewPingScheduler.Plan, defaults: UserDefaults) {
-        guard defaults.object(forKey: inactiveKey) == nil else { return }
-        let imported = InactiveSettings(slots: plan.slots, claudeModel: plan.claudeModel,
-            codexModel: plan.codexModel, claudeEffort: plan.claudeEffort ?? "",
-            codexEffort: plan.codexEffort ?? "", text: plan.pingText ?? RustPreviewPingScheduler.defaultMessage,
-            autoStart: false)
-        if let data = try? JSONEncoder().encode(imported) { defaults.set(data, forKey: inactiveKey) }
-    }
-
     @discardableResult
     func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
         let slots = times.map { time -> RustPreviewPingScheduler.Slot in
@@ -163,11 +156,12 @@ final class RustPreviewPingerDraft: ObservableObject {
         }
         let claude = effortToSave(provider: .claude, modelID: claudeModel, preferred: claudeEffort)
         let codex = effortToSave(provider: .codex, modelID: codexModel, preferred: codexEffort)
-        if !scheduleOn {
+        if !scheduleOn || !scheduler.hasSignedInAccounts {
             let snapshot = InactiveSettings(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
                 claudeEffort: claude ?? "", codexEffort: codex ?? "", text: text, autoStart: autoStart)
             guard let data = try? JSONEncoder().encode(snapshot) else { return false }
             defaults.set(data, forKey: Self.inactiveKey)
+            defaults.set(scheduleOn, forKey: Self.scheduleEnabledKey)
             if scheduler.plan != nil { scheduler.stop() }
             return true
         }
@@ -175,6 +169,7 @@ final class RustPreviewPingerDraft: ObservableObject {
                              claudeEffort: claude, codexEffort: codex, text: text,
                              autoStart: autoStart, consent: true) else { return false }
         defaults.removeObject(forKey: Self.inactiveKey)
+        defaults.set(true, forKey: Self.scheduleEnabledKey)
         return true
     }
 }
@@ -312,7 +307,8 @@ struct RustPreviewPingScheduleSettings: View {
                     Label("Next: \(next.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("No saved schedule").font(.caption).foregroundStyle(.secondary)
+                    Text(draft.scheduleOn ? "Sign in, choose a model, and save to start pings." : "Schedule off")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }

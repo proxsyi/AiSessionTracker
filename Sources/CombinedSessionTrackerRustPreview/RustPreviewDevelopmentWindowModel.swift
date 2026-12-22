@@ -18,7 +18,7 @@ enum RustPreviewMenuBarFixtureModel {
 #else
         liveLayout = nil
 #endif
-        if let liveLayout { TrackerProductionHandoff.migrateIfNeeded(to: liveLayout) }
+        if let liveLayout { TrackerProductionHandoff.repairImportedLabelsIfNeeded(in: liveLayout) }
         let productionUnavailable = RustPreviewIdentity.isProduction && liveLayout == nil
         let productionFallback = URL(fileURLWithPath: "/dev/null").appendingPathComponent("accounts.v1.json")
         let accountStoreFile = MultiAccountStoreFile(

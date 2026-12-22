@@ -11,6 +11,8 @@ struct RustPreviewAlerts {
         provider == .claude ? TrackerTerminalPreferences.claudeAlerts : TrackerTerminalPreferences.codexAlerts
     }
 
+    var enabled: Bool { flag(masterKey) }
+
     func categoryKey(_ category: Category) -> String { "preview.\(provider.rawValue).alerts.\(category.rawValue)" }
     func optionKey(_ suffix: String) -> String { "\(provider.rawValue)\(suffix)" }
     func usageKey(_ window: MultiAccountWindow) -> String { optionKey("UsageAlerts.\(window.rawValue)") }
@@ -21,7 +23,7 @@ struct RustPreviewAlerts {
     }
 
     func allows(_ category: Category, option: String? = nil, optionDefault: Bool = true) -> Bool {
-        flag(masterKey, default: false) && flag(categoryKey(category)) &&
+        enabled && flag(categoryKey(category), default: category == .usage) &&
             (option.map { flag($0, default: optionDefault) } ?? true)
     }
 

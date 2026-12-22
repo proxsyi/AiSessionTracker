@@ -6,7 +6,6 @@ import GPTTrackerFeature
 enum TrackerProductionHandoff {
     private static let candidateBundle = "com.proxsyi.sessiontracker.appserver-candidate"
     private static let migrationFlag = "cli-profile-metadata-imported-v1"
-    private static let displayFilename = "account-display-settings.json"
 
     static var olderPingerRunning: Bool {
         guard RustPreviewIdentity.isProduction else { return false }
@@ -15,57 +14,37 @@ enum TrackerProductionHandoff {
         }
     }
 
-    static func migrateIfNeeded(to destination: MultiAccountStorageLayout) {
+    /// The first 0.2.0 build copied names from the private development registry.
+    /// Repair only matching, still-signed-out imports. Keep accounts and settings
+    /// the user configured in production; never create profiles on a fresh install.
+    static func repairImportedLabelsIfNeeded(in destination: MultiAccountStorageLayout) {
         guard RustPreviewIdentity.isProduction,
               destination.bundleIdentifier == RustPreviewIdentity.productionBundleIdentifier,
+              RustPreviewIdentity.appPreferences.bool(forKey: migrationFlag),
               let preview = try? MultiAccountStorageLayout(bundleIdentifier: RustPreviewIdentity.liveDevBundleIdentifier),
-              let previous = UserDefaults(suiteName: RustPreviewIdentity.liveDevBundleIdentifier + ".preferences")
+              let registry = readPrivateMetadata(preview.accountRegistryURL),
+              let source = try? JSONDecoder().decode(MultiAccountStore.self, from: registry),
+              source.schemaVersion == MultiAccountStore.currentSchemaVersion,
+              readPrivateMetadata(destination.accountRegistryURL) != nil
         else { return }
-        let preferences = RustPreviewIdentity.appPreferences
-        guard !preferences.bool(forKey: migrationFlag) else { return }
 
-        let fm = FileManager.default
-        guard !fm.fileExists(atPath: destination.accountRegistryURL.path),
-              !fm.fileExists(atPath: destination.rootURL.appendingPathComponent(displayFilename).path)
-        else { return }
-        if let registryData = readPrivateMetadata(preview.accountRegistryURL),
-           let existing = try? JSONDecoder().decode(MultiAccountStore.self, from: registryData),
-           existing.schemaVersion == MultiAccountStore.currentSchemaVersion, !existing.profiles.isEmpty {
-            do {
-                _ = try destination.prepareRegistryDirectory()
-                // Only local profile metadata crosses the boundary. Official
-                // provider login creates a new CLI state directory as usual.
-                try MultiAccountStoreFile(fileURL: destination.accountRegistryURL).save(signedOutCopy(existing))
-                let displayFrom = preview.rootURL.appendingPathComponent(displayFilename)
-                let displayTo = destination.rootURL.appendingPathComponent(displayFilename)
-                if !fm.fileExists(atPath: displayTo.path), let data = readPrivateMetadata(displayFrom) {
-                    try data.write(to: displayTo, options: [.withoutOverwriting])
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: displayTo.path)
-                }
-                for key in ["menuIcon", "menuClaude", "menuCodex", "menuClaudeWindow", "menuCodexWindow",
-                            "menuClaudeProfile", "menuCodexProfile", "menuClaudeWeeklyOverride", "menuCodexWeeklyOverride",
-                            "commandIShortcutEnabled"] where preferences.object(forKey: key) == nil {
-                    if let value = previous.object(forKey: key), value is String || value is Bool { preferences.set(value, forKey: key) }
-                }
-                if let pending = previous.data(forKey: "preview-shared-ping-plan-v1"),
-                   let plan = try? JSONDecoder().decode(RustPreviewPingScheduler.Plan.self, from: pending), plan.valid {
-                    RustPreviewPingerDraft.keepImportedPlanInactive(plan, defaults: preferences)
-                }
-                preferences.set(true, forKey: migrationFlag)
-            } catch {
-                // A subsequent launch never overwrites a production registry.
-            }
+        let file = MultiAccountStoreFile(fileURL: destination.accountRegistryURL)
+        let existing = file.load()
+        let repaired = anonymizingImportedLabels(in: existing, matching: source)
+        if repaired.profiles.map(\.label) != existing.profiles.map(\.label) {
+            try? file.save(repaired)
         }
     }
 
-    static func signedOutCopy(_ existing: MultiAccountStore) -> MultiAccountStore {
+    static func anonymizingImportedLabels(in existing: MultiAccountStore, matching source: MultiAccountStore) -> MultiAccountStore {
         var result = existing
-        result.profiles = existing.profiles.map { previous in
-            var profile = previous
-            profile.authState = .signedOut
-            profile.lastRefreshUnix = nil
-            profile.lastRefreshFailed = false
-            return profile
+        result.profiles = existing.profiles.map { profile in
+            guard profile.authState == .signedOut,
+                  source.profiles.contains(where: { $0.id == profile.id && $0.provider == profile.provider &&
+                      $0.label == profile.label }) else { return profile }
+            var cleaned = profile
+            cleaned.label = profile.provider.displayName
+            return cleaned
         }
         return result
     }

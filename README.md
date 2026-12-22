@@ -1,22 +1,49 @@
-# AI Session Tracker
+# Session Tracker
 
-A macOS menu-bar app for Claude Code and Codex session usage, weekly usage, and reset times.
+Session Tracker is a macOS menu-bar app for tracking Claude Code and Codex usage across multiple accounts. See how much of your five-hour and weekly limits you’ve used, when they reset, and when your next scheduled ping will run.
 
-## Download
+## Install
 
-Use [Session Tracker releases](https://github.com/proxsyi/AiSessionTracker/releases). Download `SessionTracker.app.zip` from the newest stable release with a `tracker-v` tag, extract it, and move the app to Applications. Version 0.1.7 uses the older web sign-in; the CLI-based 0.2 release requires the official Claude Code or Codex CLI. Current builds target Apple silicon and macOS 13 or later. The previous standalone Claude and GPT apps are no longer released.
+1. Download `SessionTracker.app.zip` from the [latest stable GitHub release](https://github.com/proxsyi/AiSessionTracker/releases/latest).
+2. Unzip it, move **Session Tracker** to **Applications**, and open it. The app lives in the macOS menu bar.
+3. Install the official [Claude Code CLI](https://code.claude.com/docs/en/quickstart) or [Codex CLI](https://developers.openai.com/codex/cli/) for each provider you want to connect.
 
-## Set up the CLI-based version
+Requires an Apple silicon Mac running macOS 13 or later. Claude Code and Codex are both supported in the same app. ChatGPT web tracking and standalone provider apps are no longer part of this release.
 
-- Open **Settings → Claude or Codex → General → Add Profile** to sign in through the provider’s official CLI. Usage reads do not send pings.
-- To show one account or all accounts in the menu bar, open **Menu Bar → Usage source** for the provider. **Combined usage (all accounts)** averages the selected five-hour or seven-day percentages when all accounts have verified readings.
-- An optional shared schedule can use up to eight times a day. The model and effort are provider-specific. Pings use provider allowance and are disabled until you explicitly save the schedule. Leave paid extra usage and auto-reload off if you want to avoid charges. The app does not change provider billing.
-- Launch at Login and optional Wake Support are in **System**. Wake Support requires separate administrator approval. Disable wake support in an old copy and quit that copy before turning on the replacement schedule.
+## Connect an account
 
-## Upgrade from an earlier build
+1. Click the menu-bar icon and choose **Settings**.
+2. Select **Claude** or **Codex**, then open **General → Add Profile**.
+3. Complete the provider’s own CLI sign-in. Repeat to add another account.
 
-The CLI release does not reuse the older web sessions or copy CLI credentials. Reconnect through each official CLI. Local developer preview profile names and supported display settings can carry over; the previous schedule can be reviewed without being automatically enabled. No existing terminal sign-in or old wake alarm is changed by startup.
+Open the menu-bar popup to see usage and reset times for each account. Reading usage does not send a ping. Session Tracker keeps its profile storage separate from your regular CLI sessions.
+
+## Customize the menu bar
+
+In **Settings → Menu Bar**, choose **5 hours** or **7 days** for each provider. Pick a specific account, use the first signed-in account, or select **Show combined usage**. Combined usage averages verified readings across all signed-in accounts for that provider; it shows no total when a reading is missing.
+
+## Schedule pings and alerts
+
+- In **Claude or Codex → General → Session Pinger**, choose the model and effort for each connected provider. The shared schedule starts with 5 a.m., 10 a.m., 3 p.m., and 8 p.m. in your local time. Verify your profiles, choose models, then **Save** to activate it. Turn **Schedule pings** off before saving to keep it inactive.
+- Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Session Tracker does not change billing settings.
+- In each provider’s **Alerts** tab, manage notifications and thresholds. Five-hour and weekly usage alerts default to on; macOS notification permission still applies.
+- **System** contains Launch at Login and Wake Support. Wake Support requires administrator approval. Quit older copies and disable their wake support before enabling it here.
+
+Claude scheduled delivery, wake from sleep, and Launch at Login have not been verified end to end.
+
+## Screenshots
+
+<p>
+  <img src="docs/screenshots/session-pinger-settings.png" alt="Session Pinger with the four default times" width="390">
+  <img src="docs/screenshots/menu-bar-settings.png" alt="Menu Bar settings for Claude and Codex" width="390">
+</p>
+
+## Upgrade
+
+Quit the old version before opening the replacement. If you installed the first 0.2.0 build, download and replace it manually: the version number is unchanged. Sign in again through the official CLI if you used an older web-based build. Session Tracker does not copy prior web logins, development profiles, or provider credentials into a clean installation.
 
 ## Build from source
 
-Use Xcode command-line tools, Rust/Cargo, Node.js/npm, and Bun. For isolated local testing run `./Scripts/build_rust_preview_app.sh --live-dev`. It keeps the installed app and provider sessions separate. For production packaging see [release rules](AGENTS.md) and [the changelog](CHANGELOG.md).
+Install Xcode Command Line Tools, Rust/Cargo, Node.js/npm, and Bun. Run `./Scripts/build_rust_preview_app.sh --live-dev` for an isolated development build. To open its optional development window, launch a fresh dev instance with `open -a "Session Tracker Rust Dev" --args --show-dev-window`. The release does not include this window.
+
+See the [changelog](CHANGELOG.md) for release changes.

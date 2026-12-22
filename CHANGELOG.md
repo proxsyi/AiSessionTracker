@@ -6,7 +6,7 @@
 - See session and weekly usage, resets, and individual or combined usage in the menu bar. Combined usage averages the verified percentages for the chosen window.
 - Use one opt-in schedule for verified Claude and Codex profiles, with up to eight local times and a separate chat for each account and model. The model and effort pickers mark lower-cost choices; exhausted accounts skip and unconfirmed sends never retry automatically.
 - Keep provider notifications opt-in and manage ping settings with the main Settings Save button.
-- Import local CLI preview profile labels and schedule preferences as inactive settings. Reconnect through the official CLIs and review the schedule before enabling it; credentials and wake settings are not copied.
+- Start with generic Claude and Codex cards and no imported development profiles. Schedule preferences start on with four daily times, but require verified accounts and saving before sending. Five-hour and weekly usage notifications default to on. The development window is available only by explicit command in the dev build.
 
 ## CLI Preview 0.2.0 beta 1 (2026-12-15) — source only
 

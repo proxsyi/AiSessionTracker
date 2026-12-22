@@ -289,7 +289,7 @@ final class RustPreviewAppModel: ObservableObject {
 
     private func processUsageAlerts(_ profile: MultiAccountProfile, readings: [MultiAccountReading], previous: [MultiAccountReading]) {
         let alerts = alertSettings(profile.provider)
-        guard alerts.flag(alerts.masterKey, default: false) else { return }
+        guard alerts.enabled else { return }
         for reading in readings where reading.accountId == profile.id && reading.freshness == .fresh && !reading.refreshFailed {
             guard let percent = reading.usedPercent, percent.isFinite, (0...100).contains(percent),
                   let prior = previous.first(where: {
@@ -297,7 +297,7 @@ final class RustPreviewAppModel: ObservableObject {
                           && $0.freshness == .fresh && !$0.refreshFailed
                   }), let before = prior.usedPercent, before.isFinite else { continue }
             let fallback = defaultAlertThresholds(profile.provider, window: reading.window)
-            if alerts.allows(.usage, option: alerts.usageKey(reading.window), optionDefault: !fallback.isEmpty),
+            if alerts.allows(.usage, option: alerts.usageKey(reading.window)),
                prior.resetsAtUnix == reading.resetsAtUnix,
                let threshold = alerts.thresholds(for: reading.window, fallback: fallback.isEmpty ? [75, 90] : fallback)
                     .filter({ before < Double($0) && percent >= Double($0) }).max() {

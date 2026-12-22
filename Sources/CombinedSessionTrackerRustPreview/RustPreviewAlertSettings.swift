@@ -9,13 +9,13 @@ struct RustPreviewAlertSettings: View {
     let clearGlass: Bool
     @State private var testStatus: String?
     private var alerts: RustPreviewAlerts { model.alertSettings(provider) }
-    private var enabled: Bool { alerts.flag(alerts.masterKey, default: false) }
+    private var enabled: Bool { alerts.enabled }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             TrackerSettingsCard(clearGlass: clearGlass) {
                 TrackerSettingsSection("\(provider.displayName) notifications") {
-                    row("Enable notifications", alerts.masterKey, default: false)
+                    row("Enable notifications", alerts.masterKey)
                         .accessibilityIdentifier("rust-preview-notifications-master-\(provider.rawValue)")
                     TrackerSettingsCaption("Turn off to mute all \(provider.displayName) notifications without changing your alert choices.")
                 }
@@ -47,10 +47,10 @@ struct RustPreviewAlertSettings: View {
     private func category<Content: View>(_ title: String, _ category: RustPreviewAlerts.Category,
                                          @ViewBuilder content: () -> Content) -> some View {
         let key = alerts.categoryKey(category)
-        let isOn = alerts.flag(key)
+        let isOn = alerts.flag(key, default: category == .usage)
         return TrackerSettingsCard(clearGlass: clearGlass) {
             TrackerSettingsSection(title) {
-                row("Enable " + title.lowercased(), key)
+                row("Enable " + title.lowercased(), key, default: category == .usage)
                 VStack(alignment: .leading, spacing: 10, content: content)
                     .disabled(!isOn)
                     .opacity(isOn ? 1 : 0.48)
@@ -64,7 +64,7 @@ struct RustPreviewAlertSettings: View {
     private func usage(_ title: String, _ window: MultiAccountWindow) -> some View {
         let fallback = model.defaultAlertThresholds(provider, window: window)
         return TrackerUsageAlertSetting(title,
-            enabled: binding(alerts.usageKey(window), default: !fallback.isEmpty),
+            enabled: binding(alerts.usageKey(window)),
             thresholds: Binding(
                 get: { alerts.thresholds(for: window, fallback: fallback.isEmpty ? [75, 90] : fallback) },
                 set: { new in

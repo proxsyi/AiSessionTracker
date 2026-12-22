@@ -112,6 +112,8 @@ final class RustPreviewPingScheduler: ObservableObject {
         }
     }
 
+    var hasSignedInAccounts: Bool { profiles().contains { $0.authState == .signedIn } }
+
     @discardableResult
     func save(hour: Int, minute: Int, claudeModel: String, codexModel: String, consent: Bool) -> Bool {
         save(slots: [.init(hour: hour, minute: minute)], claudeModel: claudeModel, codexModel: codexModel, consent: consent)
