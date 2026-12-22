@@ -53,9 +53,9 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         statusItem = item
         item.button?.target = self
         item.button?.action = #selector(didPressStatusItem)
-        // Toggle on the same down event observed by the dismissal monitors,
-        // not on the later mouse-up (which can reopen an already closed panel).
-        item.button?.sendAction(on: .leftMouseDown)
+        // Present only after the status item's native tracking has finished.
+        // The dismissal monitors do not handle presses in the menu-bar strip.
+        item.button?.sendAction(on: .leftMouseUp)
         item.button?.imagePosition = .imageOnly
 
         let panel = RustPreviewAnchoredPanel(
@@ -119,7 +119,9 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
 #endif
         if event?.type == .leftMouseDown,
            Self.sameMouseDown(event?.timestamp, lastOutsideMouseDown) { return }
-        toggle()
+        // Leave the native button action before ordering an accessory panel.
+        // At the very top edge AppKit can still be tracking the menu bar.
+        DispatchQueue.main.async { [weak self] in self?.toggle() }
     }
 
     func toggle() {
@@ -132,8 +134,19 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         anchor = NSPoint(x: x, y: min(buttonRect.minY - 3, visible.maxY - 3))
         model?.reloadMultiAccountStore()
         draw(height: layout.viewportHeight)
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        panel.makeKey()
         addDismissMonitors()
+#if RUST_PREVIEW_DEVELOPMENT_WINDOW && !TRACKER_PRODUCTION
+        if Self.traceEnabled {
+            logger.notice("Popup ordered: visible=\(panel.isVisible, privacy: .public)")
+            let generation = dismissGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.dismissGeneration == generation else { return }
+                self.logger.notice("Popup after native tracking: visible=\(self.panel?.isVisible ?? false, privacy: .public)")
+            }
+        }
+#endif
     }
 
     private func close() {

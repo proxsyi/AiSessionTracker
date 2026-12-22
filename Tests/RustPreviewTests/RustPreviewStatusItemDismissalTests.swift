@@ -27,6 +27,21 @@ final class RustPreviewStatusItemDismissalTests: XCTestCase {
             panelFrame: .zero, buttonFrame: nil, menuBars: [menu]))
     }
 
+    func testTopScreenEdgeIsReservedForTheMenuBar() {
+        let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
+        let visible = NSRect(x: 0, y: 0, width: 1512, height: 944)
+        let menu = RustPreviewStatusItemController.menuBarRegion(
+            screenFrame: screen, visibleFrame: visible, minimumHeight: 24)
+        let button = NSRect(x: 1100, y: 946, width: 70, height: 36)
+        let panel = NSRect(x: 950, y: 660, width: 360, height: 280)
+        let topEdge = NSPoint(x: 1130, y: screen.maxY)
+        XCTAssertFalse(button.contains(topEdge), "The button rectangle alone excludes its upper edge")
+        XCTAssertFalse(RustPreviewStatusItemController.shouldDismiss(
+            at: topEdge, panelFrame: panel, buttonFrame: button, menuBars: [menu]))
+        XCTAssertTrue(RustPreviewStatusItemController.shouldDismiss(
+            at: NSPoint(x: 1130, y: visible.maxY - 1), panelFrame: panel, buttonFrame: button, menuBars: [menu]))
+    }
+
     @MainActor
     func testSecondActionClosesEvenWhenAppKitAlreadyHidThePanel() throws {
         let registry = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -36,6 +51,7 @@ final class RustPreviewStatusItemDismissalTests: XCTestCase {
         controller.toggle()
         let panel = try XCTUnwrap(NSApp.windows.first(where: { $0.title == "Session Tracker Menu" }))
         XCTAssertTrue(controller.intendsPopupOpen)
+        XCTAssertTrue(panel.isVisible)
         panel.orderOut(nil)
         XCTAssertFalse(panel.isVisible)
         controller.toggle()
