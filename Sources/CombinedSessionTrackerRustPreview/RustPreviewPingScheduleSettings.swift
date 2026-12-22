@@ -6,10 +6,26 @@ struct RustPreviewPingModel: Identifiable, Sendable {
     let name: String
     let efforts: [String]
 
+    func availableEfforts(for provider: MultiAccountProvider) -> [String] {
+        let order = provider == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
+        return order.filter(efforts.contains)
+    }
+
+    func resolvedEffort(_ preferred: String, for provider: MultiAccountProvider) -> String? {
+        let available = availableEfforts(for: provider)
+        return available.contains(preferred) ? preferred : available.first
+    }
+
     // Public Anthropic input/output rates for short pings are the proxy here;
     // these are not measured Claude Code subscription usage percentages.
-    static func recommendedClaudeModel(in models: [Self]) -> String? {
-        for family in ["claude-haiku-5-5", "claude-haiku-4-5"] {
+    static func recommendedModel(in models: [Self], for provider: MultiAccountProvider) -> String? {
+        // The Codex order uses OpenAI's Standard credits per input/output token,
+        // not model age or the display sort order.
+        let cheapest = provider == .claude
+            ? ["claude-haiku-5-5", "claude-haiku-4-5"]
+            : ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol",
+               "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-astra"]
+        for family in cheapest {
             if let model = models.first(where: { $0.id == family || $0.id.hasPrefix(family + "-") }) {
                 return model.id
             }
@@ -254,10 +270,13 @@ struct RustPreviewPingScheduleSettings: View {
 
     private func modelFields(selected: Binding<String>, effort: Binding<String>) -> some View {
         let choices = model.pingModels[provider] ?? []
-        let recommended = provider == .claude ? RustPreviewPingModel.recommendedClaudeModel(in: choices) : nil
+        let recommended = RustPreviewPingModel.recommendedModel(in: choices, for: provider)
         let current = choices.first(where: { $0.id == selected.wrappedValue })
-        let allowed = provider == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
-        let available = allowed.filter { current?.efforts.contains($0) == true }
+        let available = current?.availableEfforts(for: provider) ?? []
+        let effectiveEffort = Binding(
+            get: { current?.resolvedEffort(effort.wrappedValue, for: provider) ?? "" },
+            set: { effort.wrappedValue = $0 }
+        )
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Model").font(.caption).foregroundStyle(.secondary)
@@ -279,15 +298,14 @@ struct RustPreviewPingScheduleSettings: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Effort").font(.caption).foregroundStyle(.secondary)
-                Picker("\(provider.displayName) effort", selection: effort) {
-                    Text("Model default").tag("")
-                    ForEach(available, id: \.self) { Text($0.capitalized).tag($0) }
-                    if !effort.wrappedValue.isEmpty && !available.contains(effort.wrappedValue) {
-                        Text(effort.wrappedValue.capitalized).tag(effort.wrappedValue)
+                Picker("\(provider.displayName) effort", selection: effectiveEffort) {
+                    if available.isEmpty { Text("Unavailable").tag("") }
+                    ForEach(available, id: \.self) { level in
+                        Text(level == available.first ? "\(level.capitalized) (recommended)" : level.capitalized).tag(level)
                     }
-                }.labelsHidden().disabled(available.isEmpty && effort.wrappedValue.isEmpty)
+                }.labelsHidden().disabled(available.isEmpty)
             }
-            .frame(width: 122, alignment: .leading)
+            .frame(width: 182, alignment: .leading)
         }
     }
 
@@ -306,9 +324,15 @@ struct RustPreviewPingScheduleSettings: View {
             let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
             return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
         }
+        func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
+            guard let entry = model.pingModels[provider]?.first(where: { $0.id == modelID }) else {
+                return preferred.isEmpty ? nil : preferred
+            }
+            return entry.resolvedEffort(preferred, for: provider)
+        }
         scheduler.save(slots: slots, claudeModel: draft.claudeModel, codexModel: draft.codexModel,
-                       claudeEffort: draft.claudeEffort.isEmpty ? nil : draft.claudeEffort,
-                       codexEffort: draft.codexEffort.isEmpty ? nil : draft.codexEffort, text: draft.text,
+                       claudeEffort: effortToSave(provider: .claude, modelID: draft.claudeModel, preferred: draft.claudeEffort),
+                       codexEffort: effortToSave(provider: .codex, modelID: draft.codexModel, preferred: draft.codexEffort), text: draft.text,
                        autoStart: draft.autoStart, consent: true)
     }
 }
