@@ -141,3 +141,39 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+async function previewCase(scenario) {
+  const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const root = join(projectRoot, ".build", "test-fixtures", `claude-preview-ping-${randomUUID()}`);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  try {
+    const bridge = join(root, "read.mjs");
+    const workspace = join(root, "work");
+    const profile = join(root, "account-a");
+    const cli = join(root, "claude");
+    await Promise.all([mkdir(workspace, { mode: 0o700 }), mkdir(profile, { mode: 0o700 })]);
+    await writeFile(cli, "", { mode: 0o700 });
+    await writeFile(bridge, (await readFile(new URL("./read.mjs", import.meta.url), "utf8"))
+      .replace("@anthropic-ai/claude-agent-sdk", "./fixture.mjs"));
+    await writeFile(join(root, "fixture.mjs"), fakeSource);
+    const hex = createHash("sha256").update("session-pinger.claude.account.v1\0account-a@example.com").digest("hex");
+    const accountScope = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
+      hex.slice(16, 20), hex.slice(20, 32)].join("-");
+    const result = spawnSync(process.execPath, [bridge, "ping-send-profile", cli], {
+      input: JSON.stringify({ accountScope, model, effort: "low", workspace, scheduledAt: Math.floor(Date.now() / 1000) }),
+      env: { ...process.env, HOME: profile, CLAUDE_CONFIG_DIR: profile, SDK_SCENARIO: scenario },
+      encoding: "utf8", timeout: 4000
+    });
+    return JSON.parse(result.stdout).status ?? JSON.parse(result.stdout).error;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("preview ping succeeds without a manual billing attestation", async () => {
+  assert.equal(await previewCase("normal"), "delivered");
+});
+
+test("preview ping still blocks reported paid credits", async () => {
+  assert.equal(await previewCase("credits-on"), "blocked_preflight");
+});

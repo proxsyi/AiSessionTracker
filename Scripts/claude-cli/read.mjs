@@ -7,8 +7,9 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join, basename } from "node:path";
 
 const [mode, executable, ...extra] = process.argv.slice(2);
-const allowedModes = new Set(["usage", "usage-identity", "models", "ping-check", "ping-send"]);
-const sending = mode === "ping-send";
+const allowedModes = new Set(["usage", "usage-identity", "models", "ping-check", "ping-send", "ping-send-profile"]);
+const profilePing = mode === "ping-send-profile";
+const sending = mode === "ping-send" || profilePing;
 const pingCheck = sending || mode === "ping-check";
 const usageIdentity = mode === "usage-identity";
 const guardedQuotaRead = pingCheck || usageIdentity;
@@ -59,7 +60,8 @@ async function sendRequest() {
       || !uuid(value.accountScope) || !fullModelId(value.model)
       || (value.effort != null && !["low", "medium", "high", "xhigh", "max"].includes(value.effort))
       || (value.sessionId != null && !uuid(value.sessionId))
-      || value.creditsOffConfirmed !== true || !Number.isSafeInteger(value.scheduledAt)
+      || (profilePing ? Object.hasOwn(value, "creditsOffConfirmed") : value.creditsOffConfirmed !== true)
+      || !Number.isSafeInteger(value.scheduledAt)
       || !freshSlot(value.scheduledAt) || typeof value.workspace !== "string" || !isAbsolute(value.workspace)) return null;
   if (value.message === undefined) value.message = 'Reply only "OK"';
   if (typeof value.message !== "string") return null;
@@ -117,6 +119,15 @@ async function run() {
       || basename(executable) !== "claude" || extra.length) return fail("invalid_request");
   try { await access(executable, constants.X_OK); } catch { return fail("cli_missing"); }
   if (guardedQuotaRead && await managedConfigPresent()) return fail("managed_configuration");
+  if (profilePing) {
+    const profile = process.env.CLAUDE_CONFIG_DIR;
+    try {
+      if (!profile || !isAbsolute(profile) || profile === join(homedir(), ".claude")
+          || profile.startsWith(join(homedir(), ".claude") + "/") || await realpath(profile) !== profile) return fail("invalid_profile");
+      const info = await lstat(profile);
+      if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid()) return fail("invalid_profile");
+    } catch { return fail("invalid_profile"); }
+  }
 
   let request = null;
   if (sending) {

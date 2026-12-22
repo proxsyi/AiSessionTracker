@@ -157,7 +157,10 @@ pub fn claude_usage_gate(
     }
 }
 
-fn claude_quota_gate(
+/// Validate matching identity and fresh included quota independently of
+/// manual attestations. A live caller must still check provider credit flags
+/// on the exact connection before transmitting a prompt.
+pub fn claude_quota_gate(
     usage: &crate::claude_cli::CliUsage,
     account_matches: bool,
     read_at: i64,

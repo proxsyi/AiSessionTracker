@@ -54,7 +54,7 @@ enum RustPreviewPingDispatch {
                 else { return .blocked }
             }
         } catch { return .blocked }
-        var request: [String: Any] = [
+        let request: [String: Any] = [
             "scheduled_at": Int64(date.timeIntervalSince1970.rounded(.down)),
             "account_scope": expected.uuidString.lowercased(), "acknowledged_live_ping": true,
             "model": model, "message": #"Reply only "OK""#
@@ -62,7 +62,6 @@ enum RustPreviewPingDispatch {
         let result: [String: Any]?
         if provider == .claude {
             guard let bridge = Bundle.main.path(forResource: "ais-claude-cli", ofType: nil) else { return .blocked }
-            request["confirmed_credits_off_for"] = expected.uuidString.lowercased()
             guard let data = try? JSONSerialization.data(withJSONObject: request) else { return .blocked }
             result = try? await CodexRustBridge.runClaudePingHelper(executable: helper,
                 arguments: [bridge, cli, workspace.path, ledger.path], stdin: data, claudeConfigDirectory: config)

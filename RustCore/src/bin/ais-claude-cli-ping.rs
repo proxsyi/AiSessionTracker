@@ -3,7 +3,9 @@
 use ai_session_tracker_core::{
     claude_cli::parse_ping_readiness,
     cli_child::{epoch_seconds as now, restricted_command, run_bounded},
-    cli_ping::{ClaudeCredits, LocalSessionId, UsageGate, claude_attested_usage_gate},
+    cli_ping::{
+        ClaudeCredits, LocalSessionId, UsageGate, claude_attested_usage_gate, claude_quota_gate,
+    },
     ping_ledger::{PingLedger, PingProvider, PingReservation},
 };
 use serde::Deserialize;
@@ -20,7 +22,7 @@ use std::{
 struct Request {
     scheduled_at: i64,
     account_scope: String,
-    confirmed_credits_off_for: String,
+    confirmed_credits_off_for: Option<String>,
     acknowledged_live_ping: bool,
     model: String,
     effort: Option<String>,
@@ -100,8 +102,12 @@ fn dispatch(
     let Some(selected) = LocalSessionId::parse(&request.account_scope) else {
         return "blocked_account";
     };
-    let attestation = LocalSessionId::parse(&request.confirmed_credits_off_for);
-    if attestation.as_ref() != Some(&selected) {
+    let profile_mode = std::env::var_os("CLAUDE_CONFIG_DIR").is_some();
+    let attestation = request
+        .confirmed_credits_off_for
+        .as_deref()
+        .and_then(LocalSessionId::parse);
+    if !profile_mode && attestation.as_ref() != Some(&selected) {
         return "blocked_billing";
     }
     if request.model.len() > 99
@@ -131,15 +137,26 @@ fn dispatch(
     let Some(read_at) = now() else {
         return "blocked_preflight";
     };
-    match claude_attested_usage_gate(
-        &readiness.usage,
-        &readiness.account_scope,
-        &selected,
-        attestation.as_ref(),
-        ClaudeCredits::Unknown,
-        read_at,
-        now().unwrap_or(read_at),
-    ) {
+    let clock = now().unwrap_or(read_at);
+    let gate = if profile_mode {
+        claude_quota_gate(
+            &readiness.usage,
+            readiness.account_scope == selected,
+            read_at,
+            clock,
+        )
+    } else {
+        claude_attested_usage_gate(
+            &readiness.usage,
+            &readiness.account_scope,
+            &selected,
+            attestation.as_ref(),
+            ClaudeCredits::Unknown,
+            read_at,
+            clock,
+        )
+    };
+    match gate {
         UsageGate::Ready => {}
         UsageGate::SkipLimitReached => return "skipped_limit",
         UsageGate::BlockIdentity => return "blocked_account",
@@ -162,18 +179,25 @@ fn dispatch(
     let Some(workspace) = work.to_str() else {
         return "blocked_setup";
     };
-    let input = json!({
-        "accountScope": selected.as_str(), "creditsOffConfirmed": true,
+    let mut input = json!({
+        "accountScope": selected.as_str(),
         "workspace": workspace, "scheduledAt": request.scheduled_at, "model": request.model,
         "effort": request.effort, "message": message, "sessionId": previous.as_ref().map(LocalSessionId::as_str),
-    })
-    .to_string();
+    });
+    if !profile_mode {
+        input["creditsOffConfirmed"] = json!(true);
+    }
+    let input = input.to_string();
     // Child re-checks same-account auth, effective tool isolation, and quota
     // in the exact process that would send. An ambiguous receipt is final.
     let Some((success, output)) = run(
         bridge,
         cli,
-        "ping-send",
+        if profile_mode {
+            "ping-send-profile"
+        } else {
+            "ping-send"
+        },
         Some(input.as_bytes()),
         Duration::from_secs(55),
     ) else {

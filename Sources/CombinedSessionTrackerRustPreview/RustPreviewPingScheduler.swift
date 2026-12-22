@@ -94,7 +94,7 @@ final class RustPreviewPingScheduler: ObservableObject {
                           claudeModel: claudeModel.trimmingCharacters(in: .whitespacesAndNewlines),
                           codexModel: codexModel.trimmingCharacters(in: .whitespacesAndNewlines), consent: consent)
         guard choice.valid, let data = try? JSONEncoder().encode(choice) else {
-            message = "Choose valid models for your signed-in providers and confirm included usage. Up to 16 accounts per schedule."
+            message = "Choose valid models for your signed-in providers. Up to 16 accounts per schedule."
             return false
         }
         defaults.set(data, forKey: key)

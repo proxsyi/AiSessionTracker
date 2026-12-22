@@ -7,7 +7,6 @@ struct RustPreviewPingScheduleSettings: View {
     @State private var time = Date()
     @State private var claudeModel = ""
     @State private var codexModel = ""
-    @State private var consent = false
 
     var body: some View {
         let eligible = profiles.filter { $0.authState == .signedIn }
@@ -21,16 +20,14 @@ struct RustPreviewPingScheduleSettings: View {
                 if eligible.contains(where: { $0.provider == .codex }) {
                     TextField("Codex model ID", text: $codexModel, prompt: Text("Full Codex model ID"))
                 }
-                Toggle("Paid extra usage is off for these accounts. I approve one scheduled ping per account.", isOn: $consent)
+                TrackerSettingsCaption("Saving enables one short ping per account at each scheduled time.")
                 HStack {
                     Button("Save schedule") {
                         let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time)
                         guard let hour = fields.hour, let minute = fields.minute else { return }
-                        if scheduler.save(hour: hour, minute: minute, claudeModel: claudeModel, codexModel: codexModel, consent: consent) {
-                            consent = false
-                        }
+                        scheduler.save(hour: hour, minute: minute, claudeModel: claudeModel, codexModel: codexModel, consent: true)
                     }
-                    .disabled(eligible.isEmpty || !consent)
+                    .disabled(eligible.isEmpty)
                     if scheduler.plan != nil { Button("Turn off schedule") { scheduler.stop() } }
                 }
                 if let plan = scheduler.plan, let next = scheduler.next {
