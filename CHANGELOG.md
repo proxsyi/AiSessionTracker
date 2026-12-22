@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show scheduled and possible session times inline beside their labels in account headers.
+
 ## v2.0.10
 
 - Place Next Possible and Next Scheduled side by side to the right of each account name.

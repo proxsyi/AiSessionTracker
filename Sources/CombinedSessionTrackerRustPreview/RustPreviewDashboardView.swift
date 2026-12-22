@@ -350,42 +350,37 @@ private struct RustPreviewAccountDashboardRow: View {
     }
 
     private var nextSessionBadge: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if displaySettings.showNextPossible {
-                sessionTiming("Next Possible", date: nextPossible, scheduled: false)
-            }
-            if displaySettings.showNextScheduled {
-                sessionTiming("Next Scheduled", date: nextScheduled, scheduled: true)
-            }
+        let scheduled = timingPair("Scheduled", value: scheduledTiming)
+        let possible = timingPair("Possible", value: possibleTiming)
+        let timing: Text
+        if displaySettings.showNextScheduled && displaySettings.showNextPossible {
+            let separator = Text("  ·  ").foregroundColor(.secondary)
+            timing = Text("\(scheduled)\(separator)\(possible)")
+        } else {
+            timing = displaySettings.showNextScheduled ? scheduled : possible
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-        .accessibilityIdentifier("rust-preview-next-session")
+        return timing
+            .font(.system(size: 10))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .layoutPriority(1)
+            .accessibilityIdentifier("rust-preview-next-session")
     }
 
-    private func sessionTiming(_ title: String, date: Date?, scheduled: Bool) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(title.uppercased())
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
-            if let date {
-                if scheduled {
-                    Text(date.formatted(date: Calendar.autoupdatingCurrent.isDateInToday(date) ? .omitted : .abbreviated,
-                                        time: .shortened))
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .accessibilityLabel("Scheduled ping \(date.formatted(date: .abbreviated, time: .shortened))")
-                } else if date <= Date() {
-                    Text("Available now").font(.system(size: 10, weight: .semibold))
-                } else {
-                    Text(date, style: .relative)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .accessibilityLabel("Next available session \(date.formatted(date: .abbreviated, time: .shortened))")
-                }
-            } else {
-                Text(scheduled ? "Not scheduled" : "Unavailable")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
+    private func timingPair(_ label: String, value: Text) -> Text {
+        let name = Text(label).fontWeight(.medium).foregroundColor(.secondary)
+        let time = value.fontWeight(.semibold).monospacedDigit().foregroundColor(.primary)
+        return Text("\(name) \(time)")
+    }
+
+    private var scheduledTiming: Text {
+        guard let nextScheduled else { return Text("Not scheduled") }
+        return Text(nextScheduled.formatted(date: Calendar.autoupdatingCurrent.isDateInToday(nextScheduled)
+            ? .omitted : .abbreviated, time: .shortened))
+    }
+
+    private var possibleTiming: Text {
+        guard let nextPossible else { return Text("Unavailable") }
+        return nextPossible <= Date() ? Text("Now") : Text(nextPossible, style: .relative)
     }
 }
