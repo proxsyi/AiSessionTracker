@@ -23,7 +23,7 @@ struct RustPreviewAlerts {
     }
 
     func allows(_ category: Category, option: String? = nil, optionDefault: Bool = true) -> Bool {
-        enabled && flag(categoryKey(category), default: category == .usage) &&
+        enabled && flag(categoryKey(category)) &&
             (option.map { flag($0, default: optionDefault) } ?? true)
     }
 

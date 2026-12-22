@@ -26,8 +26,8 @@ In **Settings → Menu Bar**, choose **5 hours** or **7 days** for each provider
 
 - In **Claude or Codex → General → Session Pinger**, choose the model and effort for each connected provider. The shared schedule starts with 5 a.m., 10 a.m., 3 p.m., and 8 p.m. in your local time. Verify your profiles, choose models, then **Save** to activate it. Turn **Schedule pings** off before saving to keep it inactive.
 - Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Session Tracker does not change billing settings.
-- In each provider’s **Alerts** tab, manage notifications and thresholds. Five-hour and weekly usage alerts default to on; macOS notification permission still applies.
-- **System** contains Launch at Login and Wake Support. Wake Support requires administrator approval. Quit older copies and disable their wake support before enabling it here.
+- In each provider’s **Alerts** tab, manage notifications and thresholds. Five-hour and weekly usage, ping, and service alerts default to on; macOS notification permission still applies.
+- **System** contains Launch at Login and Wake Support. Launch at Login defaults to on when you first open an installed copy; you can turn it off there. Wake Support requires administrator approval. Quit older copies and disable their wake support before enabling it here.
 
 Claude scheduled delivery, wake from sleep, and Launch at Login have not been verified end to end.
 

@@ -47,10 +47,10 @@ struct RustPreviewAlertSettings: View {
     private func category<Content: View>(_ title: String, _ category: RustPreviewAlerts.Category,
                                          @ViewBuilder content: () -> Content) -> some View {
         let key = alerts.categoryKey(category)
-        let isOn = alerts.flag(key, default: category == .usage)
+        let isOn = alerts.flag(key)
         return TrackerSettingsCard(clearGlass: clearGlass) {
             TrackerSettingsSection(title) {
-                row("Enable " + title.lowercased(), key, default: category == .usage)
+                row("Enable " + title.lowercased(), key)
                 VStack(alignment: .leading, spacing: 10, content: content)
                     .disabled(!isOn)
                     .opacity(isOn ? 1 : 0.48)

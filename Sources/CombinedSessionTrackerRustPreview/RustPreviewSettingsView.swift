@@ -237,7 +237,7 @@ struct RustPreviewSettingsView: View {
                         Toggle("Launch Session Tracker at login", isOn: Binding(
                             get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }, set: setLoginItem
                         ))
-                        .disabled(!canRegisterLoginItem)
+                        .disabled(!TrackerLoginItem.canRegister)
                         if loginItemStatus == .requiresApproval {
                             Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
                         }
@@ -265,6 +265,7 @@ struct RustPreviewSettingsView: View {
         }
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status
+            loginItemError = loginItemError ?? TrackerLoginItem.initialError
             model.wakeSupport.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -272,20 +273,14 @@ struct RustPreviewSettingsView: View {
         }
     }
 
-    private var canRegisterLoginItem: Bool {
-        guard RustPreviewIdentity.isLiveBuild else { return false }
-        let location = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath().path
-        let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        return location == "/Applications" || location == userApps
-    }
-
     private func setLoginItem(_ value: Bool) {
-        guard canRegisterLoginItem else { return }
+        guard TrackerLoginItem.canRegister else { return }
         loginItemError = nil
         do {
-            if value, loginItemStatus == .notRegistered { try SMAppService.mainApp.register() }
-            if !value, loginItemStatus == .enabled || loginItemStatus == .requiresApproval { try SMAppService.mainApp.unregister() }
-        } catch { loginItemError = "macOS couldn’t change the login item." }
+            try TrackerLoginItem.setEnabled(value)
+        } catch {
+            loginItemError = "macOS couldn’t change the login item."
+        }
         loginItemStatus = SMAppService.mainApp.status
     }
 
