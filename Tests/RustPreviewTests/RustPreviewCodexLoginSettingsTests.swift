@@ -153,7 +153,7 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
             schemaVersion: MultiAccountStore.currentSchemaVersion,
             profiles: [profile], selections: [], migratedProviders: []
         ))
-        let session = FakeLoginSession(keepOpen: false)
+        let session = FakeLoginSession(keepOpen: false, waitsForVerification: true)
         let verificationURL = URL(string: "https://auth.openai.com/codex/device")!
         var openedURLs: [URL] = []
         let model = RustPreviewAppModel(
@@ -184,10 +184,11 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
             return
         }
         XCTAssertTrue(press(profileLoginButton))
-        try await waitForState(model) { if case .awaitingConfirmation = $0 { true } else { false } }
+        try await waitForState(model) { if case .awaitingVerification = $0 { true } else { false } }
         XCTAssertTrue(openedURLs.isEmpty, "Login observation must not open a browser automatically.")
         try await pressEventually("rust-preview-codex-open-verification", in: host)
         XCTAssertEqual(openedURLs, [verificationURL])
+        XCTAssertNotNil(find("rust-preview-codex-copy-link", in: host))
         model.openCodexVerificationPage(URL(string: "https://auth.openai.com.evil.test/codex/device")!)
         model.openCodexVerificationPage(URL(string: "http://auth.openai.com/codex/device")!)
         model.openCodexVerificationPage(URL(string: "https://user@auth.openai.com/codex/device")!)
@@ -195,6 +196,11 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         XCTAssertNil(model.multiAccountStore.profiles.first?.providerAccountId)
         XCTAssertEqual(storeFile.load().profiles.first?.authState, .signedOut)
 
+        session.completeVerification()
+        try await waitForState(model) { if case .awaitingConfirmation = $0 { true } else { false } }
+        _ = try await findEventually("rust-preview-codex-login-confirm", in: host)
+        XCTAssertNil(find("rust-preview-codex-copy-link", in: host))
+        XCTAssertNil(find("rust-preview-codex-open-verification", in: host))
         try await pressEventually("rust-preview-codex-login-confirm", in: host)
         try await waitForState(model) { $0 == .connected(session.observation) }
         XCTAssertEqual(model.multiAccountStore.profiles.first?.providerAccountId, session.observation.accountId)
@@ -367,6 +373,16 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         await fulfillment(of: [reached], timeout: 5)
     }
 
+    private func findEventually(_ identifier: String, in host: NSView) async throws -> NSObject {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            if let element = find(identifier, in: host) { return element }
+            await Task.yield()
+        }
+        throw NSError(domain: "RustPreviewCodexLoginSettingsTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not find accessibility element \(identifier)"])
+    }
+
     private func pressEventually(_ identifier: String, in host: NSView) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < deadline {
@@ -420,11 +436,16 @@ private final class FakeLoginSession: CodexPreviewAccountLoginSessionProtocol, @
     private var cancelled = false
     private let stream: AsyncThrowingStream<CodexPreviewDeviceCodeLoginEvent, Error>
     private let continuation: AsyncThrowingStream<CodexPreviewDeviceCodeLoginEvent, Error>.Continuation
-    init(keepOpen: Bool) {
+    private let keepOpen: Bool
+    init(keepOpen: Bool, waitsForVerification: Bool = false) {
+        self.keepOpen = keepOpen
         let pair = AsyncThrowingStream<CodexPreviewDeviceCodeLoginEvent, Error>.makeStream()
         stream = pair.stream
         continuation = pair.continuation
         continuation.yield(.started(userCode: "ABCD-EFGH", verificationURL: URL(string: "https://auth.openai.com/codex/device")!))
+        if !waitsForVerification { completeVerification() }
+    }
+    func completeVerification() {
         continuation.yield(.unconfirmedObservation(observation))
         if !keepOpen { continuation.finish() }
     }

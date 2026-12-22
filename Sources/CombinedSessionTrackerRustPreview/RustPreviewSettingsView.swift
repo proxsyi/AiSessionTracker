@@ -546,13 +546,6 @@ private struct RustPreviewCodexLoginStateView: View {
                     Text("Observed account: \(identity.email)")
                     if let workspace = identity.workspaceName { Text("Workspace: \(workspace)") }
                     Text("Plan: \(identity.planType)")
-                    if let url = coordinator.verificationURL {
-                        HStack {
-                            Button("Open verification page") { onOpen(url) }
-                                .accessibilityIdentifier("rust-preview-codex-open-verification")
-                            copyLinkButton(url)
-                        }
-                    }
                     HStack {
                         Button("Confirm this Codex account", action: onConfirm).accessibilityIdentifier("rust-preview-codex-login-confirm")
                         Button("Cancel", action: onCancel).accessibilityIdentifier("rust-preview-codex-login-cancel")
