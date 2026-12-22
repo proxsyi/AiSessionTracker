@@ -7,12 +7,13 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join, basename } from "node:path";
 
 const [mode, executable, ...extra] = process.argv.slice(2);
-const allowedModes = new Set(["usage", "usage-identity", "models", "ping-check", "ping-send", "ping-send-profile"]);
+const allowedModes = new Set(["usage", "usage-identity", "models", "models-identity", "ping-check", "ping-send", "ping-send-profile"]);
 const profilePing = mode === "ping-send-profile";
 const sending = mode === "ping-send" || profilePing;
 const pingCheck = sending || mode === "ping-check";
 const usageIdentity = mode === "usage-identity";
-const guardedQuotaRead = pingCheck || usageIdentity;
+const modelsIdentity = mode === "models-identity";
+const guardedQuotaRead = pingCheck || usageIdentity || modelsIdentity;
 const verifiedClaudeCode = "2.1.346";
 const personalPlans = new Set(["Claude Pro", "Claude Max", "Claude Ultra"]);
 const fail = (code) => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exitCode = 1; };
@@ -189,13 +190,17 @@ async function run() {
     if (account.apiProvider !== "firstParty" || !personalPlans.has(account.subscriptionType)) {
       return fail("subscription_sign_in_required");
     }
-    if (mode === "models") {
+    if (mode === "models" || modelsIdentity) {
+      const scope = modelsIdentity ? privateScope(account) : null;
+      if (modelsIdentity && (!scope || (await session.initializationResult()).settings_applied !== true)) {
+        return fail("unverified_initialization");
+      }
       const models = await session.supportedModels();
       const clean = models.filter(m => typeof m.value === "string"
         && /^[a-zA-Z0-9_.:-]{1,110}$/.test(m.value)
         && typeof m.displayName === "string" && m.displayName.length <= 120);
       if (!clean.length || clean.length > 256) return fail("unexpected_catalog");
-      process.stdout.write(JSON.stringify({ schema: 1, models: clean.map(m => ({
+      process.stdout.write(JSON.stringify({ schema: 1, ...(modelsIdentity ? { accountScope: scope } : {}), models: clean.map(m => ({
         choice: m.value, name: m.displayName, id: m.resolvedModel ?? null,
         effort: m.supportedEffortLevels ?? [],
       })) }) + "\n");

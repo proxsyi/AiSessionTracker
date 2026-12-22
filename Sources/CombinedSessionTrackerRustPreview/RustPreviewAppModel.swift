@@ -29,6 +29,9 @@ final class RustPreviewAppModel: ObservableObject {
     @Published private(set) var loginError = false
     @Published private(set) var profileUsage: [String: [MultiAccountReading]] = [:]
     @Published private(set) var isRefreshingUsage = false
+    @Published private(set) var pingModels: [MultiAccountProvider: [RustPreviewPingModel]] = [:]
+    @Published private(set) var modelCatalogLoading = false
+    @Published private(set) var modelCatalogNote: String?
     @Published private(set) var claudeLoginState: ClaudeProfileLoginState?
     lazy var wakeSupport = RustPreviewWakeSupport(defaults: RustPreviewIdentity.appPreferences)
     lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
@@ -109,6 +112,55 @@ final class RustPreviewAppModel: ObservableObject {
         self.openExternalURL = openExternalURL ?? { _ = NSWorkspace.shared.open($0) }
     }
 
+    func refreshPingModels() async {
+        guard !modelCatalogLoading else { return }
+        modelCatalogLoading = true
+        modelCatalogNote = nil
+        defer { modelCatalogLoading = false }
+        let candidates = multiAccountStore.profiles.filter { $0.authState == .signedIn && $0.providerAccountId != nil }
+        var updated = 0
+        for provider in MultiAccountProvider.allCases {
+            guard let profile = candidates.first(where: { $0.provider == provider }) else {
+                pingModels[provider] = nil
+                continue
+            }
+            do {
+                let choices: [RustPreviewPingModel]
+                switch provider {
+                case .claude:
+                    guard let cli = claudeEnrollmentCLI, let bridge = Bundle.main.path(forResource: "ais-claude-cli", ofType: nil),
+                          let config = ClaudeCLIProfileStore.defaultDirectory(for: profile) else { continue }
+                    let result = try await CodexRustBridge.readLocalJSON(executable: bridge,
+                        arguments: ["models-identity", cli.executable.path], claudeConfigDirectory: config)
+                    guard result["schema"] as? Int == 1, let scope = result["accountScope"] as? String,
+                          profile.providerAccountId == "claude:" + scope, let records = result["models"] as? [[String: Any]],
+                          (1...256).contains(records.count) else { continue }
+                    choices = records.compactMap { row in
+                        guard let id = (row["id"] as? String) ?? (row["choice"] as? String),
+                              ["claude-haiku-", "claude-sonnet-", "claude-opus-"].contains(where: id.hasPrefix),
+                              let name = row["name"] as? String else { return nil }
+                        return RustPreviewPingModel(id: id, name: name, efforts: row["effort"] as? [String] ?? [])
+                    }
+                case .codex:
+                    guard let identity = profile.providerAccountId,
+                          let directory = try codexPreviewCLIProfileStore?.directoryURL(for: profile) else { continue }
+                    let helper = MultiAccountMenuBridge.defaultHelperURL(name: "ais-codex-transport")
+                    choices = try await CodexRustBridge.previewProfileModels(helperPath: helper.path,
+                        executable: Self.codexExecutablePath(), profileHome: directory, expectedAccountScope: identity)
+                        .map { RustPreviewPingModel(id: $0.id, name: $0.name, efforts: $0.efforts) }
+                }
+                guard multiAccountStore.profiles.contains(where: { $0.id == profile.id &&
+                    $0.providerAccountId == profile.providerAccountId && $0.authState == .signedIn }),
+                      !choices.isEmpty else { continue }
+                pingModels[provider] = RustPreviewPingModel.sorted(choices, provider: provider)
+                updated += 1
+            } catch { continue }
+        }
+        if updated < Set(candidates.map(\.provider)).count {
+            modelCatalogNote = "Some model lists couldn’t refresh. Existing choices were kept."
+        }
+    }
+
     func startPingScheduler() {
         guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
         wakeSupport.start()
@@ -126,7 +178,7 @@ final class RustPreviewAppModel: ObservableObject {
             case .codex: try? Self.codexExecutablePath()
             }
             guard let executable else { return .blocked }
-            return await RustPreviewPingDispatch.send(profile: profile, expected: account, model: model,
+            return await RustPreviewPingDispatch.send(profile: profile, expected: account, options: model,
                 date: due, storage: self.multiAccountStoreFile.fileURL.deletingLastPathComponent(), cli: executable)
         })
     }

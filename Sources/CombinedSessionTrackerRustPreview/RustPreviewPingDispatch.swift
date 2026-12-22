@@ -21,7 +21,7 @@ enum RustPreviewPingDispatch {
         }
     }
 
-    static func send(profile: MultiAccountProfile, expected: UUID, model: String, date: Date,
+    static func send(profile: MultiAccountProfile, expected: UUID, options: RustPreviewPingScheduler.PingOptions, date: Date,
                      storage: URL, cli: String) async -> TrackerTerminalPingSchedule.Result {
         guard scope(for: profile) == expected,
               Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin"
@@ -54,11 +54,12 @@ enum RustPreviewPingDispatch {
                 else { return .blocked }
             }
         } catch { return .blocked }
-        let request: [String: Any] = [
+        var request: [String: Any] = [
             "scheduled_at": Int64(date.timeIntervalSince1970.rounded(.down)),
             "account_scope": expected.uuidString.lowercased(), "acknowledged_live_ping": true,
-            "model": model, "message": #"Reply only "OK""#
+            "model": options.model, "message": options.text
         ]
+        if let effort = options.effort { request["effort"] = effort }
         let result: [String: Any]?
         if provider == .claude {
             guard let bridge = Bundle.main.path(forResource: "ais-claude-cli", ofType: nil) else { return .blocked }

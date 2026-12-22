@@ -1,47 +1,187 @@
 import SwiftUI
 import TrackerDesignSystem
 
+struct RustPreviewPingModel: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let efforts: [String]
+
+    static func sorted(_ models: [Self], provider: MultiAccountProvider) -> [Self] {
+        let families = provider == .claude ? ["haiku", "sonnet", "opus"] : ["nano", "mini", "luna", "terra", "sol", "astra"]
+        func rank(_ model: Self) -> Int { families.firstIndex(where: model.id.lowercased().contains) ?? families.count }
+        var seen = Set<String>()
+        return models.filter { seen.insert($0.id).inserted }.sorted {
+            rank($0) == rank($1) ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : rank($0) < rank($1)
+        }
+    }
+}
+
+@MainActor
 struct RustPreviewPingScheduleSettings: View {
+    @ObservedObject var model: RustPreviewAppModel
     @ObservedObject var scheduler: RustPreviewPingScheduler
-    let profiles: [MultiAccountProfile]
-    @State private var time = Date()
+    let clearGlass: Bool
+
+    private struct DraftTime: Identifiable {
+        let id = UUID()
+        var date: Date
+    }
+
+    @State private var times: [DraftTime] = [.init(date: Date())]
     @State private var claudeModel = ""
     @State private var codexModel = ""
+    @State private var claudeEffort = ""
+    @State private var codexEffort = ""
+    @State private var text = RustPreviewPingScheduler.defaultMessage
+    @State private var scheduleOn = false
+    private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
+    private var providers: [MultiAccountProvider] { MultiAccountProvider.allCases.filter { provider in profiles.contains { $0.provider == provider } } }
 
     var body: some View {
-        let eligible = profiles.filter { $0.authState == .signedIn }
-        TrackerSettingsSection("Scheduled pings") {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Session Pinger").font(.headline)
+                    Text(connectionSummary).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.isRefreshingUsage ? "Refreshing…" : "Refresh Usage") {
+                    Task { await model.refreshProfileUsage() }
+                }.trackerGhostButton().disabled(model.isRefreshingUsage || profiles.isEmpty)
+            }
+
             VStack(alignment: .leading, spacing: 10) {
-                TrackerSettingsCaption("Send a short ping to all signed-in Claude and Codex accounts at the same local time. Save again to include newly signed-in accounts.")
-                DatePicker("Daily time", selection: $time, displayedComponents: .hourAndMinute)
-                if eligible.contains(where: { $0.provider == .claude }) {
-                    TextField("Claude model ID", text: $claudeModel, prompt: Text("Full Claude model ID"))
-                }
-                if eligible.contains(where: { $0.provider == .codex }) {
-                    TextField("Codex model ID", text: $codexModel, prompt: Text("Full Codex model ID"))
-                }
-                TrackerSettingsCaption("Saving enables one short ping per account at each scheduled time.")
                 HStack {
-                    Button("Save schedule") {
-                        let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time)
-                        guard let hour = fields.hour, let minute = fields.minute else { return }
-                        scheduler.save(hour: hour, minute: minute, claudeModel: claudeModel, codexModel: codexModel, consent: true)
-                    }
-                    .disabled(eligible.isEmpty)
-                    if scheduler.plan != nil { Button("Turn off schedule") { scheduler.stop() } }
+                    Toggle("Schedule pings", isOn: $scheduleOn).toggleStyle(.switch).controlSize(.small)
+                    Spacer()
+                    Button(model.modelCatalogLoading ? "Refreshing…" : "Refresh Models") {
+                        Task { await model.refreshPingModels() }
+                    }.trackerGhostButton().disabled(model.modelCatalogLoading || providers.isEmpty)
                 }
-                if let plan = scheduler.plan, let next = scheduler.next {
-                    Text("Next: \(next.formatted(date: .abbreviated, time: .shortened)) · \(plan.accounts.count) accounts")
-                        .font(.caption)
+                if let note = model.modelCatalogNote { TrackerSettingsCaption(note) }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 9) {
+                        if providers.contains(.claude) { modelCard(.claude, selected: $claudeModel, effort: $claudeEffort) }
+                        if providers.contains(.codex) { modelCard(.codex, selected: $codexModel, effort: $codexEffort) }
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Ping message").font(.caption).foregroundStyle(.secondary)
+                        TextField("Ping message", text: $text).labelsHidden()
+                    }
+                    HStack {
+                        Text("Daily times").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button { addTime() } label: { Label("Add time", systemImage: "plus.circle") }
+                            .trackerGhostButton().disabled(times.count >= 8)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach($times) { $slot in
+                            HStack(spacing: 8) {
+                                DatePicker("Scheduled time", selection: $slot.date, displayedComponents: .hourAndMinute).labelsHidden()
+                                Spacer(minLength: 0)
+                                Button { times.removeAll { $0.id == slot.id } } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.plain).accessibilityLabel("Remove time").disabled(times.count == 1)
+                            }
+                            .padding(7)
+                            .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
+                        }
+                    }
+                }
+                .disabled(!scheduleOn)
+                .opacity(scheduleOn ? 1 : 0.55)
+                HStack {
+                    if let next = scheduler.next {
+                        Text("Next: \(next.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Save ping settings", action: save).trackerGhostButton()
+                        .disabled(profiles.isEmpty || (!scheduleOn && scheduler.plan == nil))
                 }
                 if let status = scheduler.message { TrackerSettingsCaption(status) }
             }
-            .onAppear {
-                guard let plan = scheduler.plan else { return }
-                time = Calendar.autoupdatingCurrent.date(bySettingHour: plan.hour, minute: plan.minute, second: 0, of: Date()) ?? Date()
-                claudeModel = plan.claudeModel
-                codexModel = plan.codexModel
-            }
+            .padding(11)
+            .trackerGlassPanel(cornerRadius: 12, clearGlass: clearGlass)
         }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("rust-preview-shared-ping-settings")
+        .onAppear { restore() }
+        .task(id: profiles.map(\.id)) {
+            if model.pingModels.isEmpty && !profiles.isEmpty { await model.refreshPingModels() }
+        }
+    }
+
+    private var connectionSummary: String {
+        let ready = profiles.filter { model.profileUsage[$0.id]?.contains { $0.usedPercent != nil } == true }.count
+        let models = model.pingModels.values.reduce(0) { $0 + $1.count }
+        return "\(ready)/\(profiles.count) accounts reporting usage · \(models) models"
+    }
+
+    private func modelCard(_ provider: MultiAccountProvider, selected: Binding<String>, effort: Binding<String>) -> some View {
+        let choices = model.pingModels[provider] ?? []
+        let current = choices.first(where: { $0.id == selected.wrappedValue })
+        let allowed = provider == .claude ? ["low", "medium", "high", "xhigh", "max"] : ["minimal", "low", "medium", "high", "xhigh"]
+        let available = allowed.filter { current?.efforts.contains($0) == true }
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(provider.displayName, systemImage: provider == .claude ? "sparkle" : "chevron.left.forwardslash.chevron.right")
+                .font(.subheadline.weight(.semibold))
+            if choices.isEmpty {
+                TextField("\(provider.displayName) model ID", text: selected, prompt: Text("Full model ID"))
+                    .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
+            } else {
+                Picker("\(provider.displayName) model", selection: selected) {
+                    Text("Choose a model").tag("")
+                    ForEach(choices) { Text($0.name).tag($0.id) }
+                    if !selected.wrappedValue.isEmpty && current == nil { Text(selected.wrappedValue).tag(selected.wrappedValue) }
+                }.labelsHidden()
+                    .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
+            }
+            Picker("\(provider.displayName) effort", selection: effort) {
+                Text("Model default").tag("")
+                ForEach(available, id: \.self) { Text($0.capitalized).tag($0) }
+                if !effort.wrappedValue.isEmpty && !available.contains(effort.wrappedValue) {
+                    Text(effort.wrappedValue.capitalized).tag(effort.wrappedValue)
+                }
+            }.labelsHidden().disabled(available.isEmpty && effort.wrappedValue.isEmpty)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .trackerGlassPanel(cornerRadius: 8, tint: (provider == .claude ? Color.orange : Color.mint).opacity(0.10), clearGlass: clearGlass)
+    }
+
+    private func addTime() {
+        let calendar = Calendar.autoupdatingCurrent
+        let existing = Set(times.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) })
+        let start = times.last.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) } ?? 0
+        guard let point = (1...24).map({ (start + $0 * 60) % 1440 }).first(where: { !existing.contains($0) }),
+              let value = calendar.date(bySettingHour: point / 60, minute: point % 60, second: 0, of: Date()) else { return }
+        times.append(.init(date: value))
+    }
+
+    private func save() {
+        if !scheduleOn { scheduler.stop(); return }
+        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
+            let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
+            return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
+        }
+        scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
+                       claudeEffort: claudeEffort.isEmpty ? nil : claudeEffort,
+                       codexEffort: codexEffort.isEmpty ? nil : codexEffort, text: text, consent: true)
+    }
+
+    private func restore() {
+        guard let plan = scheduler.plan else { return }
+        scheduleOn = true
+        times = plan.slots.map {
+            .init(date: Calendar.autoupdatingCurrent.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: Date()) ?? Date())
+        }
+        claudeModel = plan.claudeModel
+        codexModel = plan.codexModel
+        claudeEffort = plan.claudeEffort ?? ""
+        codexEffort = plan.codexEffort ?? ""
+        text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
     }
 }

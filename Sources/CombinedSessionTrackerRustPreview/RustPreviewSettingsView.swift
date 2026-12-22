@@ -166,7 +166,7 @@ struct RustPreviewSettingsView: View {
                     providerContent(provider)
                     providerAccountSettings(provider)
                     if model.allowsLiveSignIn || model.allowsClaudeSignIn {
-                        RustPreviewPingScheduleSettings(scheduler: model.pingScheduler, profiles: model.multiAccountStore.profiles)
+                        RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler, clearGlass: settingsGlass)
                     }
                 }
             ),

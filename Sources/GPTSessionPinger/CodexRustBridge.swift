@@ -143,6 +143,25 @@ public struct CodexRustBridge {
         return readings
     }
 
+    /// Query the official catalog using an already-bound preview profile.
+    public struct PreviewModelChoice: Sendable {
+        public let id: String
+        public let name: String
+        public let efforts: [String]
+    }
+
+    public static func previewProfileModels(helperPath: String, executable: String, profileHome: URL,
+                                            expectedAccountScope: String) async throws -> [PreviewModelChoice] {
+        // This both verifies the existing binding and rejects the default CLI home.
+        _ = try await readBoundProfileAllowance(helperPath: helperPath, executable: executable,
+            profileHome: profileHome, expectedAccountScope: expectedAccountScope)
+        let bridge = Self(helperPath: helperPath, timeout: 20, codexHomePath: profileHome.path)
+        guard let models = await UsageChecker.refreshCodexCatalogFromRustBridge(
+            bridge: bridge, executable: executable, arguments: ["app-server"]
+        ) else { throw CodexRustBridgeError.invalidOutput }
+        return models.map { PreviewModelChoice(id: $0.slug, name: $0.displayTitle, efforts: $0.selectableEfforts.map(\.id)) }
+    }
+
     /// Shared bounded subprocess reader for the two CLI metadata adapters.
     /// Callers supply fixed executable paths and arguments, not shell text.
     public static func readLocalJSON(
