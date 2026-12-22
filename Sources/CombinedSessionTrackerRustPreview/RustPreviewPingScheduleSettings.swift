@@ -22,7 +22,9 @@ final class RustPreviewPingerDraft: ObservableObject {
         let id = UUID()
         var date: Date
     }
-    @Published var times: [Time] = [.init(date: Date())]
+    @Published var times: [Time] = RustPreviewPingerDraft.makeTimes(from: [5, 10, 15, 20].map {
+        RustPreviewPingScheduler.Slot(hour: $0, minute: 0)
+    })
     @Published var claudeModel = ""
     @Published var codexModel = ""
     @Published var claudeEffort = ""
@@ -32,14 +34,20 @@ final class RustPreviewPingerDraft: ObservableObject {
     @Published var autoStart = false
     private var loaded = false
 
+    private static func makeTimes(from slots: [RustPreviewPingScheduler.Slot]) -> [Time] {
+        let now = Date()
+        let calendar = Calendar.autoupdatingCurrent
+        return slots.map {
+            .init(date: calendar.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: now) ?? now)
+        }
+    }
+
     func loadOnce(from plan: RustPreviewPingScheduler.Plan?) {
         guard !loaded else { return }
         loaded = true
         guard let plan else { return }
         scheduleOn = true
-        times = plan.slots.map {
-            .init(date: Calendar.autoupdatingCurrent.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: Date()) ?? Date())
-        }
+        times = Self.makeTimes(from: plan.slots)
         claudeModel = plan.claudeModel
         codexModel = plan.codexModel
         claudeEffort = plan.claudeEffort ?? ""
