@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a countdown for the next scheduled ping, using the same format as the next possible session.
+
 ## v2.0.11
 
 - Show scheduled and possible session times inline beside their labels in account headers.
