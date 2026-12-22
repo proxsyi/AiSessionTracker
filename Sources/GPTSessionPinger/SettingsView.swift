@@ -111,6 +111,18 @@ public struct GPTTerminalSettingsProvider {
     }
 }
 
+public struct GPTTerminalAppearanceDraft: Equatable {
+    public var clearGlass: Bool
+    public var showHistoryChart: Bool
+    public var autoShowNewLimits: Bool
+
+    public init(clearGlass: Bool, showHistoryChart: Bool, autoShowNewLimits: Bool) {
+        self.clearGlass = clearGlass
+        self.showHistoryChart = showHistoryChart
+        self.autoShowNewLimits = autoShowNewLimits
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var appState: AppState
@@ -141,6 +153,9 @@ struct SettingsView: View {
     let previewRefresh: (() -> Void)?
     let previewRefreshing: Bool
     let previewSave: (() -> Bool)?
+    let previewHasChanges: Bool?
+    let previewAppearance: Binding<GPTTerminalAppearanceDraft>?
+    private var clearGlass: Bool { previewAppearance?.wrappedValue.clearGlass ?? preferClearGlass }
     private var accent: Color { terminalProvider?.accent ?? GPTTheme.accent }
     private var terminalMode: Bool { terminalGeneral != nil }
     @AppStorage(TrackerTerminalPreferences.codexAlerts) private var terminalAlerts = false
@@ -196,6 +211,8 @@ struct SettingsView: View {
         previewRefresh: (() -> Void)? = nil,
         previewRefreshing: Bool = false,
         previewSave: (() -> Bool)? = nil,
+        previewHasChanges: Bool? = nil,
+        previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -222,6 +239,8 @@ struct SettingsView: View {
         self.previewRefresh = previewRefresh
         self.previewRefreshing = previewRefreshing
         self.previewSave = previewSave
+        self.previewHasChanges = previewHasChanges
+        self.previewAppearance = previewAppearance
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -235,20 +254,21 @@ struct SettingsView: View {
         GPTProviderSettingsWindow(
             selectedTab: selectedTab,
             accent: accent,
-            clearGlass: preferClearGlass,
+            clearGlass: clearGlass,
             topLeadingInset: topLeadingInset,
             frameWidth: frameWidth,
             frameHeight: frameHeight,
             content: { tabContent },
             footer: { footer }
         )
-        .environment(\.gptClearGlass, preferClearGlass)
+        .environment(\.gptClearGlass, clearGlass)
         .onAppear {
             discardChanges = false
             loadCurrentValues()
             if !terminalMode && usesCodexAppServerLogin { codexDeviceLoginCoordinator.refreshLocalStatus() }
             installSaveActionIfActive()
         }
+        .onChange(of: previewHasChanges) { _ in installSaveActionIfActive() }
         .onChange(of: isActive) { active in
             if active {
                 discardChanges = false
@@ -282,7 +302,14 @@ struct SettingsView: View {
 
     private func installSaveActionIfActive() {
         guard isActive else { return }
-        appState.requestSaveAndCloseSettings = { save(showPopoverAfterClose: true) }
+        appState.requestSaveAndCloseSettings = {
+            if let previewHasChanges {
+                guard !previewHasChanges || previewSave?() == true else { return }
+                closeSettings()
+            } else {
+                save(showPopoverAfterClose: true)
+            }
+        }
     }
 
     @ViewBuilder
@@ -348,7 +375,7 @@ struct SettingsView: View {
     }
 
     private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        TrackerSettingsCard(clearGlass: preferClearGlass, content: content)
+        TrackerSettingsCard(clearGlass: clearGlass, content: content)
     }
 
     private var usesCodexAppServerLogin: Bool {
@@ -490,7 +517,7 @@ struct SettingsView: View {
 
     private var codexSessionPingerSection: some View {
         TrackerPingSettings(enabled: $codexDraft.enabled, message: $codexDraft.message,
-                            accent: accent, clearGlass: preferClearGlass) {
+                            accent: accent, clearGlass: clearGlass) {
             VStack(alignment: .leading, spacing: 6) {
                 Picker("Codex model", selection: $codexDraft.model) {
                     ForEach(codexModelPickerOptions) { option in
@@ -578,7 +605,7 @@ struct SettingsView: View {
         TrackerSettingsSection("Session display") {
             TrackerSessionDisplaySettings(nextPossible: terminalProvider?.nextVisible ?? $codexDraft.showNextPossibleCountdown, scheduled: $codexDraft.showScheduledCountdown,
                 focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
-                autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: preferClearGlass,
+                autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: clearGlass,
                 supportsAutoStart: !terminalMode, showsAutoStartHint: previewNextSession == nil)
             if let previewNextSession {
                 toggleRow("Show next session", isOn: previewNextSession)
@@ -649,10 +676,10 @@ struct SettingsView: View {
                     toggleRow("Record weekly usage locally", isOn: terminalProvider?.recordWeekly ?? $terminalHistory)
                     TrackerSettingsCaption("Samples are saved on this Mac only, from the signed-in CLI. Clear the trend if you switch accounts.")
                 }
-                toggleRow("Show weekly trend", isOn: terminalProvider?.showTrend ?? $showHistoryChart)
+                toggleRow("Show weekly trend", isOn: terminalProvider?.showTrend ?? previewAppearance?.showHistoryChart ?? $showHistoryChart)
                     .disabled(terminalMode && !(terminalProvider?.recordWeekly.wrappedValue ?? terminalHistory))
             }
-            toggleRow("Automatically show newly discovered limits", isOn: $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
+            toggleRow("Automatically show newly discovered limits", isOn: previewAppearance?.autoShowNewLimits ?? $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
         }
     }
 
@@ -660,7 +687,7 @@ struct SettingsView: View {
         TrackerSettingsSection("Usage alerts") {
             ForEach(scopedUsageRows) { row in
                 TrackerUsageAlertSetting(row.title, enabled: alertBinding(for: row.id), thresholds: thresholdBinding(for: row.id),
-                    supportsPercentage: row.supportsPercentageAlerts, accent: accent, clearGlass: preferClearGlass)
+                    supportsPercentage: row.supportsPercentageAlerts, accent: accent, clearGlass: clearGlass)
             }
             if scopedUsageRows.isEmpty { TrackerSettingsCaption("No reported counters. Refresh after signing in.") }
         }
@@ -673,7 +700,7 @@ struct SettingsView: View {
                 available: bindings?[1] ?? $codexDraft.notifySessionAvailable,
                 sent: bindings?[2] ?? $codexDraft.notifySessionStarted,
                 scheduled: bindings?[3] ?? $codexDraft.notifyOnSuccess,
-                accent: accent, clearGlass: preferClearGlass)
+                accent: accent, clearGlass: clearGlass)
         }
     }
 
@@ -681,7 +708,7 @@ struct SettingsView: View {
         TrackerServiceAlertSettings(provider: terminalProvider?.name ?? "OpenAI",
             outage: terminalProvider?.serviceOutage ?? $notifyOnServiceOutage,
             degraded: terminalProvider?.serviceDegraded ?? $notifyOnServiceDegraded,
-            accent: accent, clearGlass: preferClearGlass,
+            accent: accent, clearGlass: clearGlass,
             status: previewRefresh == nil && terminalProvider == nil ? appState.notificationTestStatus : providerNotificationTestStatus,
             onTest: {
                 if terminalProvider != nil {
@@ -705,13 +732,13 @@ struct SettingsView: View {
             } else if combinedMode && settingsScope == .codex {
                 TrackerWakeSettings(enabled: $codexDraft.enableScheduledWake, installed: codexSessionPinger.wakeHelperInstalled,
                     status: codexSessionPinger.wakeSupportStatus, result: codexSessionPinger.wakeTestResult?.message,
-                    outcome: codexSessionPinger.wakeTestResult?.outcome.rawValue, accent: accent, clearGlass: preferClearGlass,
+                    outcome: codexSessionPinger.wakeTestResult?.outcome.rawValue, accent: accent, clearGlass: clearGlass,
                     busy: codexSessionPinger.isInstallingWakeSupport || isTestingConnection || codexSessionPinger.isPinging,
                     setupTitle: onOpenSystemSettings == nil ? "Install wake support" : "Set up in System",
                     onSetup: { if let onOpenSystemSettings { onOpenSystemSettings() } else { codexSessionPinger.installWakeSupport() } },
                     onTest: { codexSessionPinger.testWakeSupport() })
             }
-            toggleRow("Use clear Liquid Glass", isOn: $preferClearGlass, help: "Changes Settings glass transparency immediately.")
+            toggleRow("Use clear Liquid Glass", isOn: previewAppearance?.clearGlass ?? $preferClearGlass, help: "Changes Settings glass transparency immediately.")
             if settingsScope != .chatGPT {
                 Button("Clear weekly trend history") {
                     if let terminalProvider { terminalProvider.clearHistory() }
@@ -746,11 +773,14 @@ struct SettingsView: View {
             testDisabled: previewRefresh != nil ? previewRefreshing : (terminalProvider?.refreshDisabled ?? (isTestingConnection || appState.isRefreshingUsage)),
             saveDisabled: !terminalMode && combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
             matchesActionButtonSize: previewSave != nil,
+            hasChanges: previewHasChanges,
+            onClose: closeSettings,
             onTest: runConnectionTest,
             onCancel: { discardChanges = true; closeSettings() },
             onSave: {
                 guard previewSave?() ?? true else { return }
-                save()
+                if previewHasChanges != nil { closeSettings() }
+                else { save() }
             }
         ) {
             if let connectionTestResult {
@@ -847,7 +877,7 @@ struct SettingsView: View {
 
     private func usageToggle(_ row: UsageSettingRow) -> some View {
         TrackerSettingsToggleRow(row.title, isOn: visibilityBinding(for: row.id),
-            accent: accent, clearGlass: preferClearGlass, helpText: row.detail)
+            accent: accent, clearGlass: clearGlass, helpText: row.detail)
     }
 
     private func toggleRow(_ title: String, isOn: Binding<Bool>, help: String? = nil) -> some View {
@@ -855,7 +885,7 @@ struct SettingsView: View {
             title,
             isOn: isOn,
             accent: accent,
-            clearGlass: preferClearGlass,
+            clearGlass: clearGlass,
             helpText: help
         )
     }
