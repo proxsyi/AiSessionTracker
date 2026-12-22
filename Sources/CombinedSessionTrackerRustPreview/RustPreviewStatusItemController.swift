@@ -68,6 +68,8 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isFloatingPanel = true
+        // Dismiss by the explicit mouse monitors, not AppKit focus changes.
+        panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.didEscape = { [weak self] in self?.close() }
@@ -166,7 +168,8 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         let generation = dismissGeneration
         if let token = NSEvent.addLocalMonitorForEvents(matching: buttons, handler: { [weak self] event in
-            if let self, event.window !== self.panel, event.window !== self.statusItem?.button?.window {
+            if let self, event.window !== self.panel, event.window !== self.statusItem?.button?.window,
+               !RustPreviewSettingsWindow.shared.owns(event.window) {
                 let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
                 self.dismissIfOutside(at: point, quartzPoint: event.cgEvent?.location, timestamp: event.timestamp, generation: generation)
             }

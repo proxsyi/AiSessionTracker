@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the menu-bar popup open while you interact with Session Tracker Settings.
+
 ## v2.0.11
 
 - Show scheduled and possible session times inline beside their labels in account headers.
