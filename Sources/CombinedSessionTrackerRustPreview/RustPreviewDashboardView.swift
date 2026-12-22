@@ -350,8 +350,8 @@ private struct RustPreviewAccountDashboardRow: View {
     }
 
     private var nextSessionBadge: some View {
-        let scheduled = timingPair("Scheduled", value: scheduledTiming)
-        let possible = timingPair("Possible", value: possibleTiming)
+        let scheduled = timingPair("Scheduled", value: relativeTiming(nextScheduled, missing: "Not scheduled"))
+        let possible = timingPair("Possible", value: relativeTiming(nextPossible, missing: "Unavailable"))
         let timing: Text
         if displaySettings.showNextScheduled && displaySettings.showNextPossible {
             let separator = Text("  ·  ").foregroundColor(.secondary)
@@ -373,14 +373,8 @@ private struct RustPreviewAccountDashboardRow: View {
         return Text("\(name) \(time)")
     }
 
-    private var scheduledTiming: Text {
-        guard let nextScheduled else { return Text("Not scheduled") }
-        return Text(nextScheduled.formatted(date: Calendar.autoupdatingCurrent.isDateInToday(nextScheduled)
-            ? .omitted : .abbreviated, time: .shortened))
-    }
-
-    private var possibleTiming: Text {
-        guard let nextPossible else { return Text("Unavailable") }
-        return nextPossible <= Date() ? Text("Now") : Text(nextPossible, style: .relative)
+    private func relativeTiming(_ date: Date?, missing: LocalizedStringKey) -> Text {
+        guard let date else { return Text(missing) }
+        return date <= Date() ? Text("Now") : Text(date, style: .relative)
     }
 }
