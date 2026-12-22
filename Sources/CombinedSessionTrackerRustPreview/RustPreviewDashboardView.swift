@@ -334,8 +334,11 @@ private struct RustPreviewAccountDashboardRow: View {
 
     private func usageBar(percent: Double?) -> some View {
         let fraction = CGFloat(min(max(percent ?? 0, 0), 100) / 100)
-        // Move through green, yellow, and red without abrupt threshold jumps.
-        let fill = Color(hue: (1 - Double(fraction)) / 3, saturation: 0.78, brightness: 0.91)
+        let fill: Color = switch percent ?? 0 {
+        case 90...: Color(hue: 0, saturation: 0.78, brightness: 0.91)
+        case 50...: Color(hue: 1.0 / 6, saturation: 0.78, brightness: 0.91)
+        default: Color(hue: 1.0 / 3, saturation: 0.78, brightness: 0.91)
+        }
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.32))
