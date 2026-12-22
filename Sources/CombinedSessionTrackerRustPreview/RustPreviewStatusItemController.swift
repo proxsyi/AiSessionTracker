@@ -38,6 +38,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
     // The anchor records our open intent independently of AppKit visibility.
     // macOS can order out the panel before delivering a status-item action.
     private var anchor: NSPoint?
+    private var screenBottom: CGFloat?
     var intendsPopupOpen: Bool { anchor != nil }
 #if RUST_PREVIEW_DEVELOPMENT_WINDOW && !TRACKER_PRODUCTION
     private static let traceEnabled = ProcessInfo.processInfo.arguments.contains("--trace-status-clicks")
@@ -132,8 +133,9 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         let visible = screen.visibleFrame
         let x = max(visible.minX + 4, min(buttonRect.midX - width / 2, visible.maxX - width - 4))
         anchor = NSPoint(x: x, y: min(buttonRect.minY - 3, visible.maxY - 3))
+        screenBottom = visible.minY
         model?.reloadMultiAccountStore()
-        draw(height: layout.viewportHeight)
+        draw(height: targetHeight)
         panel.orderFrontRegardless()
         panel.makeKey()
         addDismissMonitors()
@@ -151,6 +153,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
 
     private func close() {
         anchor = nil
+        screenBottom = nil
         dismissGeneration = UUID()
         resizeTask?.cancel()
         layout.viewportHeight = targetHeight
@@ -245,21 +248,30 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         }
     }
 
+    nonisolated static func fittedViewport(_ desired: CGFloat, availableHeight: CGFloat, chromeHeight: CGFloat) -> CGFloat {
+        min(desired, max(0, availableHeight - chromeHeight - 4).rounded(.down))
+    }
+
     private func draw(height: CGFloat) {
-        if let panel, let anchor {
-            let total = chromeHeight + height
+        var fitted = height
+        if let panel, let anchor, let screenBottom {
+            fitted = Self.fittedViewport(height, availableHeight: anchor.y - screenBottom, chromeHeight: chromeHeight)
+            let total = chromeHeight + fitted
             panel.setFrame(NSRect(x: anchor.x, y: anchor.y - total, width: width, height: total),
                            display: true, animate: false)
         }
-        if layout.viewportHeight != height { layout.viewportHeight = height }
+        if layout.viewportHeight != fitted { layout.viewportHeight = fitted }
     }
 
     private func resize(to requested: CGFloat) {
-        guard requested.isFinite, (20...280).contains(requested), abs(targetHeight - requested) >= 1 else { return }
+        guard requested.isFinite, requested > 0, abs(targetHeight - requested) >= 1 else { return }
         targetHeight = requested
         resizeTask?.cancel()
+        let end = if let anchor, let screenBottom {
+            Self.fittedViewport(requested, availableHeight: anchor.y - screenBottom, chromeHeight: chromeHeight)
+        } else { requested }
         let start = layout.viewportHeight
-        guard panel?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard abs(start - end) >= 1, panel?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             draw(height: requested)
             return
         }
@@ -270,7 +282,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
                 guard let self else { return }
                 let t = min((ProcessInfo.processInfo.systemUptime - startTime) / duration, 1)
                 let eased = t * t * (3 - 2 * t)
-                self.draw(height: start + (requested - start) * eased)
+                self.draw(height: t >= 1 ? requested : start + (end - start) * eased)
                 if t >= 1 { return }
                 try? await Task.sleep(nanoseconds: 12_000_000)
             }

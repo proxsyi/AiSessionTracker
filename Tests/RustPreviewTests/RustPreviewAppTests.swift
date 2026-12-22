@@ -29,6 +29,77 @@ final class RustPreviewAppTests: XCTestCase {
     }
 
     @MainActor
+    func testMountedPopupFitsThreeWholeAccountsThenKeepsTheFourthBelowTheFold() async throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = project.appendingPathComponent(".build/test-fixtures/popup-fit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let storeFile = MultiAccountStoreFile(fileURL: fixture.appendingPathComponent("accounts.json"))
+        let profiles = (1...4).map { index in
+            MultiAccountProfile(id: "codex:fixture-\(index)", provider: .codex,
+                                label: index == 3 ? String(repeating: "Long account label ", count: 8) : "Account \(index)",
+                                email: nil, workspaceId: nil, workspaceDisplayName: nil, authState: .signedIn,
+                                scheduleOwner: "fixture-\(index)", lastRefreshUnix: nil)
+        }
+        func store(_ indices: Range<Int>) -> MultiAccountStore {
+            MultiAccountStore(schemaVersion: MultiAccountStore.currentSchemaVersion,
+                              profiles: Array(profiles[indices]), selections: [], migratedProviders: [])
+        }
+        try storeFile.save(store(0..<2))
+        let model = RustPreviewAppModel(multiAccountStoreFile: storeFile,
+            accountDisplaySettings: .init(fileURL: fixture.appendingPathComponent("display.json")),
+            allowsLiveSignIn: false)
+        model.selectedProvider = .codex
+        let layout = RustPreviewPanelLayout(isNative: true)
+        var requested: [CGFloat] = []
+        var heights: [CGFloat] = []
+        layout.resize = { height in
+            DispatchQueue.main.async {
+                requested.append(height)
+                layout.viewportHeight = height
+            }
+        }
+        defer { layout.resize = nil }
+        let hosted = NSHostingView(rootView: RustPreviewDashboardView(model: model, panelLayout: layout) { total, _ in
+            heights.append(total)
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 800),
+                              styleMask: [], backing: .buffered, defer: false)
+        window.contentView = hosted
+        defer { window.orderOut(nil); window.contentView = nil }
+        func wait(_ predicate: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !predicate(), ContinuousClock.now < deadline {
+                hosted.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        await wait { !requested.isEmpty }
+        let two = try XCTUnwrap(requested.last)
+        try storeFile.save(store(0..<3))
+        model.reloadMultiAccountStore()
+        await wait { requested.last.map { $0 > two } == true }
+        let three = try XCTUnwrap(requested.last)
+        XCTAssertGreaterThan(three, two + 50)
+        XCTAssertGreaterThan(three, 280, "Three measured cards can exceed the former fixed cap")
+        await wait { heights.last.map { $0 > three } == true }
+        let chrome = try XCTUnwrap(heights.last) - three
+        XCTAssertGreaterThan(chrome, 60, "Title, provider tabs, and footer remain outside scrolling")
+        let measurements = requested.count
+
+        try storeFile.save(store(0..<4))
+        model.reloadMultiAccountStore()
+        await wait { requested.count > measurements }
+        XCTAssertGreaterThan(requested.count, measurements, "The view remeasured the fourth card")
+        XCTAssertEqual(try XCTUnwrap(requested.last), three, accuracy: 1,
+                       "Adding card four must not make the visible account area taller")
+        XCTAssertEqual(RustPreviewStatusItemController.fittedViewport(three, availableHeight: three + chrome - 40,
+                                                                     chromeHeight: chrome), three - 44, accuracy: 1)
+    }
+
+    @MainActor
     func testDashboardStacksProfilesWithoutInventingUsageOrLegacyOptions() async throws {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
