@@ -22,6 +22,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Request {
     model: String,
+    #[serde(default)]
+    chat_per_model: bool,
     effort: Option<String>,
     account_scope: String,
     scheduled_at: i64,
@@ -288,7 +290,13 @@ fn dispatch(
     if let Err(reason) = local_ping_preflight(&cli, profile, Some(&cwd)) {
         return (reason, None);
     }
-    let chosen = match ledger.reserve(PingProvider::Codex, &scope, request.scheduled_at) {
+    let chat_model = request.chat_per_model.then_some(request.model.as_str());
+    let chosen = match ledger.reserve(
+        PingProvider::Codex,
+        &scope,
+        request.scheduled_at,
+        chat_model,
+    ) {
         Ok(PingReservation::Begin) => None,
         Ok(PingReservation::Resume(session)) => Some(session),
         Ok(PingReservation::AlreadyAttempted) => return ("already_attempted", None),
@@ -315,7 +323,7 @@ fn dispatch(
         Some(id) => {
             if chosen.is_none()
                 && ledger
-                    .bind_first_session(PingProvider::Codex, &scope, &id)
+                    .bind_first_session(PingProvider::Codex, &scope, &id, chat_model)
                     .is_err()
             {
                 return ("delivery_unknown", None);

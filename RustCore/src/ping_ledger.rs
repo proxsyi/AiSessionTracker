@@ -2,6 +2,7 @@
 //! consumed before a model request, never after: a crash or ambiguous delivery
 //! must not replay the same scheduled ping or create a second conversation.
 use crate::cli_ping::LocalSessionId;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -48,11 +49,24 @@ impl PingLedger {
         format!("{provider}-{}", account_scope.as_str())
     }
 
+    // Legacy clients retain their existing account-only chat. The preview opts
+    // into model-specific chats; old receipts cannot establish which model ran.
+    fn conversation_prefix(account_prefix: &str, model: Option<&str>) -> String {
+        match model {
+            Some(model) => format!(
+                "{account_prefix}-model-{:x}",
+                Sha256::digest(model.as_bytes())
+            ),
+            None => account_prefix.to_owned(),
+        }
+    }
+
     pub fn reserve(
         &self,
         provider: PingProvider,
         account_scope: &LocalSessionId,
         scheduled_at: i64,
+        model: Option<&str>,
     ) -> io::Result<PingReservation> {
         if scheduled_at <= 0 {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -63,6 +77,7 @@ impl PingLedger {
             return Ok(PingReservation::AlreadyAttempted);
         }
 
+        let prefix = Self::conversation_prefix(&prefix, model);
         if let Some(session) = self.load_session(&prefix)? {
             return Ok(PingReservation::Resume(session));
         }
@@ -82,8 +97,9 @@ impl PingLedger {
         provider: PingProvider,
         account_scope: &LocalSessionId,
         session: &LocalSessionId,
+        model: Option<&str>,
     ) -> io::Result<()> {
-        let prefix = Self::prefix(provider, account_scope);
+        let prefix = Self::conversation_prefix(&Self::prefix(provider, account_scope), model);
         if !self.0.join(format!("{prefix}-started")).is_file() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -157,37 +173,59 @@ mod tests {
         let ledger = PingLedger::open(&directory).unwrap();
         let scope = id(1);
         assert!(matches!(
-            ledger.reserve(PingProvider::Codex, &scope, 1).unwrap(),
+            ledger
+                .reserve(PingProvider::Codex, &scope, 1, Some("model-a"))
+                .unwrap(),
             PingReservation::Begin
         ));
         let ledger = PingLedger::open(&directory).unwrap();
         assert!(matches!(
-            ledger.reserve(PingProvider::Codex, &scope, 1).unwrap(),
+            ledger
+                .reserve(PingProvider::Codex, &scope, 1, Some("model-b"))
+                .unwrap(),
             PingReservation::AlreadyAttempted
         ));
         assert!(matches!(
-            ledger.reserve(PingProvider::Codex, &scope, 2).unwrap(),
+            ledger
+                .reserve(PingProvider::Codex, &scope, 2, Some("model-a"))
+                .unwrap(),
             PingReservation::NeedsSessionRecovery
         ));
         assert!(matches!(
-            ledger.reserve(PingProvider::Claude, &scope, 1).unwrap(),
+            ledger
+                .reserve(PingProvider::Claude, &scope, 1, Some("model-a"))
+                .unwrap(),
             PingReservation::Begin
         ));
         assert!(matches!(
-            ledger.reserve(PingProvider::Codex, &id(2), 1).unwrap(),
+            ledger
+                .reserve(PingProvider::Codex, &id(2), 1, Some("model-a"))
+                .unwrap(),
             PingReservation::Begin
         ));
+        assert!(matches!(
+            ledger
+                .reserve(PingProvider::Codex, &scope, 4, Some("model-b"))
+                .unwrap(),
+            PingReservation::Begin
+        ));
+        ledger
+            .bind_first_session(PingProvider::Codex, &scope, &id(5), Some("model-b"))
+            .unwrap();
         let session = id(3);
         ledger
-            .bind_first_session(PingProvider::Codex, &scope, &session)
+            .bind_first_session(PingProvider::Codex, &scope, &session, Some("model-a"))
             .unwrap();
         assert!(
             ledger
-                .bind_first_session(PingProvider::Codex, &scope, &id(4))
+                .bind_first_session(PingProvider::Codex, &scope, &id(4), Some("model-a"))
                 .is_err()
         );
         assert!(
-            matches!(ledger.reserve(PingProvider::Codex, &scope, 3).unwrap(), PingReservation::Resume(x) if x == session)
+            matches!(ledger.reserve(PingProvider::Codex, &scope, 3, Some("model-a")).unwrap(), PingReservation::Resume(x) if x == session)
+        );
+        assert!(
+            matches!(ledger.reserve(PingProvider::Codex, &scope, 5, Some("model-b")).unwrap(), PingReservation::Resume(x) if x == id(5))
         );
     }
 }

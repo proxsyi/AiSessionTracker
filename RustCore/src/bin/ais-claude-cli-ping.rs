@@ -25,6 +25,8 @@ struct Request {
     confirmed_credits_off_for: Option<String>,
     acknowledged_live_ping: bool,
     model: String,
+    #[serde(default)]
+    chat_per_model: bool,
     effort: Option<String>,
     message: Option<String>,
 }
@@ -169,7 +171,13 @@ fn dispatch(
     let Ok(ledger) = PingLedger::open(ledger) else {
         return "blocked_storage";
     };
-    let previous = match ledger.reserve(PingProvider::Claude, &selected, request.scheduled_at) {
+    let chat_model = request.chat_per_model.then_some(request.model.as_str());
+    let previous = match ledger.reserve(
+        PingProvider::Claude,
+        &selected,
+        request.scheduled_at,
+        chat_model,
+    ) {
         Ok(PingReservation::Begin) => None,
         Ok(PingReservation::Resume(previous)) => Some(previous),
         Ok(PingReservation::AlreadyAttempted) => return "already_attempted",
@@ -224,7 +232,7 @@ fn dispatch(
             }
             if previous.is_none()
                 && ledger
-                    .bind_first_session(PingProvider::Claude, &selected, &session)
+                    .bind_first_session(PingProvider::Claude, &selected, &session, chat_model)
                     .is_err()
             {
                 return "delivery_unknown";

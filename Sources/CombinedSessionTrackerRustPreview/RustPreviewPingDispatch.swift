@@ -56,7 +56,7 @@ enum RustPreviewPingDispatch {
         var request: [String: Any] = [
             "scheduled_at": Int64(date.timeIntervalSince1970.rounded(.down)),
             "account_scope": expected.uuidString.lowercased(), "acknowledged_live_ping": true,
-            "model": options.model, "message": options.text
+            "model": options.model, "message": options.text, "chat_per_model": true
         ]
         if let effort = options.effort { request["effort"] = effort }
         let result: [String: Any]?
