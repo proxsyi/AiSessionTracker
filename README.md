@@ -64,7 +64,7 @@ Claude scheduled delivery, wake from sleep, and Launch at Login have not been ve
 
 ## Upgrade
 
-Quit the old version before opening the replacement. If you installed the first 0.2.0 build, download and replace it manually: the version number is unchanged. Sign in again through the official CLI if you used an older web-based build. Session Tracker does not copy prior web logins, development profiles, or provider credentials into a clean installation.
+Quit the old version before opening the replacement. If you installed a 0.2.0 build, replace it with Session Tracker 2.0.0 from the current release. Sign in again through the official CLI if you used an older web-based build. Session Tracker does not copy prior web logins, development profiles, or provider credentials into a clean installation.
 
 ## Build from source
 
