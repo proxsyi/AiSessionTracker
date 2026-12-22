@@ -231,7 +231,8 @@ private struct RustPreviewProviderDashboardCard: View {
             profile: profile,
             readings: usage[profile.id] ?? [],
             displaySettings: settings.displaySettings(for: profile),
-            nextSession: scheduler.nextSession(for: profile, readings: usage),
+            nextPossible: scheduler.nextPossibleSession(for: profile, readings: usage),
+            nextScheduled: scheduler.nextScheduledSession(for: profile),
             claudeHistory: claudeHistory
         )
     }
@@ -242,7 +243,8 @@ private struct RustPreviewAccountDashboardRow: View {
     let profile: MultiAccountProfile
     let readings: [MultiAccountReading]
     let displaySettings: AccountDisplaySettings
-    let nextSession: RustPreviewPingScheduler.AccountNextSession
+    let nextPossible: Date?
+    let nextScheduled: Date?
 
     @ObservedObject var claudeHistory: TrackerWeeklyHistoryStore
     @AppStorage(TrackerTerminalPreferences.claudeHistory, store: RustPreviewIdentity.appPreferences) private var recordWeekly = false
@@ -347,31 +349,40 @@ private struct RustPreviewAccountDashboardRow: View {
     }
 
     private var nextSessionBadge: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            if displaySettings.showNextPossible {
+                sessionTiming("Next Possible", date: nextPossible, scheduled: false)
+            }
+            if displaySettings.showNextScheduled {
+                sessionTiming("Next Scheduled", date: nextScheduled, scheduled: true)
+            }
+        }
+        .accessibilityIdentifier("rust-preview-next-session")
+    }
+
+    private func sessionTiming(_ title: String, date: Date?, scheduled: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
-            Text("NEXT SESSION")
+            Text(title.uppercased())
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.secondary)
-            switch nextSession {
-            case .scheduled(let date):
-                Text(date.formatted(date: Calendar.autoupdatingCurrent.isDateInToday(date) ? .omitted : .abbreviated,
-                                    time: .shortened))
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .accessibilityLabel("Scheduled ping \(date.formatted(date: .abbreviated, time: .shortened))")
-            case .available(let date):
-                if date <= Date() {
+            if let date {
+                if scheduled {
+                    Text(date.formatted(date: Calendar.autoupdatingCurrent.isDateInToday(date) ? .omitted : .abbreviated,
+                                        time: .shortened))
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .accessibilityLabel("Scheduled ping \(date.formatted(date: .abbreviated, time: .shortened))")
+                } else if date <= Date() {
                     Text("Available now").font(.system(size: 10, weight: .semibold))
                 } else {
                     Text(date, style: .relative)
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
                         .accessibilityLabel("Next available session \(date.formatted(date: .abbreviated, time: .shortened))")
                 }
-            case .unavailable:
-                Text("Unavailable")
+            } else {
+                Text(scheduled ? "Not scheduled" : "Unavailable")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Next session unavailable")
             }
         }
-        .accessibilityIdentifier("rust-preview-next-session")
     }
 }

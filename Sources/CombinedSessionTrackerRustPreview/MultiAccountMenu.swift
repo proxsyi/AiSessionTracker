@@ -1045,7 +1045,7 @@ struct MultiAccountMenuSection: View {
                 Divider().frame(height: 36).padding(.horizontal, 4)
                 sharedDisplayTile("Weekly", detail: "7 days", keyPath: \.showWeekly)
                 Divider().frame(height: 36).padding(.horizontal, 4)
-                sharedDisplayTile("Next Session", detail: "Reset time", keyPath: \.showNextSession)
+                sharedDisplayTile("Next Session", detail: "Timing", keyPath: \.showNextSession)
             }
             .padding(.vertical, 7)
             .trackerGlassPanel(cornerRadius: 11, clearGlass: clearGlass)
@@ -1134,7 +1134,8 @@ struct MultiAccountMenuSection: View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Show session · 5h", isOn: displayBinding(for: profile, keyPath: \.showSession))
             Toggle("Show weekly · 7d", isOn: displayBinding(for: profile, keyPath: \.showWeekly))
-            Toggle("Show next session", isOn: displayBinding(for: profile, keyPath: \.showNextSession))
+            Toggle("Next Possible", isOn: displayBinding(for: profile, keyPath: \.showNextPossible))
+            Toggle("Next Scheduled", isOn: displayBinding(for: profile, keyPath: \.showNextScheduled))
         }
         .toggleStyle(.switch)
         .disabled(accountDisplaySettings.persistenceError != nil)

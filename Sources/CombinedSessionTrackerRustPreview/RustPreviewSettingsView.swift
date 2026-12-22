@@ -195,7 +195,14 @@ struct RustPreviewSettingsView: View {
             previewAlerts: AnyView(RustPreviewAlertSettings(model: model, provider: provider,
                 accent: isClaude ? Section.claude.accent : Section.codex.accent, clearGlass: settingsGlass)),
             terminalProvider: adapter,
-            previewNextSession: sharedDisplay(provider, \.showNextSession),
+            previewSessionDisplay: AnyView(VStack(alignment: .leading, spacing: 8) {
+                TrackerSettingsToggleRow("Next Possible", isOn: sharedDisplay(provider, \.showNextPossible),
+                    accent: selectedSection.accent, clearGlass: settingsGlass,
+                    helpText: "Show when the account can start a fresh session based on its usage limits.")
+                TrackerSettingsToggleRow("Next Scheduled", isOn: sharedDisplay(provider, \.showNextScheduled),
+                    accent: selectedSection.accent, clearGlass: settingsGlass,
+                    helpText: "Show the account’s next saved ping time, including Stacked Pings.")
+            }),
             previewUsage: (sharedDisplay(provider, \.showSession), sharedDisplay(provider, \.showWeekly)),
             previewShortcut: previewPreference("commandIShortcutEnabled", default: true),
             previewRefresh: { Task { await model.refreshProfileUsage() } },

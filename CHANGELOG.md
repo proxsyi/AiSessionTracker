@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Simplify Session Display to Next Possible and Next Scheduled. Each independently controls the timing shown on account cards.
+
 ## v2.0.8
 
 - Show the next scheduled ping on each account card, including Stacked Pings offsets, or the next available session when no earlier ping is scheduled.

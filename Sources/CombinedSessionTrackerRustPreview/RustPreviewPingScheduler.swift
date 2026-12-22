@@ -172,6 +172,21 @@ final class RustPreviewPingScheduler: ObservableObject {
         case unavailable
     }
 
+    func nextPossibleSession(for profile: MultiAccountProfile,
+                             readings: [String: [MultiAccountReading]]) -> Date? {
+        guard RustPreviewPingDispatch.scope(for: profile) != nil else { return nil }
+        return Self.availability(for: profile.id, readings: readings, now: clock())
+    }
+
+    func nextScheduledSession(for profile: MultiAccountProfile) -> Date? {
+        guard let plan, let scope = RustPreviewPingDispatch.scope(for: profile),
+              let account = plan.accounts.first(where: {
+                  $0.id == profile.id && $0.provider == profile.provider.rawValue && $0.scope == scope
+              }) else { return nil }
+        let slots = plan.timeline.filter { $0.value.contains(account) }.keys.map(\.scheduleTime)
+        return TrackerSessionTiming.nextScheduledDate(after: clock(), slots: slots, calendar: calendar, matchingPolicy: .strict)
+    }
+
     func nextSession(for profile: MultiAccountProfile, readings: [String: [MultiAccountReading]]) -> AccountNextSession {
         let now = clock()
         guard let scope = RustPreviewPingDispatch.scope(for: profile) else { return .unavailable }
