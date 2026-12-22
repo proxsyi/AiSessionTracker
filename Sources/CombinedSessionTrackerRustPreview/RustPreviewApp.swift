@@ -13,11 +13,7 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard RustPreviewIdentity.isLiveBuild, statusController.install(model: appModel) else { return }
         NSApp.mainMenu = makeMenu()
-#if RUST_PREVIEW_DEVELOPMENT_WINDOW && !TRACKER_PRODUCTION
-        if !ProcessInfo.processInfo.arguments.contains("--check-windowless-launch") {
-            TrackerLoginItem.registerDefaultIfNeeded()
-        }
-#else
+#if TRACKER_PRODUCTION
         TrackerLoginItem.registerDefaultIfNeeded()
 #endif
         appModel.startPingScheduler()

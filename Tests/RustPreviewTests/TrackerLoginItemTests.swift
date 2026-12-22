@@ -8,7 +8,7 @@ final class TrackerLoginItemTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         var attempts = 0
-        try TrackerLoginItem.applyFreshDefault(defaults: defaults, status: .notRegistered) { attempts += 1 }
+        try TrackerLoginItem.applyFreshDefault(defaults: defaults, status: .notFound) { attempts += 1 }
         try TrackerLoginItem.applyFreshDefault(defaults: defaults, status: .notRegistered) { attempts += 1 }
         XCTAssertEqual(attempts, 1)
         defaults.set(false, forKey: TrackerLoginItem.preferenceKey)
