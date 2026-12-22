@@ -272,7 +272,7 @@ private struct RustPreviewAccountDashboardRow: View {
             if displaySettings.showSession || displaySettings.showWeekly {
                 HStack(alignment: .top, spacing: 12) {
                     if displaySettings.showSession { metricCell(title: "Session · 5h", window: .fiveHour) }
-                    if displaySettings.showWeekly { metricCell(title: "Weekly · 7d", window: .weekly) }
+                    if displaySettings.showWeekly { metricCell(title: "Weekly", window: .weekly) }
                 }
             }
             if recordWeekly, showTrend, displaySettings.showWeekly, let key = RustPreviewAppModel.claudeHistoryKey(profile) {
