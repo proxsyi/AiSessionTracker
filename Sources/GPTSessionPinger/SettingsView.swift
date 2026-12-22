@@ -147,7 +147,7 @@ struct SettingsView: View {
     let accountProviderLabel: String?
     let additionalGeneralContent: AnyView?
     let terminalProvider: GPTTerminalSettingsProvider?
-    let previewNextSession: Binding<Bool>?
+    let previewSessionDisplay: AnyView?
     let previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)?
     let previewShortcut: Binding<Bool>?
     let previewRefresh: (() -> Void)?
@@ -155,6 +155,7 @@ struct SettingsView: View {
     let previewSave: (() -> Bool)?
     let previewHasChanges: Bool?
     let previewAppearance: Binding<GPTTerminalAppearanceDraft>?
+    let previewHistory: Binding<Bool>?
     private var clearGlass: Bool { previewAppearance?.wrappedValue.clearGlass ?? preferClearGlass }
     private var accent: Color { terminalProvider?.accent ?? GPTTheme.accent }
     private var terminalMode: Bool { terminalGeneral != nil }
@@ -205,7 +206,7 @@ struct SettingsView: View {
         accountProviderLabel: String? = nil,
         additionalGeneralContent: AnyView? = nil,
         terminalProvider: GPTTerminalSettingsProvider? = nil,
-        previewNextSession: Binding<Bool>? = nil,
+        previewSessionDisplay: AnyView? = nil,
         previewUsage: (session: Binding<Bool>, weekly: Binding<Bool>)? = nil,
         previewShortcut: Binding<Bool>? = nil,
         previewRefresh: (() -> Void)? = nil,
@@ -213,6 +214,7 @@ struct SettingsView: View {
         previewSave: (() -> Bool)? = nil,
         previewHasChanges: Bool? = nil,
         previewAppearance: Binding<GPTTerminalAppearanceDraft>? = nil,
+        previewHistory: Binding<Bool>? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -233,7 +235,7 @@ struct SettingsView: View {
         self.accountProviderLabel = accountProviderLabel
         self.additionalGeneralContent = additionalGeneralContent
         self.terminalProvider = terminalProvider
-        self.previewNextSession = previewNextSession
+        self.previewSessionDisplay = previewSessionDisplay
         self.previewUsage = previewUsage
         self.previewShortcut = previewShortcut
         self.previewRefresh = previewRefresh
@@ -241,6 +243,7 @@ struct SettingsView: View {
         self.previewSave = previewSave
         self.previewHasChanges = previewHasChanges
         self.previewAppearance = previewAppearance
+        self.previewHistory = previewHistory
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -603,12 +606,14 @@ struct SettingsView: View {
 
     private var codexSessionDisplaySection: some View {
         TrackerSettingsSection("Session display") {
-            TrackerSessionDisplaySettings(nextPossible: terminalProvider?.nextVisible ?? $codexDraft.showNextPossibleCountdown, scheduled: $codexDraft.showScheduledCountdown,
-                focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
-                autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: clearGlass,
-                supportsAutoStart: !terminalMode, showsAutoStartHint: previewNextSession == nil)
-            if let previewNextSession {
-                toggleRow("Show next session", isOn: previewNextSession)
+            if let previewSessionDisplay {
+                previewSessionDisplay
+            } else {
+                TrackerSessionDisplaySettings(nextPossible: terminalProvider?.nextVisible ?? $codexDraft.showNextPossibleCountdown,
+                    scheduled: $codexDraft.showScheduledCountdown,
+                    focusScheduled: Binding(get: { codexDraft.countdownFocus == .scheduled }, set: { codexDraft.countdownFocus = $0 ? .scheduled : .nextPossible }),
+                    autoStart: $codexDraft.autoStartAvailableSessions, accent: accent, clearGlass: clearGlass,
+                    supportsAutoStart: !terminalMode)
             }
         }
     }
@@ -673,11 +678,11 @@ struct SettingsView: View {
         TrackerSettingsSection("Usage display") {
             if settingsScope != .chatGPT {
                 if terminalMode {
-                    toggleRow("Record weekly usage locally", isOn: terminalProvider?.recordWeekly ?? $terminalHistory)
+                    toggleRow("Record weekly usage locally", isOn: terminalProvider?.recordWeekly ?? previewHistory ?? $terminalHistory)
                     TrackerSettingsCaption("Samples are saved on this Mac only, from the signed-in CLI. Clear the trend if you switch accounts.")
                 }
                 toggleRow("Show weekly trend", isOn: terminalProvider?.showTrend ?? previewAppearance?.showHistoryChart ?? $showHistoryChart)
-                    .disabled(terminalMode && !(terminalProvider?.recordWeekly.wrappedValue ?? terminalHistory))
+                    .disabled(terminalMode && !(terminalProvider?.recordWeekly.wrappedValue ?? previewHistory?.wrappedValue ?? terminalHistory))
             }
             toggleRow("Automatically show newly discovered limits", isOn: previewAppearance?.autoShowNewLimits ?? $automaticallyShowNewUsageTracks, help: "Shows newly reported usage counters from the connected account.")
         }

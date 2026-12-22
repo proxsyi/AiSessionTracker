@@ -119,12 +119,13 @@ final class RustPreviewWakeSupport: ObservableObject {
         if enabled && installed && testTarget == nil { synchronize() }
     }
 
-    func refresh() {
+    func refresh(synchronizeIfEnabled: Bool = true) {
         Task {
             installed = await driver.installed()
             if !installed { status = "Not installed for this build" }
-            else if enabled && testTarget == nil { synchronize() }
-            else if testTarget == nil { status = "Installed; wake is off" }
+            else if enabled && testTarget == nil {
+                if synchronizeIfEnabled { synchronize() }
+            } else if testTarget == nil { status = "Installed; wake is off" }
         }
     }
 

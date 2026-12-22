@@ -5,6 +5,31 @@ import XCTest
 @testable import GPTTrackerFeature
 
 final class RustPreviewAppTests: XCTestCase {
+    func testSessionDisplayOptionsKeepLegacyVisibilityAndRoundTripIndependently() throws {
+        func legacy(_ visible: Bool) throws -> AccountDisplaySettings {
+            try JSONDecoder().decode(AccountDisplaySettings.self, from: Data(
+                "{\"showSession\":true,\"showWeekly\":true,\"showNextSession\":\(visible)}".utf8
+            ))
+        }
+        var visible = try legacy(true)
+        XCTAssertTrue(visible.showNextPossible && visible.showNextScheduled)
+        visible.showNextScheduled = false
+        XCTAssertTrue(visible.showNextPossible)
+        XCTAssertFalse(visible.showNextScheduled)
+        XCTAssertEqual(try JSONDecoder().decode(AccountDisplaySettings.self,
+                                                from: JSONEncoder().encode(visible)), visible)
+        visible.showNextScheduled = true
+        XCTAssertEqual(visible, try legacy(true))
+
+        var hidden = try legacy(false)
+        XCTAssertFalse(hidden.showNextPossible || hidden.showNextScheduled)
+        hidden.showNextScheduled = true
+        XCTAssertFalse(hidden.showNextPossible)
+        XCTAssertTrue(hidden.showNextScheduled)
+        hidden.showNextScheduled = false
+        XCTAssertEqual(hidden, try legacy(false))
+    }
+
     @MainActor
     func testPreviewUsageHistoryRemainsProjectLocal() {
         let projectRoot = URL(fileURLWithPath: #filePath)
