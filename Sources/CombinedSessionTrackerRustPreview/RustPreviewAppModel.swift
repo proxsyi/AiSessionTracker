@@ -30,6 +30,7 @@ final class RustPreviewAppModel: ObservableObject {
     @Published private(set) var profileUsage: [String: [MultiAccountReading]] = [:]
     @Published private(set) var isRefreshingUsage = false
     @Published private(set) var claudeLoginState: ClaudeProfileLoginState?
+    lazy var wakeSupport = RustPreviewWakeSupport(defaults: RustPreviewIdentity.appPreferences)
     lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
     private var claudeLoginTask: Task<Void, Never>?
     private let claudeEnrollmentCLI: ClaudeProfileEnrollmentCLI?
@@ -110,6 +111,8 @@ final class RustPreviewAppModel: ObservableObject {
 
     func startPingScheduler() {
         guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
+        wakeSupport.start()
+        pingScheduler.onNextFireDateChange = { [weak self] next in self?.wakeSupport.update(next: next) }
         pingScheduler.onAccountResult = { [weak self] profile, due, result in
             self?.notifyPingResult(profile, due: due, result: result)
         }

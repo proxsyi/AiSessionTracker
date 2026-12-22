@@ -54,7 +54,9 @@ if [[ "$LIVE_DEV" == true ]]; then
     cp Scripts/claude-cli/{package.json,package-lock.json,read.mjs} "$WORK_DIR/claude-cli-build/"
     (cd "$WORK_DIR/claude-cli-build" && npm ci --omit=optional --ignore-scripts --no-fund --no-audit &&
         bun build ./read.mjs --compile --outfile "$APP_DIR/Contents/Resources/ais-claude-cli")
-    for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport ais-codex-cli-ping ais-claude-cli-ping; do
+    xcrun clang -DTRACKER_CLI_WAKE -DTRACKER_PREVIEW_WAKE -O2 -framework CoreFoundation -framework IOKit \
+        Sources/SessionPingerWakeHelper/main.c -o "$APP_DIR/Contents/Resources/SessionTrackerPreviewWakeHelper"
+    for helper in ais-claude-cli ais-claude-usage ais-multi-account-menu ais-codex-transport ais-codex-cli-ping ais-claude-cli-ping SessionTrackerPreviewWakeHelper; do
         codesign --force --sign - "$APP_DIR/Contents/Resources/$helper"
     done
 fi

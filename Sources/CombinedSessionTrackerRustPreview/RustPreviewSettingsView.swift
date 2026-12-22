@@ -24,8 +24,6 @@ struct RustPreviewSettingsView: View {
     @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = false
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
     @State private var loginItemError: String?
-    @State private var wakeStatus = "Checking…"
-    @State private var checkingWake = false
 
     private enum Section: String, CaseIterable, Identifiable {
         case system = "System", claude = "Claude", codex = "Codex"
@@ -224,12 +222,7 @@ struct RustPreviewSettingsView: View {
                     }
                 }
                 TrackerSettingsCard(clearGlass: settingsGlass) {
-                    TrackerSettingsSection("Wake Support") {
-                        LabeledContent("Wake Helper", value: wakeStatus)
-                        Button(checkingWake ? "Checking…" : "Check Wake Setup") { refreshWakeSetup() }
-                            .disabled(checkingWake)
-                        TrackerSettingsCaption("The dev build won’t change existing wake alarms until it has its own verified ping schedule.")
-                    }
+                    RustPreviewWakeSettings(wake: model.wakeSupport)
                 }
             }
             .trackerSettingsCardStack()
@@ -243,46 +236,11 @@ struct RustPreviewSettingsView: View {
         }
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status
-            refreshWakeSetup()
+            model.wakeSupport.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItemStatus = SMAppService.mainApp.status
         }
-    }
-
-    private func refreshWakeSetup() {
-        guard !checkingWake else { return }
-        checkingWake = true
-        Task {
-            let text = await Task.detached(priority: .utility) { Self.wakeHelperStatus() }.value
-            wakeStatus = text
-            checkingWake = false
-        }
-    }
-
-    private nonisolated static func wakeHelperStatus() -> String {
-        let path = "/Library/PrivilegedHelperTools/com.proxsyi.sessiontracker.cli-wake"
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              attrs[.type] as? FileAttributeType == .typeRegular,
-              (attrs[.ownerAccountID] as? NSNumber)?.intValue == 0,
-              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o4755
-        else { return "Not installed" }
-
-        func query(_ action: String) -> String? {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = [action]
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return nil }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            return String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return query("version") == "cli-wake-2" && query("status") == "ready"
-            ? "Installed and ready" : "Not ready"
     }
 
     private var canRegisterLoginItem: Bool {

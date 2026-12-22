@@ -46,13 +46,17 @@ final class RustPreviewPingScheduler: ObservableObject {
     private var profiles: () -> [MultiAccountProfile] = { [] }
     private var send: @MainActor @Sendable (MultiAccountProfile, UUID, String, Date) async -> TrackerTerminalPingSchedule.Result = { _, _, _, _ in .blocked }
     var onAccountResult: ((MultiAccountProfile, Date, TrackerTerminalPingSchedule.Result) -> Void)?
+    var onNextFireDateChange: ((Date?) -> Void)?
     private var started = false
 
     private lazy var timer: TrackerTerminalPingSchedule = {
         let timer = TrackerTerminalPingSchedule(clock: clock) { [weak self] _, due in
             await self?.dispatch(due: due) ?? .blocked
         }
-        timer.onNextFireDateChange = { [weak self] point in self?.next = point }
+        timer.onNextFireDateChange = { [weak self] point in
+            self?.next = point
+            self?.onNextFireDateChange?(point)
+        }
         return timer
     }()
 

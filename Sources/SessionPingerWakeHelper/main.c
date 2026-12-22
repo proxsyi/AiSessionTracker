@@ -12,10 +12,16 @@
 #include <unistd.h>
 
 #ifdef TRACKER_CLI_WAKE
+#ifdef TRACKER_PREVIEW_WAKE
+#define HELPER_VERSION "preview-wake-1"
+#define PREVIEW_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.rustpreview.shared-ping"
+#define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerRustPreviewWake/allowed_uid"
+#else
 #define HELPER_VERSION "cli-wake-2"
 #define CLAUDE_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.claude"
 #define CODEX_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.codex"
 #define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerCLI/allowed_uid"
+#endif
 #else
 #define HELPER_VERSION "4"
 #define LEGACY_OWNER_IDENTIFIER "com.proxsyi.sessiontracker"
@@ -25,7 +31,9 @@
 #endif
 
 static void print_usage(void) {
-#ifdef TRACKER_CLI_WAKE
+#ifdef TRACKER_PREVIEW_WAKE
+    fprintf(stderr, "usage: preview-wake-helper version | status | schedule shared <unix-seconds> | cancel shared <unix-seconds> | purge shared\n");
+#elif defined(TRACKER_CLI_WAKE)
     fprintf(stderr, "usage: cli-wake-helper version | status | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex>\n");
 #else
     fprintf(stderr, "usage: wake-helper version | schedule <claude|codex> <unix-seconds> | cancel <claude|codex> <unix-seconds> | purge <claude|codex|legacy> | hold <seconds> | sleep\n");
@@ -33,8 +41,12 @@ static void print_usage(void) {
 }
 
 static CFStringRef owner_for_channel(const char *channel) {
+#ifdef TRACKER_PREVIEW_WAKE
+    if (strcmp(channel, "shared") == 0) return CFSTR(PREVIEW_OWNER_IDENTIFIER);
+#else
     if (strcmp(channel, "claude") == 0) return CFSTR(CLAUDE_OWNER_IDENTIFIER);
     if (strcmp(channel, "codex") == 0) return CFSTR(CODEX_OWNER_IDENTIFIER);
+#endif
     return NULL;
 }
 
