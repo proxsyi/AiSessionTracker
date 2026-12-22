@@ -8,10 +8,9 @@ struct RustPreviewDashboardView: View {
     @ObservedObject var panelLayout = RustPreviewPanelLayout(isNative: false)
     var onIdealHeight: ((CGFloat, CGFloat) -> Void)? = nil
     @State private var refreshedAt: Date?
-    @State private var measuredAccountsHeight: CGFloat?
+    @State private var accountHeights = RustPreviewAccountMeasurements()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let maximumAccountsHeight: CGFloat = 280
     private static let accountListTop = "account-list-top"
 
     var body: some View {
@@ -65,8 +64,8 @@ struct RustPreviewDashboardView: View {
     /// an intrinsic stack for a scroll view as the account count changes.
     private var accountViewport: some View {
         let initialHeight: CGFloat = selectedProfiles.isEmpty ? 38 : 104
-        let fullHeight = measuredAccountsHeight ?? initialHeight
-        let height = panelLayout.isNative ? panelLayout.viewportHeight : min(fullHeight, Self.maximumAccountsHeight)
+        let fullHeight = accountHeights.full > 0 ? accountHeights.full : initialHeight
+        let height = panelLayout.isNative ? panelLayout.viewportHeight : accountHeights.preferredViewport ?? initialHeight
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 selectedProviderContent
@@ -76,7 +75,7 @@ struct RustPreviewDashboardView: View {
                         GeometryReader { geometry in
                             Color.clear.preference(
                                 key: RustPreviewAccountHeightPreference.self,
-                                value: geometry.size.height.rounded(.up)
+                                value: .init(full: geometry.size.height.rounded(.up))
                             )
                         }
                     }
@@ -89,16 +88,16 @@ struct RustPreviewDashboardView: View {
             .onChange(of: selectedAccountProvider) { _ in
                 proxy.scrollTo(Self.accountListTop, anchor: .top)
             }
-            .onPreferenceChange(RustPreviewAccountHeightPreference.self) { newHeight in
-                guard newHeight.isFinite, newHeight > 0, newHeight != measuredAccountsHeight else { return }
+            .onPreferenceChange(RustPreviewAccountHeightPreference.self) { measurements in
+                guard let preferred = measurements.preferredViewport, measurements != accountHeights else { return }
                 if panelLayout.isNative {
-                    measuredAccountsHeight = newHeight
-                    panelLayout.requestViewport(min(newHeight, Self.maximumAccountsHeight))
-                } else if measuredAccountsHeight == nil || reduceMotion {
-                    measuredAccountsHeight = newHeight
+                    accountHeights = measurements
+                    panelLayout.requestViewport(preferred)
+                } else if accountHeights.full == 0 || reduceMotion {
+                    accountHeights = measurements
                 } else {
                     withAnimation(.easeInOut(duration: 0.22)) {
-                        measuredAccountsHeight = newHeight
+                        accountHeights = measurements
                     }
                 }
             }
@@ -160,10 +159,23 @@ private enum RustPreviewPopoverHeightPreference: PreferenceKey {
     }
 }
 
+struct RustPreviewAccountMeasurements: Equatable {
+    var full: CGFloat = 0
+    var firstThree: CGFloat = 0
+
+    var preferredViewport: CGFloat? {
+        guard full.isFinite, full > 0, firstThree.isFinite else { return nil }
+        // The scroll content adds one point of outer padding above and below.
+        return firstThree > 0 ? min(full, (firstThree + 2).rounded(.up)) : full
+    }
+}
+
 private enum RustPreviewAccountHeightPreference: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    static let defaultValue = RustPreviewAccountMeasurements()
+    static func reduce(value: inout RustPreviewAccountMeasurements, nextValue: () -> RustPreviewAccountMeasurements) {
+        let next = nextValue()
+        value.full = max(value.full, next.full)
+        value.firstThree = max(value.firstThree, next.firstThree)
     }
 }
 
@@ -189,13 +201,19 @@ private struct RustPreviewProviderDashboardCard: View {
                 .accessibilityIdentifier("rust-preview-empty-provider-\(provider.rawValue)")
             } else {
                 VStack(spacing: 8) {
-                    ForEach(profiles) { profile in
-                        RustPreviewAccountDashboardRow(
-                            profile: profile,
-                            readings: usage[profile.id] ?? [],
-                            displaySettings: settings.displaySettings(for: profile),
-                            claudeHistory: claudeHistory
-                        )
+                    VStack(spacing: 8) {
+                        ForEach(profiles.prefix(3)) { profile in row(profile) }
+                    }
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: RustPreviewAccountHeightPreference.self,
+                                                   value: .init(firstThree: geometry.size.height))
+                        }
+                    }
+                    if profiles.count > 3 {
+                        VStack(spacing: 8) {
+                            ForEach(profiles.dropFirst(3)) { profile in row(profile) }
+                        }
                     }
                 }
             }
@@ -204,6 +222,15 @@ private struct RustPreviewProviderDashboardCard: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-provider-card-\(provider.rawValue.lowercased())")
+    }
+
+    private func row(_ profile: MultiAccountProfile) -> some View {
+        RustPreviewAccountDashboardRow(
+            profile: profile,
+            readings: usage[profile.id] ?? [],
+            displaySettings: settings.displaySettings(for: profile),
+            claudeHistory: claudeHistory
+        )
     }
 }
 

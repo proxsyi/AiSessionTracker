@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show up to three full account cards in the menu bar popup before scrolling, when the display has room.
 - Hide the Codex verification link after browser sign-in succeeds. Open verification page and Copy Link are still available while sign-in is pending.
 
 ## v2.0.5
