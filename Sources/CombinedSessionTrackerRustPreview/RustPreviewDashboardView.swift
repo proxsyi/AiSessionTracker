@@ -256,8 +256,9 @@ private struct RustPreviewAccountDashboardRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(profile.label)
                         .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(profile.label)
                     if let statusLabel {
                         Text(statusLabel)
                             .font(.system(size: 9, weight: .medium))
@@ -349,7 +350,7 @@ private struct RustPreviewAccountDashboardRow: View {
     }
 
     private var nextSessionBadge: some View {
-        VStack(alignment: .trailing, spacing: 5) {
+        HStack(alignment: .top, spacing: 10) {
             if displaySettings.showNextPossible {
                 sessionTiming("Next Possible", date: nextPossible, scheduled: false)
             }
@@ -357,6 +358,8 @@ private struct RustPreviewAccountDashboardRow: View {
                 sessionTiming("Next Scheduled", date: nextScheduled, scheduled: true)
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
         .accessibilityIdentifier("rust-preview-next-session")
     }
 

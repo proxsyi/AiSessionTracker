@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Place Next Possible and Next Scheduled side by side to the right of each account name.
+
 ## v2.0.9
 
 - Default session and weekly usage alerts to 50% and 90% for Claude and Codex without changing saved thresholds.
