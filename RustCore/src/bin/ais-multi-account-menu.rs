@@ -432,6 +432,14 @@ enum WireOperation {
         #[serde(rename = "providerAccountId")]
         provider_account_id: String,
     },
+    #[serde(rename = "bindCodexSeat")]
+    BindCodexSeat {
+        #[serde(rename = "accountId")]
+        account_id: String,
+        #[serde(rename = "workspaceScope")]
+        workspace_scope: String,
+        email: String,
+    },
     #[serde(rename = "reorderProfiles")]
     ReorderProfiles {
         provider: String,
@@ -608,6 +616,14 @@ pub fn run_fixture_store(input_json: &str) -> Result<String, String> {
                 Err(error) => return Ok(error_result(&error)),
             }
         }
+        WireOperation::BindCodexSeat {
+            account_id,
+            workspace_scope,
+            email,
+        } => match store::bind_codex_seat(&store, &AccountId(account_id), workspace_scope, email) {
+            Ok(next) => (next, serde_json::json!({"kind":"identityBound"})),
+            Err(error) => return Ok(error_result(&error)),
+        },
         WireOperation::ReorderProfiles {
             provider,
             account_ids,

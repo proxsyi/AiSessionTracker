@@ -312,6 +312,48 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         XCTAssertEqual(storeFile.load(), concurrentStore)
     }
 
+    func testThirdCodexSeatEnrollsAfterVerifyingLegacyWorkspaceMember() async throws {
+        let directory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".build/test-fixtures/shared-workspace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MultiAccountStoreFile(fileURL: directory.appendingPathComponent("accounts.json"))
+        let personal = MultiAccountProfile(id: "codex:personal", provider: .codex, label: "Personal", email: nil,
+            providerAccountId: "personal-scope", workspaceId: nil, workspaceDisplayName: nil,
+            authState: .signedIn, scheduleOwner: "personal-schedule", lastRefreshUnix: nil)
+        let church = MultiAccountProfile(id: "codex:church", provider: .codex, label: "Church", email: nil,
+            providerAccountId: "acct-ui-fixture", workspaceId: nil, workspaceDisplayName: nil,
+            authState: .signedIn, scheduleOwner: "church-schedule", lastRefreshUnix: nil)
+        try store.save(MultiAccountStore(schemaVersion: MultiAccountStore.currentSchemaVersion, profiles: [personal, church], selections: [], migratedProviders: []))
+        let session = FakeLoginSession(keepOpen: false)
+        var legacyObservations: [String] = []
+        let profileStore = try makeCodexProfileStore(applicationSupportURL: directory.appendingPathComponent("Application Support"))
+        let model = RustPreviewAppModel(multiAccountStoreFile: store, loginSessionFactory: { _ in session },
+            codexPreviewCLIProfileStore: profileStore, legacyCodexIdentityReader: { profile in
+                legacyObservations.append(profile.id)
+                return ("acct-ui-fixture", "other@example.test")
+            })
+        defer { model.cancelCodexLogin() }
+        model.enrollCodexProfile(named: "Third")
+        try await waitForState(model) { if case .awaitingConfirmation = $0 { true } else { false } }
+        XCTAssertEqual(store.load().profiles.count, 2, "Nothing persists without review.")
+        model.confirmCodexLogin()
+        try await waitForState(model) { if case .connected = $0 { true } else { false } }
+        XCTAssertEqual(legacyObservations, ["codex:church"])
+        let profiles = store.load().profiles
+        XCTAssertEqual(profiles.count, 3)
+        XCTAssertEqual(profiles[0], personal)
+        XCTAssertEqual(profiles[1].providerAccountId, church.providerAccountId)
+        XCTAssertEqual(profiles[1].scheduleOwner, church.scheduleOwner)
+        XCTAssertEqual(profiles[1].email, "other@example.test")
+        let third = try XCTUnwrap(profiles.last)
+        let binding = try XCTUnwrap(third.providerAccountId.flatMap(CodexSeatBinding.init))
+        XCTAssertEqual(binding.workspace, "acct-ui-fixture")
+        XCTAssertEqual(binding.seatHash, CodexSeatBinding.emailHash(session.observation.email))
+        XCTAssertNotEqual(RustPreviewPingDispatch.scope(for: third), RustPreviewPingDispatch.scope(for: profiles[1]))
+    }
+
     private func waitForState(_ model: RustPreviewAppModel, matching predicate: @escaping (CodexPreviewAccountLoginCoordinator.State) -> Bool) async throws {
         let reached = expectation(description: "Codex login state reached")
         let observation = model.$loginCoordinator

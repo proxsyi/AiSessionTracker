@@ -218,6 +218,92 @@ pub fn bind_provider_identity(
     Ok(next)
 }
 
+/// Bind the verified Codex workspace and seat. Keep an existing raw
+/// workspace binding stable (including its scheduled-chat namespace); use a
+/// distinct compound key only for a second seat in that same workspace.
+pub fn bind_codex_seat(
+    store: &AccountStore,
+    id: &AccountId,
+    workspace: String,
+    email: String,
+) -> Result<AccountStore, StoreError> {
+    use crate::codex_seat::{binding, email_hash, parts};
+    check_schema(store)?;
+    let (raw, component) = parts(&workspace).ok_or(StoreError::InvalidProviderIdentity)?;
+    if component.is_some() {
+        return Err(StoreError::InvalidProviderIdentity);
+    }
+    let hash = email_hash(&email).ok_or(StoreError::InvalidProviderIdentity)?;
+    let current = store
+        .profile(id)
+        .ok_or_else(|| StoreError::ProfileNotFound(id.clone()))?;
+    if current.provider != crate::accounts::AccountProvider::Codex {
+        return Err(StoreError::InvalidProviderIdentity);
+    }
+    if let Some(ref old) = current.identity.provider_account_id {
+        let (old_raw, old_hash) = parts(old).ok_or(StoreError::InvalidProviderIdentity)?;
+        if old_raw != raw
+            || old_hash.is_some_and(|h| h != hash)
+            || current
+                .identity
+                .email
+                .as_deref()
+                .and_then(email_hash)
+                .is_some_and(|h| h != hash)
+        {
+            return Err(StoreError::ProviderIdentityChanged);
+        }
+    }
+    let mut shared = false;
+    for other in store
+        .profiles
+        .iter()
+        .filter(|p| p.id != *id && p.provider == current.provider)
+    {
+        let Some((other_workspace, embedded)) = other
+            .identity
+            .provider_account_id
+            .as_deref()
+            .and_then(parts)
+        else {
+            continue;
+        };
+        if other_workspace != raw {
+            continue;
+        }
+        shared = true;
+        let known = other.identity.email.as_deref().and_then(email_hash);
+        // A legacy workspace binding must first be observed through its own
+        // isolated CLI home. Do not guess which seat it represents.
+        if embedded.is_none() && known.is_none() {
+            return Err(StoreError::InvalidProviderIdentity);
+        }
+        if embedded.zip(known.as_deref()).is_some_and(|(a, b)| a != b) {
+            return Err(StoreError::InvalidProviderIdentity);
+        }
+        if embedded.or(known.as_deref()) == Some(hash.as_str()) {
+            return Err(StoreError::DuplicateIdentity {
+                existing: other.id.clone(),
+            });
+        }
+    }
+    let identity = match current.identity.provider_account_id.clone() {
+        Some(identity) => identity,
+        None if shared => binding(raw, &hash).ok_or(StoreError::InvalidProviderIdentity)?,
+        None => raw.to_owned(),
+    };
+    let mut next = store.clone();
+    let p = next
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == *id)
+        .ok_or_else(|| StoreError::ProfileNotFound(id.clone()))?;
+    p.identity.provider_account_id = Some(identity);
+    p.identity.email = Some(email.trim().to_owned());
+    p.auth_state = AuthState::SignedIn;
+    Ok(next)
+}
+
 /// Rename only changes the display label. The id, identity, auth state,
 /// `schedule_owner`, and refresh timestamps are untouched, so usage
 /// history and reset tracking keyed by id or `schedule_owner` stay valid
@@ -398,6 +484,89 @@ mod tests {
             schedule_owner: schedule_owner.to_string(),
             signed_in: true,
         }
+    }
+
+    #[test]
+    fn bind_codex_seat_allows_third_distinct_workspace_member_without_rebinding_legacy() {
+        let mut store = AccountStore::new();
+        let mut personal = profile("personal", AccountProvider::Codex, None);
+        personal.identity.provider_account_id = Some("personal-workspace".into());
+        let mut church = profile("church", AccountProvider::Codex, None);
+        church.identity.provider_account_id = Some("shared-workspace".into());
+        store.profiles = vec![
+            personal,
+            church,
+            profile("third", AccountProvider::Codex, None),
+        ];
+        let third = AccountId("third".into());
+        let church = AccountId("church".into());
+        assert_eq!(
+            bind_codex_seat(
+                &store,
+                &third,
+                "shared-workspace".into(),
+                "new@example.test".into()
+            )
+            .unwrap_err(),
+            StoreError::InvalidProviderIdentity
+        );
+        let verified = bind_codex_seat(
+            &store,
+            &church,
+            "shared-workspace".into(),
+            "old@example.test".into(),
+        )
+        .unwrap();
+        let added = bind_codex_seat(
+            &verified,
+            &third,
+            "shared-workspace".into(),
+            "new@example.test".into(),
+        )
+        .unwrap();
+        assert_eq!(added.profiles.len(), 3);
+        assert_eq!(
+            added
+                .profile(&church)
+                .unwrap()
+                .identity
+                .provider_account_id
+                .as_deref(),
+            Some("shared-workspace")
+        );
+        assert_eq!(
+            added.profile(&church).unwrap().schedule_owner,
+            "church-schedule"
+        );
+        let binding = added
+            .profile(&third)
+            .unwrap()
+            .identity
+            .provider_account_id
+            .as_deref()
+            .unwrap();
+        assert_eq!(
+            crate::codex_seat::parts(binding).unwrap().0,
+            "shared-workspace"
+        );
+        assert_eq!(
+            crate::codex_seat::parts(binding).unwrap().1,
+            crate::codex_seat::email_hash("new@example.test").as_deref()
+        );
+        let mut duplicate = added.clone();
+        duplicate
+            .profiles
+            .push(profile("duplicate", AccountProvider::Codex, None));
+        assert_eq!(
+            bind_codex_seat(
+                &duplicate,
+                &AccountId("duplicate".into()),
+                "shared-workspace".into(),
+                "NEW@example.test".into()
+            )
+            .unwrap_err(),
+            StoreError::DuplicateIdentity { existing: third }
+        );
     }
 
     // --- Schema version gate ---------------------------------------------

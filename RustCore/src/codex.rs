@@ -1050,6 +1050,8 @@ pub struct VerifiedChatGptAccount {
     /// True for usage-based plans: identity verified, but NOT an
     /// included-allowance subscription.
     pub usage_based_billing: bool,
+    /// Private digest of the verified seat email, never a token or raw email.
+    pub seat_email_hash: String,
 }
 
 impl VerifiedChatGptAccount {
@@ -1129,6 +1131,8 @@ impl GetAccountResponse {
                 }
                 Ok(VerifiedChatGptAccount {
                     plan_type: plan_type.clone(),
+                    seat_email_hash: crate::codex_seat::email_hash(email.as_deref().unwrap_or(""))
+                        .ok_or(AuthRejection::IncompleteIdentity)?,
                     usage_based_billing: USAGE_BASED_PLAN_TYPES.contains(&plan_type.as_str()),
                 })
             }

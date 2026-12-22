@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Allow separate verified Codex seats in the same workspace without merging their usage or scheduled ping chats. Preserve existing account scope keys, verify the legacy member identity before adding another seat, and reject duplicate or mismatched seats.
+- Add a Copy Link button beside Open verification page, plus actionable account enrollment error messages.
+
 ## v2.0.4
 
 - Keep Combined Usage in the menu bar in sync with the last reported account readings across resets. A reported 0% counts in the average; a missing reading is still unavailable.

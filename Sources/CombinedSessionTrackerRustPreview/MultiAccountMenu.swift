@@ -379,6 +379,7 @@ enum MultiAccountStoreOperation {
     case renameProfile(id: String, newLabel: String)
     case removeProfile(id: String)
     case bindProviderIdentity(id: String, providerAccountId: String)
+    case bindCodexSeat(id: String, workspaceScope: String, email: String)
     case reorderProfiles(provider: MultiAccountProvider, accountIDs: [String])
     case setSelection(provider: MultiAccountProvider, tag: String)
     case migrateOnce(provider: MultiAccountProvider, email: String?, workspaceDisplayName: String?, scheduleOwner: String, signedIn: Bool)
@@ -405,6 +406,8 @@ enum MultiAccountStoreOperation {
                 "accountId": id,
                 "providerAccountId": providerAccountId
             ]
+        case .bindCodexSeat(let id, let workspaceScope, let email):
+            return ["kind": "bindCodexSeat", "accountId": id, "workspaceScope": workspaceScope, "email": email]
         case .reorderProfiles(let provider, let accountIDs):
             return ["kind": "reorderProfiles", "provider": provider.rawValue, "accountIds": accountIDs]
         case .setSelection(let provider, let tag):

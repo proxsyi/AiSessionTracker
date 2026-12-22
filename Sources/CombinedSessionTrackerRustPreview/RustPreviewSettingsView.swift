@@ -476,6 +476,7 @@ private struct RustPreviewCodexLoginSettingsSection: View {
                 if let coordinator = model.loginCoordinator {
                     RustPreviewCodexLoginStateView(
                         coordinator: coordinator,
+                        failureDetail: model.codexLoginDetail,
                         onConfirm: { model.confirmCodexLogin() },
                         onCancel: { model.cancelCodexLogin() },
                         onOpen: { model.openCodexVerificationPage($0) }
@@ -490,11 +491,14 @@ private struct RustPreviewCodexLoginSettingsSection: View {
 @MainActor
 private struct RustPreviewCodexLoginStateView: View {
     @ObservedObject var coordinator: CodexPreviewAccountLoginCoordinator
+    let failureDetail: String?
     let onConfirm: () -> Void
     let onCancel: () -> Void
     let onOpen: (URL) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedCode: String?
+    @State private var copiedLink: String?
+    @State private var linkFeedbackTask: Task<Void, Never>?
     @State private var copyFeedbackTask: Task<Void, Never>?
 
     var body: some View {
@@ -529,9 +533,11 @@ private struct RustPreviewCodexLoginStateView: View {
                     .accessibilityLabel(copiedCode == code ? "Code copied" : "Copy Codex sign-in code")
                     .accessibilityIdentifier("rust-preview-codex-copy-code")
                     Text(url.absoluteString).textSelection(.enabled)
+                    TrackerSettingsCaption("Use a private window or a different browser profile to choose the account or workspace.")
                     HStack {
                         Button("Open verification page") { onOpen(url) }
                             .accessibilityIdentifier("rust-preview-codex-open-verification")
+                        copyLinkButton(url)
                         Button("Cancel", action: onCancel).accessibilityIdentifier("rust-preview-codex-login-cancel")
                     }
                 }
@@ -540,11 +546,14 @@ private struct RustPreviewCodexLoginStateView: View {
                     Text("Observed account: \(identity.email)")
                     if let workspace = identity.workspaceName { Text("Workspace: \(workspace)") }
                     Text("Plan: \(identity.planType)")
-                    HStack {
-                        if let url = coordinator.verificationURL {
+                    if let url = coordinator.verificationURL {
+                        HStack {
                             Button("Open verification page") { onOpen(url) }
                                 .accessibilityIdentifier("rust-preview-codex-open-verification")
+                            copyLinkButton(url)
                         }
+                    }
+                    HStack {
                         Button("Confirm this Codex account", action: onConfirm).accessibilityIdentifier("rust-preview-codex-login-confirm")
                         Button("Cancel", action: onCancel).accessibilityIdentifier("rust-preview-codex-login-cancel")
                     }
@@ -557,7 +566,7 @@ private struct RustPreviewCodexLoginStateView: View {
             case .connected:
                 TrackerSettingsCaption("Codex account signed in.")
             case .failed:
-                TrackerSettingsCaption("Codex sign-in could not be completed.")
+                TrackerSettingsCaption(failureDetail ?? "Codex sign-in could not be completed. Verify your account or try again.")
             case .cancelled:
                 TrackerSettingsCaption("Codex sign-in cancelled.")
             case .idle:
@@ -565,8 +574,29 @@ private struct RustPreviewCodexLoginStateView: View {
             }
         }
         .font(.system(size: 12))
-        .onDisappear { copyFeedbackTask?.cancel(); copiedCode = nil }
+        .onDisappear { copyFeedbackTask?.cancel(); linkFeedbackTask?.cancel(); copiedCode = nil; copiedLink = nil }
     }
+
+    private func copyLinkButton(_ url: URL) -> some View {
+        Button {
+            guard RustPreviewAppModel.isCodexVerificationURL(url) else { return }
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(url.absoluteString, forType: .string) else { return }
+            linkFeedbackTask?.cancel()
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { copiedLink = url.absoluteString }
+            linkFeedbackTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { copiedLink = nil }
+            }
+        } label: {
+            Label(copiedLink == url.absoluteString ? "Copied" : "Copy Link",
+                  systemImage: copiedLink == url.absoluteString ? "checkmark" : "doc.on.doc")
+        }
+        .accessibilityIdentifier("rust-preview-codex-copy-link")
+        .help("Copy the official Codex verification link")
+    }
+
 }
 
 @MainActor

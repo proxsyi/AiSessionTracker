@@ -66,6 +66,12 @@ enum RustPreviewPingDispatch {
             result = try? await CodexRustBridge.runClaudePingHelper(executable: helper,
                 arguments: [bridge, cli, workspace.path, ledger.path], stdin: data, claudeConfigDirectory: config)
         } else {
+            guard let identity = profile.providerAccountId, let binding = CodexSeatBinding(identity) else { return .blocked }
+            if let email = profile.email {
+                guard let hash = CodexSeatBinding.emailHash(email), binding.seatHash == nil || binding.seatHash == hash else { return .blocked }
+            }
+            if let hash = binding.expectedHash(email: profile.email) { request["expected_seat_hash"] = hash }
+            if binding.seatHash != nil { request["seat_binding"] = identity }
             guard let data = try? JSONSerialization.data(withJSONObject: request) else { return .blocked }
             result = try? await CodexRustBridge.runBoundCodexPingHelper(executable: helper,
                 arguments: [cli, workspace.path, ledger.path], stdin: data, profileHome: profileDirectory)

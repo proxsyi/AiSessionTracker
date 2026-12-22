@@ -27,6 +27,7 @@ final class RustPreviewAppModel: ObservableObject {
     @Published var selectedProvider: PreviewProvider = .codex
     @Published private(set) var loginCoordinator: CodexPreviewAccountLoginCoordinator?
     @Published private(set) var loginError = false
+    @Published private(set) var codexLoginDetail: String?
     @Published private(set) var profileUsage: [String: [MultiAccountReading]] = [:]
     @Published private(set) var isRefreshingUsage = false
     @Published private(set) var pingModels: [MultiAccountProvider: [RustPreviewPingModel]] = [:]
@@ -64,6 +65,7 @@ final class RustPreviewAppModel: ObservableObject {
     private let codexPreviewCLIProfileStore: CodexPreviewCLIProfileStore?
     private let loginValidationGate: (() async -> Void)?
     private let loginValidationResultGate: (() async -> Void)?
+    private let legacyCodexIdentityReader: ((MultiAccountProfile) async throws -> (workspace: String, email: String))?
     private let openExternalURL: (URL) -> Void
     private var nextLoginStore: (base: MultiAccountStore, next: MultiAccountStore)?
     private var loginTask: Task<Void, Never>?
@@ -80,6 +82,7 @@ final class RustPreviewAppModel: ObservableObject {
         claudeEnrollmentCLI: ClaudeProfileEnrollmentCLI? = nil,
         loginValidationGate: (() async -> Void)? = nil,
         loginValidationResultGate: (() async -> Void)? = nil,
+        legacyCodexIdentityReader: ((MultiAccountProfile) async throws -> (workspace: String, email: String))? = nil,
         openExternalURL: ((URL) -> Void)? = nil
     ) {
         let resolvedStoreFile = multiAccountStoreFile ?? Self.defaultStoreFile()
@@ -113,6 +116,7 @@ final class RustPreviewAppModel: ObservableObject {
         self.claudeEnrollmentCLI = claudeEnrollmentCLI
         self.loginValidationGate = loginValidationGate
         self.loginValidationResultGate = loginValidationResultGate
+        self.legacyCodexIdentityReader = legacyCodexIdentityReader
         self.openExternalURL = openExternalURL ?? { _ = NSWorkspace.shared.open($0) }
     }
 
@@ -150,7 +154,7 @@ final class RustPreviewAppModel: ObservableObject {
                           let directory = try codexPreviewCLIProfileStore?.directoryURL(for: profile) else { continue }
                     let helper = MultiAccountMenuBridge.defaultHelperURL(name: "ais-codex-transport")
                     choices = try await CodexRustBridge.previewProfileModels(helperPath: helper.path,
-                        executable: Self.codexExecutablePath(), profileHome: directory, expectedAccountScope: identity)
+                        executable: Self.codexExecutablePath(), profileHome: directory, expectedAccountScope: identity, expectedEmail: profile.email)
                         .map { RustPreviewPingModel(id: $0.id, name: $0.name, efforts: $0.efforts) }
                 }
                 guard multiAccountStore.profiles.contains(where: { $0.id == profile.id &&
@@ -374,7 +378,7 @@ final class RustPreviewAppModel: ObservableObject {
                 let helper = MultiAccountMenuBridge.defaultHelperURL(name: "ais-codex-transport")
                 return try await CodexRustBridge.readBoundProfileAllowance(
                     helperPath: helper.path, executable: codexExecutablePath(),
-                    profileHome: dir, expectedAccountScope: expected
+                    profileHome: dir, expectedAccountScope: expected, expectedEmail: profile.email
                 ).map { reading in
                     let window: MultiAccountWindow = reading.window == "session" ? .fiveHour : .weekly
                     return MultiAccountReading(
@@ -409,6 +413,7 @@ final class RustPreviewAppModel: ObservableObject {
         cancelClaudeLogin()
         cancelCodexLogin()
         loginError = false
+        codexLoginDetail = nil
         nextLoginStore = nil
         let coordinator = CodexPreviewAccountLoginCoordinator(
             validateIdentity: { [weak self] observation in
@@ -418,19 +423,55 @@ final class RustPreviewAppModel: ObservableObject {
                 let baseStore = self.multiAccountStore
                 // A new profile exists only in memory until account
                 // verification succeeds and the user confirms the identity.
-                let bindingBase: MultiAccountStore
+                var bindingBase = baseStore
+                // The account/read email is independently verified for each
+                // legacy profile sharing the workspace, never inferred.
+                let matching = baseStore.profiles.filter {
+                    $0.id != profile.id && $0.provider == .codex &&
+                    $0.providerAccountId.flatMap(CodexSeatBinding.init)?.workspace == observation.accountId &&
+                    $0.email == nil
+                }
+                for legacy in matching {
+                    guard legacy.authState == .signedIn else {
+                        self.codexLoginDetail = "Sign in again to the existing workspace profile first so Tracker can verify its seat."
+                        throw PreviewLoginError.rejected
+                    }
+                    do {
+                        let verified: (workspace: String, email: String)
+                        if let reader = self.legacyCodexIdentityReader {
+                            verified = try await reader(legacy)
+                        } else {
+                            let home = try self.codexPreviewCLIProfileStore ?? CodexPreviewCLIProfileStore(storageLayout: MultiAccountStorageLayout(bundleIdentifier: RustPreviewIdentity.bundleIdentifier))
+                            let helper = MultiAccountMenuBridge.defaultHelperURL(name: "ais-codex-transport")
+                            verified = try await CodexRustBridge.observeProfileIdentity(helperPath: helper.path,
+                                executable: Self.codexExecutablePath(), profileHome: try home.directoryURL(for: legacy))
+                        }
+                        guard verified.workspace == observation.accountId else { throw PreviewLoginError.rejected }
+                        let update = try await self.multiAccountBridge.applyStoreOperation(
+                            .bindCodexSeat(id: legacy.id, workspaceScope: verified.workspace, email: verified.email), to: bindingBase)
+                        guard update.ok, let updated = update.store else { throw PreviewLoginError.rejected }
+                        bindingBase = updated
+                    } catch {
+                        self.codexLoginDetail = "Tracker couldn't verify the existing workspace seat. Sign in again to that profile and retry."
+                        throw error
+                    }
+                }
                 if isNew {
-                    let added = try await self.multiAccountBridge.applyStoreOperation(.addProfile(profile), to: baseStore)
+                    let added = try await self.multiAccountBridge.applyStoreOperation(.addProfile(profile), to: bindingBase)
                     guard added.ok, let pending = added.store else { throw PreviewLoginError.rejected }
                     bindingBase = pending
-                } else {
-                    bindingBase = baseStore
                 }
                 let result = try await self.multiAccountBridge.applyStoreOperation(
-                    .bindProviderIdentity(id: profile.id, providerAccountId: observation.accountId),
-                    to: bindingBase
-                )
-                guard result.ok, let next = result.store else { throw PreviewLoginError.rejected }
+                    .bindCodexSeat(id: profile.id, workspaceScope: observation.accountId, email: observation.email), to: bindingBase)
+                guard result.ok, let next = result.store else {
+                    if let id = result.error?.existingId,
+                       let existing = bindingBase.profiles.first(where: { $0.id == id }) {
+                        self.codexLoginDetail = "This seat is already connected as \(existing.label). Choose a different account or workspace."
+                    } else {
+                        self.codexLoginDetail = "This sign-in couldn't be matched to the intended profile. Check the observed account and try again."
+                    }
+                    throw PreviewLoginError.rejected
+                }
                 await self.loginValidationResultGate?()
                 guard !Task.isCancelled else { throw CancellationError() }
                 self.nextLoginStore = (base: baseStore, next: next)
@@ -570,12 +611,13 @@ final class RustPreviewAppModel: ObservableObject {
         nextLoginStore = nil
     }
 
+    static func isCodexVerificationURL(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host == "auth.openai.com" &&
+        url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+    }
+
     func openCodexVerificationPage(_ url: URL) {
-        guard url.scheme == "https",
-              url.host == "auth.openai.com",
-              url.user == nil,
-              url.password == nil,
-              url.port == nil || url.port == 443 else { return }
+        guard Self.isCodexVerificationURL(url) else { return }
         openExternalURL(url)
     }
 

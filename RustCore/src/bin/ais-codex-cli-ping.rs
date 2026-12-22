@@ -26,6 +26,8 @@ struct Request {
     chat_per_model: bool,
     effort: Option<String>,
     account_scope: String,
+    expected_seat_hash: Option<String>,
+    seat_binding: Option<String>,
     scheduled_at: i64,
     acknowledged_live_ping: bool,
     message: Option<String>,
@@ -109,6 +111,8 @@ fn ping_message(value: Option<&str>) -> Option<String> {
 fn inspect(
     cli: &Path,
     profile: &Path,
+    expected_seat_hash: Option<&str>,
+    seat_binding: Option<&str>,
 ) -> Result<(GetAccountRateLimitsResponse, LocalSessionId), &'static str> {
     if !cli.is_absolute() || cli.file_name().and_then(|name| name.to_str()) != Some("codex") {
         return Err("blocked_setup");
@@ -133,16 +137,32 @@ fn inspect(
     }
     let usage = GetAccountRateLimitsResponse::from_json(&fetched.rate_limits_json)
         .map_err(|_| "blocked_preflight")?;
-    let scope = usage
-        .account_id
-        .as_deref()
-        .and_then(|id| account_scope(Provider::Codex, id))
+    if expected_seat_hash.is_some_and(|hash| {
+        !ai_session_tracker_core::codex_seat::valid_hash(hash)
+            || hash != fetched.account.seat_email_hash
+    }) {
+        return Err("blocked_account");
+    }
+    let workspace = usage.account_id.as_deref().ok_or("blocked_account")?;
+    let actual = if let Some(binding) = seat_binding {
+        let verified = ai_session_tracker_core::codex_seat::binding(
+            workspace,
+            &fetched.account.seat_email_hash,
+        )
         .ok_or("blocked_account")?;
+        if binding != verified {
+            return Err("blocked_account");
+        }
+        verified
+    } else {
+        workspace.to_owned()
+    };
+    let scope = account_scope(Provider::Codex, &actual).ok_or("blocked_account")?;
     Ok((usage, scope))
 }
 
 fn inspect_result(cli: &Path, profile: &Path) -> Value {
-    match inspect(cli, profile) {
+    match inspect(cli, profile, None, None) {
         Ok((usage, scope)) => {
             let Some(read_at) = now() else {
                 return json!({"status":"blocked_preflight"});
@@ -267,7 +287,12 @@ fn dispatch(
     let Ok(ledger) = PingLedger::open(&ledger_path) else {
         return ("blocked_storage", None);
     };
-    let (usage, reported_scope) = match inspect(&cli, profile) {
+    let (usage, reported_scope) = match inspect(
+        &cli,
+        profile,
+        request.expected_seat_hash.as_deref(),
+        request.seat_binding.as_deref(),
+    ) {
         Ok(pair) => pair,
         Err(reason) => return (reason, None),
     };

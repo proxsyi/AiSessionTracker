@@ -652,6 +652,7 @@ pub fn fetch_codex_allowance(
         expected_account_scope,
         clock,
         None,
+        None,
     )
 }
 
@@ -683,9 +684,38 @@ pub fn fetch_codex_allowance_with_codex_home(
         expected_account_scope,
         clock,
         Some(codex_home),
+        None,
     )
 }
 
+pub fn fetch_codex_seat_allowance_with_codex_home(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client: AllowanceClientIdentity<'_>,
+    expected_account_scope: &str,
+    expected_seat_hash: &str,
+    clock: impl FnOnce() -> Option<i64>,
+    codex_home: &Path,
+) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
+    if !codex_home.is_absolute()
+        || !codex_home.is_dir()
+        || codex_home.to_str().is_none()
+        || !crate::codex_seat::valid_hash(expected_seat_hash)
+    {
+        return Err(ProcessError::InvalidCodexHome);
+    }
+    fetch_codex_allowance_at(
+        executable,
+        args,
+        timeout,
+        client,
+        expected_account_scope,
+        clock,
+        Some(codex_home),
+        Some(expected_seat_hash),
+    )
+}
 fn fetch_codex_allowance_at(
     executable: &Path,
     args: &[String],
@@ -694,6 +724,7 @@ fn fetch_codex_allowance_at(
     expected_account_scope: &str,
     clock: impl FnOnce() -> Option<i64>,
     codex_home: Option<&Path>,
+    expected_seat_hash: Option<&str>,
 ) -> Result<crate::codex::CodexAllowanceRead, ProcessError> {
     // Fail closed before spawning on a blank selected scope.
     if expected_account_scope.trim().is_empty() {
@@ -711,6 +742,11 @@ fn fetch_codex_allowance_at(
     )?;
     if !account.subscription_included() {
         return Err(ProcessError::UsageBasedBilling);
+    }
+    if expected_seat_hash.is_some_and(|hash| hash != account.seat_email_hash) {
+        return Err(ProcessError::Allowance(
+            crate::codex::CodexAllowanceFetchError::AccountMismatch,
+        ));
     }
     // The clock is evaluated inside the read, at reply receipt.
     // Its Option travels back through a cell so `None` discards
@@ -763,6 +799,38 @@ pub fn observe_codex_account(
         .map_err(|_| ProcessError::Pin(PinError::Malformed))?;
     UnconfirmedAccountObservation::from_responses(identity, &rate_limits, observed_at)
         .map_err(ProcessError::Pin)
+}
+
+pub fn observe_codex_account_with_codex_home(
+    executable: &Path,
+    args: &[String],
+    timeout: Duration,
+    client_name: &str,
+    client_version: &str,
+    clock: impl FnOnce() -> Option<i64>,
+    codex_home: &Path,
+) -> Result<crate::account_pin::UnconfirmedAccountObservation, ProcessError> {
+    use crate::account_pin::{PinError, ShownIdentity, UnconfirmedAccountObservation};
+    if !codex_home.is_absolute() || !codex_home.is_dir() {
+        return Err(ProcessError::InvalidCodexHome);
+    }
+    let mut session = open_initialized_session_at(
+        executable,
+        args,
+        timeout,
+        client_name,
+        client_version,
+        Some(codex_home),
+    )?;
+    let account_json = session.account_json()?;
+    let account = crate::codex::GetAccountResponse::from_json(&account_json)
+        .map_err(|_| ProcessError::Pin(PinError::Malformed))?;
+    let identity = ShownIdentity::from_account_response(&account).map_err(ProcessError::Pin)?;
+    let rate_limits_json = session.rate_limits_json()?;
+    let now = clock().ok_or(ProcessError::ClockUnavailable)?;
+    let limits = crate::codex::GetAccountRateLimitsResponse::from_json(&rate_limits_json)
+        .map_err(|_| ProcessError::Pin(PinError::Malformed))?;
+    UnconfirmedAccountObservation::from_responses(identity, &limits, now).map_err(ProcessError::Pin)
 }
 
 /// Verified account plus every `model/list` page result payload as
@@ -1237,6 +1305,34 @@ for line in sys.stdin:
         );
         assert!(environment.get("HOME").is_none());
         assert!(!dump_text.contains(host_home.join(".codex").to_str().unwrap()));
+    }
+
+    #[test]
+    fn shared_workspace_wrong_seat_is_rejected_before_allowance_read() {
+        let fake = write_fake("seat-allowance");
+        let dump = fake.with_extension("seat-env.json");
+        let home = fake.parent().unwrap().join("seat-home");
+        std::fs::create_dir(&home).unwrap();
+        let wrong_hash = crate::codex_seat::email_hash("different@example.test").unwrap();
+        let result = fetch_codex_seat_allowance_with_codex_home(
+            &fake,
+            &["allowancebound".into(), dump.display().to_string()],
+            Duration::from_secs(10),
+            AllowanceClientIdentity {
+                name: "test",
+                version: "1",
+            },
+            "acct-fixture",
+            &wrong_hash,
+            || Some(100),
+            &home,
+        );
+        assert!(matches!(
+            result,
+            Err(ProcessError::Allowance(
+                crate::codex::CodexAllowanceFetchError::AccountMismatch
+            ))
+        ));
     }
 
     #[test]

@@ -325,6 +325,7 @@ fn main() {
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct AllowanceInput {
             expected_account_scope: String,
+            expected_seat_hash: Option<String>,
             timeout_secs: u64,
         }
         let mut raw = String::new();
@@ -363,19 +364,39 @@ fn main() {
                 .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
         };
         let result = if let Some(codex_home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
-            fetch_codex_allowance_with_codex_home(
-                &executable,
-                child_args,
-                Duration::from_secs(input.timeout_secs),
-                ai_session_tracker_core::process::AllowanceClientIdentity {
-                    name: env!("CARGO_PKG_NAME"),
-                    version: env!("CARGO_PKG_VERSION"),
-                },
-                expected_account_scope,
-                clock,
-                &codex_home,
-            )
+            if let Some(hash) = input.expected_seat_hash.as_deref() {
+                ai_session_tracker_core::process::fetch_codex_seat_allowance_with_codex_home(
+                    &executable,
+                    child_args,
+                    Duration::from_secs(input.timeout_secs),
+                    ai_session_tracker_core::process::AllowanceClientIdentity {
+                        name: env!("CARGO_PKG_NAME"),
+                        version: env!("CARGO_PKG_VERSION"),
+                    },
+                    expected_account_scope,
+                    hash,
+                    clock,
+                    &codex_home,
+                )
+            } else {
+                fetch_codex_allowance_with_codex_home(
+                    &executable,
+                    child_args,
+                    Duration::from_secs(input.timeout_secs),
+                    ai_session_tracker_core::process::AllowanceClientIdentity {
+                        name: env!("CARGO_PKG_NAME"),
+                        version: env!("CARGO_PKG_VERSION"),
+                    },
+                    expected_account_scope,
+                    clock,
+                    &codex_home,
+                )
+            }
         } else {
+            if input.expected_seat_hash.is_some() {
+                eprintln!("isolated Codex profile required");
+                std::process::exit(2);
+            }
             fetch_codex_allowance(
                 &executable,
                 child_args,
@@ -420,14 +441,27 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        match observe_codex_account(
-            &PathBuf::from(&args[2]),
-            &args[3..],
-            Duration::from_secs(input.timeout_secs),
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION"),
-            now_unix,
-        ) {
+        let result = if let Some(home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
+            ai_session_tracker_core::process::observe_codex_account_with_codex_home(
+                &PathBuf::from(&args[2]),
+                &args[3..],
+                Duration::from_secs(input.timeout_secs),
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                now_unix,
+                &home,
+            )
+        } else {
+            observe_codex_account(
+                &PathBuf::from(&args[2]),
+                &args[3..],
+                Duration::from_secs(input.timeout_secs),
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                now_unix,
+            )
+        };
+        match result {
             Ok(observation) => println!("{}", observation.envelope()),
             Err(error) => {
                 eprintln!("{error}");

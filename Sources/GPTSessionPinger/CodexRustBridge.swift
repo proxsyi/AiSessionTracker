@@ -109,15 +109,15 @@ public struct CodexRustBridge {
         executable: String,
         expectedAccountScope: String,
         timeoutSecs: Int,
-        arguments: [String] = []
+        arguments: [String] = [],
+        expectedSeatHash: String? = nil
     ) async throws -> [String: Any] {
         guard (1...300).contains(timeoutSecs) else {
             throw CodexRustBridgeError.invalidOutput
         }
-        let stdinPayload = try JSONSerialization.data(withJSONObject: [
-            "expectedAccountScope": expectedAccountScope,
-            "timeoutSecs": timeoutSecs,
-        ])
+        var input: [String: Any] = ["expectedAccountScope": expectedAccountScope, "timeoutSecs": timeoutSecs]
+        if let expectedSeatHash { input["expectedSeatHash"] = expectedSeatHash }
+        let stdinPayload = try JSONSerialization.data(withJSONObject: input)
         return try await runHelper(
             arguments: ["--allowance", executable] + arguments,
             stdin: stdinPayload)
@@ -126,7 +126,7 @@ public struct CodexRustBridge {
     /// Read only an already-verified account in an explicitly supplied
     /// isolated profile. Never falls back to the default CLI account.
     public static func readBoundProfileAllowance(
-        helperPath: String, executable: String, profileHome: URL, expectedAccountScope: String
+        helperPath: String, executable: String, profileHome: URL, expectedAccountScope: String, expectedEmail: String? = nil
     ) async throws -> [CodexAllowanceReading] {
         let path = profileHome.standardizedFileURL.path
         let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
@@ -135,12 +135,36 @@ public struct CodexRustBridge {
               profileHome.resolvingSymlinksInPath().path == path,
               ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue == 0o700
         else { throw CodexRustBridgeError.invalidOutput }
+        guard let binding = CodexSeatBinding(expectedAccountScope) else { throw CodexRustBridgeError.invalidOutput }
+        if let email = expectedEmail {
+            guard let hash = CodexSeatBinding.emailHash(email), binding.seatHash == nil || binding.seatHash == hash else { throw CodexRustBridgeError.invalidOutput }
+        }
         let result = try await Self(helperPath: helperPath, timeout: 20, codexHomePath: path)
-            .fetchAllowance(executable: executable, expectedAccountScope: expectedAccountScope, timeoutSecs: 15,
-                            arguments: ["app-server"])
-        guard let readings = CodexAllowanceEnvelopeDecoder.boundObservations(result, expectedAccountScope: expectedAccountScope)
+            .fetchAllowance(executable: executable, expectedAccountScope: binding.workspace, timeoutSecs: 15,
+                            arguments: ["app-server"], expectedSeatHash: binding.expectedHash(email: expectedEmail))
+        guard let readings = CodexAllowanceEnvelopeDecoder.boundObservations(result, expectedAccountScope: binding.workspace)
         else { throw CodexRustBridgeError.invalidOutput }
         return readings
+    }
+
+    /// Read only the verified identity of a legacy isolated profile; no login or
+    /// ping, no token reads, and no fallback to the normal Codex CLI home.
+    public static func observeProfileIdentity(helperPath: String, executable: String, profileHome: URL) async throws -> (workspace: String, email: String) {
+        let path = profileHome.standardizedFileURL.path
+        let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+        guard profileHome.isFileURL, path != defaultHome, !path.hasPrefix(defaultHome + "/"),
+              profileHome.resolvingSymlinksInPath().path == path,
+              ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue == 0o700
+        else { throw CodexRustBridgeError.invalidOutput }
+        let input = try JSONSerialization.data(withJSONObject: ["timeoutSecs": 15])
+        let result = try await Self(helperPath: helperPath, timeout: 20, codexHomePath: path)
+            .runHelper(arguments: ["--observe-account", executable, "app-server"], stdin: input)
+        guard result["schemaVersion"] as? Int == 1, result["status"] as? String == "unconfirmedObservation",
+              result["confirmed"] as? Bool == false,
+              let workspace = result["accountId"] as? String, let email = result["email"] as? String,
+              let observed = CodexSeatBinding(workspace), observed.seatHash == nil, CodexSeatBinding.emailHash(email) != nil
+        else { throw CodexRustBridgeError.invalidOutput }
+        return (workspace, email)
     }
 
     /// Query the official catalog using an already-bound preview profile.
@@ -151,10 +175,10 @@ public struct CodexRustBridge {
     }
 
     public static func previewProfileModels(helperPath: String, executable: String, profileHome: URL,
-                                            expectedAccountScope: String) async throws -> [PreviewModelChoice] {
+                                            expectedAccountScope: String, expectedEmail: String? = nil) async throws -> [PreviewModelChoice] {
         // This both verifies the existing binding and rejects the default CLI home.
         _ = try await readBoundProfileAllowance(helperPath: helperPath, executable: executable,
-            profileHome: profileHome, expectedAccountScope: expectedAccountScope)
+            profileHome: profileHome, expectedAccountScope: expectedAccountScope, expectedEmail: expectedEmail)
         let bridge = Self(helperPath: helperPath, timeout: 20, codexHomePath: profileHome.path)
         guard let models = await UsageChecker.refreshCodexCatalogFromRustBridge(
             bridge: bridge, executable: executable, arguments: ["app-server"]
