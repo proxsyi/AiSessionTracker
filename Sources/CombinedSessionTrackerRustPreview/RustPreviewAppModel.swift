@@ -113,14 +113,14 @@ final class RustPreviewAppModel: ObservableObject {
         self.openExternalURL = openExternalURL ?? { _ = NSWorkspace.shared.open($0) }
     }
 
-    func refreshPingModels() async {
-        guard !modelCatalogLoading else { return }
+    func refreshPingModels(for requestedProvider: MultiAccountProvider) async {
+        guard !modelCatalogLoading, !isRefreshingUsage else { return }
         modelCatalogLoading = true
         modelCatalogNote = nil
         defer { modelCatalogLoading = false }
         let candidates = multiAccountStore.profiles.filter { $0.authState == .signedIn && $0.providerAccountId != nil }
         var updated = 0
-        for provider in MultiAccountProvider.allCases {
+        for provider in [requestedProvider] {
             guard let profile = candidates.first(where: { $0.provider == provider }) else {
                 pingModels[provider] = nil
                 continue
@@ -157,8 +157,8 @@ final class RustPreviewAppModel: ObservableObject {
                 updated += 1
             } catch { continue }
         }
-        if updated < Set(candidates.map(\.provider)).count {
-            modelCatalogNote = "Some model lists couldn’t refresh. Existing choices were kept."
+        if updated == 0 && candidates.contains(where: { $0.provider == requestedProvider }) {
+            modelCatalogNote = "\(requestedProvider.displayName) models couldn’t refresh. Existing choices were kept."
         }
     }
 

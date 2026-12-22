@@ -9,6 +9,7 @@ import TrackerDesignSystem
 @MainActor
 struct RustPreviewSettingsView: View {
     @ObservedObject var model: RustPreviewAppModel
+    @StateObject private var pingerDraft = RustPreviewPingerDraft()
     @State private var selectedTab: TrackerSettingsTab = .general
     @State private var selectedSection: Section = .claude
     @State private var menuBarSettingsOpen = false
@@ -166,7 +167,8 @@ struct RustPreviewSettingsView: View {
                     providerContent(provider)
                     providerAccountSettings(provider)
                     if model.allowsLiveSignIn || model.allowsClaudeSignIn {
-                        RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler, clearGlass: settingsGlass)
+                        RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler,
+                            draft: pingerDraft, provider: provider, clearGlass: settingsGlass)
                     }
                 }
             ),

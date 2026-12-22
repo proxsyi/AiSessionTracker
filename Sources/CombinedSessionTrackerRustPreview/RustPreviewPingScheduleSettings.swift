@@ -17,26 +17,48 @@ struct RustPreviewPingModel: Identifiable, Sendable {
 }
 
 @MainActor
-struct RustPreviewPingScheduleSettings: View {
-    @ObservedObject var model: RustPreviewAppModel
-    @ObservedObject var scheduler: RustPreviewPingScheduler
-    let clearGlass: Bool
-
-    private struct DraftTime: Identifiable {
+final class RustPreviewPingerDraft: ObservableObject {
+    struct Time: Identifiable {
         let id = UUID()
         var date: Date
     }
+    @Published var times: [Time] = [.init(date: Date())]
+    @Published var claudeModel = ""
+    @Published var codexModel = ""
+    @Published var claudeEffort = ""
+    @Published var codexEffort = ""
+    @Published var text = RustPreviewPingScheduler.defaultMessage
+    @Published var scheduleOn = false
+    @Published var autoStart = false
+    private var loaded = false
 
-    @State private var times: [DraftTime] = [.init(date: Date())]
-    @State private var claudeModel = ""
-    @State private var codexModel = ""
-    @State private var claudeEffort = ""
-    @State private var codexEffort = ""
-    @State private var text = RustPreviewPingScheduler.defaultMessage
-    @State private var scheduleOn = false
-    @State private var autoStart = false
+    func loadOnce(from plan: RustPreviewPingScheduler.Plan?) {
+        guard !loaded else { return }
+        loaded = true
+        guard let plan else { return }
+        scheduleOn = true
+        times = plan.slots.map {
+            .init(date: Calendar.autoupdatingCurrent.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: Date()) ?? Date())
+        }
+        claudeModel = plan.claudeModel
+        codexModel = plan.codexModel
+        claudeEffort = plan.claudeEffort ?? ""
+        codexEffort = plan.codexEffort ?? ""
+        text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
+        autoStart = plan.autoStart ?? false
+    }
+}
+
+@MainActor
+struct RustPreviewPingScheduleSettings: View {
+    @ObservedObject var model: RustPreviewAppModel
+    @ObservedObject var scheduler: RustPreviewPingScheduler
+    @ObservedObject var draft: RustPreviewPingerDraft
+    let provider: MultiAccountProvider
+    let clearGlass: Bool
+    @State private var attemptedCatalogRefresh = false
     private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
-    private var providers: [MultiAccountProvider] { MultiAccountProvider.allCases.filter { provider in profiles.contains { $0.provider == provider } } }
+    private var providerProfiles: [MultiAccountProfile] { profiles.filter { $0.provider == provider } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -55,49 +77,52 @@ struct RustPreviewPingScheduleSettings: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Toggle("Schedule pings", isOn: $scheduleOn).toggleStyle(.switch).controlSize(.small)
+                    Toggle("Schedule pings", isOn: $draft.scheduleOn).toggleStyle(.switch).controlSize(.small)
                     Spacer()
                     Button(model.modelCatalogLoading ? "Refreshing…" : "Refresh Models") {
-                        Task { await model.refreshPingModels() }
-                    }.trackerGhostButton().disabled(model.modelCatalogLoading || providers.isEmpty)
+                        Task { await model.refreshPingModels(for: provider) }
+                    }.trackerGhostButton().disabled(model.modelCatalogLoading || model.isRefreshingUsage || providerProfiles.isEmpty)
                 }
-                if let note = model.modelCatalogNote { TrackerSettingsCaption(note) }
+                if let note = model.modelCatalogNote, note.hasPrefix(provider.displayName) { TrackerSettingsCaption(note) }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 9) {
-                        if providers.contains(.claude) { modelCard(.claude, selected: $claudeModel, effort: $claudeEffort) }
-                        if providers.contains(.codex) { modelCard(.codex, selected: $codexModel, effort: $codexEffort) }
+                    if providerProfiles.isEmpty {
+                        TrackerSettingsCaption("Connect a \(provider.displayName) account to choose its ping model.")
+                    } else if provider == .claude {
+                        modelCard(.claude, selected: $draft.claudeModel, effort: $draft.claudeEffort)
+                    } else {
+                        modelCard(.codex, selected: $draft.codexModel, effort: $draft.codexEffort)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Ping message").font(.caption).foregroundStyle(.secondary)
-                        TextField("Ping message", text: $text).labelsHidden()
+                        TextField("Ping message", text: $draft.text).labelsHidden()
                     }
                     HStack {
                         Text("Daily times").font(.subheadline.weight(.semibold))
                         Spacer()
                         Button { addTime() } label: { Label("Add time", systemImage: "plus.circle") }
-                            .trackerGhostButton().disabled(times.count >= 8)
+                            .trackerGhostButton().disabled(draft.times.count >= 8)
                     }
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                        ForEach($times) { $slot in
+                        ForEach($draft.times) { $slot in
                             HStack(spacing: 8) {
                                 DatePicker("Scheduled time", selection: $slot.date, displayedComponents: .hourAndMinute).labelsHidden()
                                 Spacer(minLength: 0)
-                                Button { times.removeAll { $0.id == slot.id } } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.plain).accessibilityLabel("Remove time").disabled(times.count == 1)
+                                Button { draft.times.removeAll { $0.id == slot.id } } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.plain).accessibilityLabel("Remove time").disabled(draft.times.count == 1)
                             }
                             .padding(7)
                             .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
                         }
                     }
-                    Toggle("Start sessions when available", isOn: $autoStart)
+                    Toggle("Start sessions when available", isOn: $draft.autoStart)
                         .toggleStyle(.switch).controlSize(.small)
-                    if autoStart {
+                    if draft.autoStart {
                         TrackerSettingsCaption("Starts together when every scheduled account has a fresh session and the next scheduled ping is more than five hours away.")
                     }
                 }
-                .disabled(!scheduleOn)
-                .opacity(scheduleOn ? 1 : 0.55)
+                .disabled(!draft.scheduleOn)
+                .opacity(draft.scheduleOn ? 1 : 0.55)
                 HStack {
                     if let next = scheduler.next {
                         Text("Next: \(next.formatted(date: .omitted, time: .shortened))")
@@ -105,7 +130,7 @@ struct RustPreviewPingScheduleSettings: View {
                     }
                     Spacer()
                     Button("Save ping settings", action: save).trackerGhostButton()
-                        .disabled(profiles.isEmpty || (!scheduleOn && scheduler.plan == nil))
+                        .disabled(profiles.isEmpty || (!draft.scheduleOn && scheduler.plan == nil))
                 }
                 if let status = scheduler.message { TrackerSettingsCaption(status) }
             }
@@ -114,16 +139,20 @@ struct RustPreviewPingScheduleSettings: View {
         }
         .padding(.vertical, 4)
         .accessibilityIdentifier("rust-preview-shared-ping-settings")
-        .onAppear { restore() }
-        .task(id: profiles.map(\.id)) {
-            if model.pingModels.isEmpty && !profiles.isEmpty { await model.refreshPingModels() }
+        .onAppear { draft.loadOnce(from: scheduler.plan) }
+        .onChange(of: providerProfiles.map(\.id)) { _ in attemptedCatalogRefresh = false }
+        .task(id: providerProfiles.map(\.id).joined(separator: "|") + ":" + String(model.isRefreshingUsage)) {
+            guard !attemptedCatalogRefresh, !model.isRefreshingUsage, !providerProfiles.isEmpty,
+                  model.pingModels[provider] == nil else { return }
+            attemptedCatalogRefresh = true
+            await model.refreshPingModels(for: provider)
         }
     }
 
     private var connectionSummary: String {
-        let ready = profiles.filter { model.profileUsage[$0.id]?.contains { $0.usedPercent != nil } == true }.count
-        let models = model.pingModels.values.reduce(0) { $0 + $1.count }
-        return "\(ready)/\(profiles.count) accounts reporting usage · \(models) models"
+        let ready = providerProfiles.filter { model.profileUsage[$0.id]?.contains { $0.usedPercent != nil } == true }.count
+        let models = model.pingModels[provider]?.count ?? 0
+        return "\(ready)/\(providerProfiles.count) accounts reporting usage · \(models) models"
     }
 
     private func modelCard(_ provider: MultiAccountProvider, selected: Binding<String>, effort: Binding<String>) -> some View {
@@ -160,35 +189,22 @@ struct RustPreviewPingScheduleSettings: View {
 
     private func addTime() {
         let calendar = Calendar.autoupdatingCurrent
-        let existing = Set(times.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) })
-        let start = times.last.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) } ?? 0
+        let existing = Set(draft.times.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) })
+        let start = draft.times.last.map { calendar.component(.hour, from: $0.date) * 60 + calendar.component(.minute, from: $0.date) } ?? 0
         guard let point = (1...24).map({ (start + $0 * 60) % 1440 }).first(where: { !existing.contains($0) }),
               let value = calendar.date(bySettingHour: point / 60, minute: point % 60, second: 0, of: Date()) else { return }
-        times.append(.init(date: value))
+        draft.times.append(.init(date: value))
     }
 
     private func save() {
-        if !scheduleOn { scheduler.stop(); return }
-        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
+        if !draft.scheduleOn { scheduler.stop(); return }
+        let slots = draft.times.map { time -> RustPreviewPingScheduler.Slot in
             let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
             return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
         }
-        scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
-                       claudeEffort: claudeEffort.isEmpty ? nil : claudeEffort,
-                       codexEffort: codexEffort.isEmpty ? nil : codexEffort, text: text, autoStart: autoStart, consent: true)
-    }
-
-    private func restore() {
-        guard let plan = scheduler.plan else { return }
-        scheduleOn = true
-        times = plan.slots.map {
-            .init(date: Calendar.autoupdatingCurrent.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: Date()) ?? Date())
-        }
-        claudeModel = plan.claudeModel
-        codexModel = plan.codexModel
-        claudeEffort = plan.claudeEffort ?? ""
-        codexEffort = plan.codexEffort ?? ""
-        text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
-        autoStart = plan.autoStart ?? false
+        scheduler.save(slots: slots, claudeModel: draft.claudeModel, codexModel: draft.codexModel,
+                       claudeEffort: draft.claudeEffort.isEmpty ? nil : draft.claudeEffort,
+                       codexEffort: draft.codexEffort.isEmpty ? nil : draft.codexEffort, text: draft.text,
+                       autoStart: draft.autoStart, consent: true)
     }
 }
