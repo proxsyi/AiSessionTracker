@@ -93,6 +93,7 @@ final class RustPreviewPingerDraft: ObservableObject {
     @Published var text = RustPreviewPingScheduler.defaultMessage
     @Published var scheduleOn = true
     @Published var autoStart = false
+    @Published var accountSyncRequested = false
     @Published var claudeStacking = RustPreviewPingScheduler.Stacking()
     @Published var codexStacking = RustPreviewPingScheduler.Stacking()
 
@@ -133,6 +134,25 @@ final class RustPreviewPingerDraft: ObservableObject {
               claudeStacking: claudeStacking, codexStacking: codexStacking)
     }
 
+    func needsAccountSync(profiles: [MultiAccountProfile], plan: RustPreviewPingScheduler.Plan?) -> Bool {
+        guard scheduleOn else { return false }
+        let current = profiles.compactMap { profile in
+            RustPreviewPingDispatch.scope(for: profile).map {
+                RustPreviewPingScheduler.Account(id: profile.id, provider: profile.provider.rawValue, scope: $0)
+            }
+        }
+        let saved = plan?.accounts ?? []
+        if current.count != saved.count || current.contains(where: { !saved.contains($0) }) { return true }
+        return MultiAccountProvider.allCases.contains { provider in
+            stacking(for: provider).enabled &&
+                current.filter { $0.provider == provider.rawValue } != saved.filter { $0.provider == provider.rawValue }
+        }
+    }
+
+    func needsSave(profiles: [MultiAccountProfile], plan: RustPreviewPingScheduler.Plan?) -> Bool {
+        hasChanges || accountSyncRequested && needsAccountSync(profiles: profiles, plan: plan)
+    }
+
     var hasChanges: Bool { baseline.map { $0 != snapshot || baselineEnabled != scheduleOn } ?? false }
 
     func reset() { loaded = false; baseline = nil }
@@ -153,6 +173,7 @@ final class RustPreviewPingerDraft: ObservableObject {
         claudeModel = ""; codexModel = ""; claudeEffort = ""; codexEffort = ""
         text = RustPreviewPingScheduler.defaultMessage
         autoStart = false
+        accountSyncRequested = false
         claudeStacking = .init()
         codexStacking = .init()
         guard let plan else {
@@ -367,6 +388,16 @@ struct RustPreviewPingScheduleSettings: View {
                 }
                 Spacer()
             }
+            if draft.needsAccountSync(profiles: profiles, plan: scheduler.plan) && !missingModel {
+                Button(draft.accountSyncRequested ? "Undo account update" : "Use current accounts") {
+                    draft.accountSyncRequested.toggle()
+                }
+                .trackerGhostButton()
+                .accessibilityIdentifier("tracker-ping-sync-accounts")
+                TrackerSettingsCaption(draft.accountSyncRequested
+                    ? "Save to update which accounts are scheduled."
+                    : "The saved schedule does not match your current accounts or their stacking order.")
+            }
             if draft.scheduleOn && missingModel && !profiles.isEmpty {
                 TrackerSettingsCaption("Choose a model on each connected provider’s tab before saving.")
             }
@@ -481,14 +512,23 @@ struct RustPreviewPingScheduleSettings: View {
             get: { current?.resolvedEffort(effort.wrappedValue, for: provider) ?? "" },
             set: { effort.wrappedValue = $0 }
         )
+        // Reset effort only when the user selects another model; loading a
+        // saved draft must not turn a clean Settings open into an edit.
+        let modelChoice = Binding(
+            get: { selected.wrappedValue },
+            set: { newValue in
+                guard newValue != selected.wrappedValue else { return }
+                selected.wrappedValue = newValue
+                effort.wrappedValue = ""
+            }
+        )
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Model").font(.caption).foregroundStyle(.secondary)
                 if choices.isEmpty {
-                    TextField("\(provider.displayName) model ID", text: selected, prompt: Text("Full model ID"))
-                        .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
+                    TextField("\(provider.displayName) model ID", text: modelChoice, prompt: Text("Full model ID"))
                 } else {
-                    Picker("\(provider.displayName) model", selection: selected) {
+                    Picker("\(provider.displayName) model", selection: modelChoice) {
                         Text("Choose a model").tag("")
                         ForEach(choices) { choice in
                             let name = provider == .claude ? choice.claudePickerName : choice.name
@@ -496,7 +536,6 @@ struct RustPreviewPingScheduleSettings: View {
                         }
                         if !selected.wrappedValue.isEmpty && current == nil { Text(selected.wrappedValue).tag(selected.wrappedValue) }
                     }.labelsHidden()
-                        .onChange(of: selected.wrappedValue) { _ in effort.wrappedValue = "" }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

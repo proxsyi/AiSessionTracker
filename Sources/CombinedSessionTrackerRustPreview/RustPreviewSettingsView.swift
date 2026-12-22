@@ -216,19 +216,7 @@ struct RustPreviewSettingsView: View {
 
     private var pingerNeedsSave: Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return false }
-        if pingerDraft.hasChanges { return true }
-        guard pingerDraft.scheduleOn else { return false }
-        let current = model.multiAccountStore.profiles.filter { $0.authState == .signedIn }.compactMap { profile in
-            RustPreviewPingDispatch.scope(for: profile).map {
-                RustPreviewPingScheduler.Account(id: profile.id, provider: profile.provider.rawValue, scope: $0)
-            }
-        }
-        let saved = model.pingScheduler.plan?.accounts ?? []
-        if current.count != saved.count || current.contains(where: { !saved.contains($0) }) { return true }
-        return MultiAccountProvider.allCases.contains { provider in
-            guard pingerDraft.stacking(for: provider).enabled else { return false }
-            return current.filter { $0.provider == provider.rawValue } != saved.filter { $0.provider == provider.rawValue }
-        }
+        return pingerDraft.needsSave(profiles: model.multiAccountStore.profiles, plan: model.pingScheduler.plan)
     }
 
     private func appearanceFeature(_ provider: MultiAccountProvider) -> GPTFeatureState {
