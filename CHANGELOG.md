@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show the next scheduled ping on each account card, including Stacked Pings offsets, or the next available session when no earlier ping is scheduled.
+
 ## v2.0.7
 
 - Add optional Stacked Pings for Claude and Codex. Space signed-in accounts out after each daily start time, with separate spacing for each provider.

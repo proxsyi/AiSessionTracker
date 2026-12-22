@@ -166,6 +166,67 @@ final class RustPreviewPingScheduler: ObservableObject {
         return accounts.isEmpty ? nil : (date, accounts)
     }
 
+    enum AccountNextSession: Equatable {
+        case scheduled(Date)
+        case available(Date)
+        case unavailable
+    }
+
+    func nextSession(for profile: MultiAccountProfile, readings: [String: [MultiAccountReading]]) -> AccountNextSession {
+        let now = clock()
+        guard let scope = RustPreviewPingDispatch.scope(for: profile) else { return .unavailable }
+        let available = Self.availability(for: profile.id, readings: readings, now: now)
+        guard let plan,
+              let account = plan.accounts.first(where: {
+                  $0.id == profile.id && $0.provider == profile.provider.rawValue && $0.scope == scope
+              })
+        else { return available.map(AccountNextSession.available) ?? .unavailable }
+
+        let timeline = plan.timeline
+        let slots = timeline.filter { $0.value.contains(account) }.keys.map(\.scheduleTime)
+        guard let scheduled = TrackerSessionTiming.nextScheduledDate(after: now, slots: slots,
+                                                                      calendar: calendar, matchingPolicy: .strict)
+        else { return available.map(AccountNextSession.available) ?? .unavailable }
+        guard plan.autoStart == true, !plan.hasStackedAccounts, !dispatching,
+              let next = TrackerSessionTiming.nextScheduledDate(after: now, slots: timeline.keys.map(\.scheduleTime),
+                                                               calendar: calendar, matchingPolicy: .strict)
+        else { return .scheduled(scheduled) }
+
+        // Auto-start still operates on the whole saved, verified group. This
+        // is an eligibility estimate, never a promise to send before a fresh read.
+        let current = profiles()
+        var earliest = max(now, (defaults.object(forKey: lastAttemptKey) as? Date)?
+            .addingTimeInterval(protectionWindow) ?? now)
+        for member in plan.accounts {
+            guard current.contains(where: {
+                $0.id == member.id && $0.provider.rawValue == member.provider &&
+                RustPreviewPingDispatch.scope(for: $0) == member.scope
+            }), let date = Self.availability(for: member.id, readings: readings, now: now, needsWeekly: true)
+            else { return .scheduled(scheduled) }
+            earliest = max(earliest, date)
+        }
+        return next.timeIntervalSince(earliest) > protectionWindow ? .available(earliest) : .scheduled(scheduled)
+    }
+
+    private static func availability(for id: String, readings: [String: [MultiAccountReading]], now: Date,
+                                     needsWeekly: Bool = false) -> Date? {
+        let fresh = readings[id, default: []].filter { $0.accountId == id && $0.freshness == .fresh && !$0.refreshFailed }
+        func nextOpening(_ window: MultiAccountWindow, at limit: Double) -> Date? {
+            let rows = fresh.filter { $0.window == window }
+            guard rows.count == 1, let row = rows.first, let used = row.usedPercent,
+                  used.isFinite, (0...100).contains(used) else { return nil }
+            if used < limit || (window == .fiveHour && used == 0) { return now }
+            guard let reset = row.resetsAtUnix, reset > 0 else { return nil }
+            return max(now, Date(timeIntervalSince1970: TimeInterval(reset)))
+        }
+        guard let session = nextOpening(.fiveHour, at: 0) else { return nil }
+        if let weekly = nextOpening(.weekly, at: 100) { return max(session, weekly) }
+        // If we know a quota is exhausted but lack its reset, don't claim
+        // availability. Auto-start additionally requires fresh weekly evidence.
+        let weeklyBlocked = fresh.contains { $0.window == .weekly && ($0.usedPercent ?? 0) >= 100 }
+        return needsWeekly || weeklyBlocked ? nil : session
+    }
+
     private func slot(at date: Date) -> Slot {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
         return .init(hour: parts.hour ?? -1, minute: parts.minute ?? -1)
