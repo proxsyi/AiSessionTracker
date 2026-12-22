@@ -366,14 +366,18 @@ struct RustPreviewSettingsView: View {
             }
             .disabled(!enabled.wrappedValue)
             VStack(alignment: .leading, spacing: 5) {
-                Text("Account").font(.caption).foregroundStyle(.secondary)
-                Picker("\(name) account", selection: profileID) {
+                Text("Usage source").font(.caption).foregroundStyle(.secondary)
+                Picker("\(name) usage source", selection: profileID) {
                     Text("First signed-in").tag("")
-                    Text("All accounts (average)").tag(RustPreviewMenuBarUsage.allAccounts)
+                    Text("Combined usage (all accounts)").tag(RustPreviewMenuBarUsage.allAccounts)
                     ForEach(profiles) { Text($0.label).tag($0.id) }
                 }
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if profileID.wrappedValue == RustPreviewMenuBarUsage.allAccounts {
+                    Text("Averages signed-in accounts for the selected window.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .disabled(!enabled.wrappedValue || profiles.isEmpty)
             Divider()
