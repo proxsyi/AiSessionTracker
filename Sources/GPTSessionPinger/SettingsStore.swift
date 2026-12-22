@@ -225,6 +225,18 @@ final class SettingsStore: ObservableObject {
         usageThresholdsByTrack[id] ?? Self.defaultWeeklyThresholds
     }
 
+    // The combined app has its own defaults. Only read real overrides here,
+    // not the synthesized legacy defaults used by alertThresholds(for:).
+    func persistedAlertThresholds(for id: String) -> [Int]? {
+        let saved = Self.loadIntDictionary(key: Keys.usageThresholdsByTrack, defaults: serviceDefaults)
+        if let thresholds = saved[id] { return thresholds }
+        if saved.isEmpty && alertEnabledUsageTrackIDs.contains(id) {
+            let weekly = Self.loadInts(key: Keys.weeklyUsageThresholds, defaults: serviceDefaults)
+            if !weekly.isEmpty { return weekly }
+        }
+        return nil
+    }
+
     func setAlertThresholds(_ thresholds: [Int], for id: String) {
         usageThresholdsByTrack[id] = Array(Set(thresholds)).sorted()
     }

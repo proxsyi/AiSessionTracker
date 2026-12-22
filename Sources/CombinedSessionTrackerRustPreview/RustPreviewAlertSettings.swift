@@ -66,7 +66,7 @@ struct RustPreviewAlertSettings: View {
         return TrackerUsageAlertSetting(title,
             enabled: binding(alerts.usageKey(window)),
             thresholds: Binding(
-                get: { alerts.thresholds(for: window, fallback: fallback.isEmpty ? [75, 90] : fallback) },
+                get: { alerts.thresholds(for: window, fallback: fallback) },
                 set: { new in
                     model.objectWillChange.send()
                     alerts.defaults.set(new.sorted(), forKey: alerts.thresholdKey(window))

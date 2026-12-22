@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Default session and weekly usage alerts to 50% and 90% for Claude and Codex without changing saved thresholds.
+
 ## v2.0.8
 
 - Show the next scheduled ping on each account card, including Stacked Pings offsets, or the next available session when no earlier ping is scheduled.
