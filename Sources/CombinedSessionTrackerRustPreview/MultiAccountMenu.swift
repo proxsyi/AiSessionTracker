@@ -990,7 +990,6 @@ struct MultiAccountMenuSection: View {
             .padding(.vertical, 7)
             .trackerGlassPanel(cornerRadius: 11, clearGlass: clearGlass)
             .disabled(accountDisplaySettings.persistenceError != nil)
-            TrackerSettingsCaption("Applies to \(provider.displayName) profiles using Shared.")
         }
         .padding(.vertical, 4)
         .accessibilityIdentifier("rust-preview-shared-display-settings-\(provider.rawValue)")
