@@ -30,6 +30,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
     private var panel: RustPreviewAnchoredPanel?
     private var observers = Set<AnyCancellable>()
     private var monitors: [Any] = []
+    private var dismissGeneration = UUID()
     private var resizeTask: Task<Void, Never>?
     private weak var model: RustPreviewAppModel?
     private var anchor: NSPoint?
@@ -114,6 +115,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
     }
 
     private func close() {
+        dismissGeneration = UUID()
         resizeTask?.cancel()
         layout.viewportHeight = targetHeight
         panel?.orderOut(nil)
@@ -124,13 +126,35 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
 
     private func addDismissMonitors() {
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let generation = dismissGeneration
         if let token = NSEvent.addLocalMonitorForEvents(matching: buttons, handler: { [weak self] event in
-            if let self, event.window !== self.panel, event.window !== self.statusItem?.button?.window { self.close() }
+            if let self, event.window !== self.panel, event.window !== self.statusItem?.button?.window {
+                let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+                self.dismissIfOutside(at: point, generation: generation)
+            }
             return event
         }) { monitors.append(token) }
-        if let token = NSEvent.addGlobalMonitorForEvents(matching: buttons, handler: { [weak self] _ in
-            Task { @MainActor in self?.close() }
+        if let token = NSEvent.addGlobalMonitorForEvents(matching: buttons, handler: { [weak self] event in
+            // Global mouse events have no associated window: the point is
+            // already in AppKit screen coordinates. Capture it before hopping.
+            let point = event.locationInWindow
+            Task { @MainActor in self?.dismissIfOutside(at: point, generation: generation) }
         }) { monitors.append(token) }
+    }
+
+    private func dismissIfOutside(at point: NSPoint, generation: UUID) {
+        guard generation == dismissGeneration, let panel, panel.isVisible else { return }
+        let buttonFrame = statusItem?.button.flatMap { button in
+            button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+        }
+        // Some status-item clicks arrive without the button's NSWindow,
+        // including via the global monitor. Leave those to the button's
+        // action on mouse-up instead of closing and then reopening the panel.
+        if Self.shouldDismiss(at: point, panelFrame: panel.frame, buttonFrame: buttonFrame) { close() }
+    }
+
+    nonisolated static func shouldDismiss(at point: NSPoint, panelFrame: NSRect, buttonFrame: NSRect?) -> Bool {
+        !panelFrame.contains(point) && buttonFrame?.contains(point) != true
     }
 
     private func measureChrome(total: CGFloat, viewport: CGFloat) {

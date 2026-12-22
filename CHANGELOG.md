@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.1
+
+- Clicking the Session Tracker menu-bar item a second time now closes its popup instead of flashing it back open. Clicking outside still dismisses it.
+
 ## v2.0.0
 
 - One Session Tracker app for Claude Code and Codex, with official CLI sign-in and isolated per-account usage. The former standalone apps and ChatGPT web tracking are not part of this release.
@@ -10,7 +14,7 @@
 
 ## CLI Preview 0.2.0 beta 1 (2026-12-15) — source only
 
-[Claude Code and Codex CLI preview source](https://github.com/proxsyi/AiSessionTracker/tree/cli-v0.2.0-beta.1). This retired preview was not an in-app update or notarized installer.
+The retired Claude Code and Codex CLI beta was a source-only preview, not an in-app update or notarized installer.
 
 ## v0.1.7
 
