@@ -249,6 +249,7 @@ struct RustPreviewSettingsView: View {
             TrackerSettingsFooter(accent: Color(red: 0.06, green: 0.58, blue: 0.40),
                                   testTitle: model.isRefreshingUsage ? "Refreshing…" : "Refresh usage",
                                   testDisabled: model.isRefreshingUsage,
+                                  matchesActionButtonSize: true,
                                   onTest: { Task { await model.refreshProfileUsage() } },
                                   onCancel: { RustPreviewSettingsWindow.shared.close() },
                                   onSave: { if savePingSettings() { RustPreviewSettingsWindow.shared.close() } }) { EmptyView() }

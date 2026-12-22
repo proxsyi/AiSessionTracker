@@ -744,11 +744,32 @@ public struct TrackerSettingsThresholdPicker: View {
     }
 }
 
+private struct TrackerMatchedFooterButtonStyle: ButtonStyle {
+    var accent: Color? = nil
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(accent == nil ? Color.primary : Color.white)
+            .frame(width: 66, height: 24)
+            .background {
+                if let accent {
+                    RoundedRectangle(cornerRadius: 8).fill(accent.opacity(0.85))
+                }
+            }
+            .trackerGlassPanel(cornerRadius: 8, tint: accent?.opacity(0.28) ?? .clear)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
+    }
+}
+
 public struct TrackerSettingsFooter<Status: View>: View {
     private let accent: Color
     private let testTitle: String
     private let testDisabled: Bool
     private let saveDisabled: Bool
+    private let matchesActionButtonSize: Bool
     private let onTest: () -> Void
     private let onCancel: () -> Void
     private let onSave: () -> Void
@@ -759,6 +780,7 @@ public struct TrackerSettingsFooter<Status: View>: View {
         testTitle: String,
         testDisabled: Bool = false,
         saveDisabled: Bool = false,
+        matchesActionButtonSize: Bool = false,
         onTest: @escaping () -> Void,
         onCancel: @escaping () -> Void,
         onSave: @escaping () -> Void,
@@ -768,6 +790,7 @@ public struct TrackerSettingsFooter<Status: View>: View {
         self.testTitle = testTitle
         self.testDisabled = testDisabled
         self.saveDisabled = saveDisabled
+        self.matchesActionButtonSize = matchesActionButtonSize
         self.onTest = onTest
         self.onCancel = onCancel
         self.onSave = onSave
@@ -782,10 +805,15 @@ public struct TrackerSettingsFooter<Status: View>: View {
                     .trackerGhostButton()
                     .disabled(testDisabled)
                 Spacer()
-                Button("Cancel", action: onCancel).trackerGhostButton()
-                Button("Save", action: onSave)
-                    .trackerPrimaryButton(accent: accent)
-                    .disabled(saveDisabled)
+                if matchesActionButtonSize {
+                    Button("Cancel", action: onCancel).buttonStyle(TrackerMatchedFooterButtonStyle())
+                    Button("Save", action: onSave).buttonStyle(TrackerMatchedFooterButtonStyle(accent: accent))
+                        .disabled(saveDisabled)
+                } else {
+                    Button("Cancel", action: onCancel).trackerGhostButton()
+                    Button("Save", action: onSave).trackerPrimaryButton(accent: accent)
+                        .disabled(saveDisabled)
+                }
             }
         }
         .padding(16)

@@ -745,6 +745,7 @@ struct SettingsView: View {
             testTitle: terminalMode ? (previewRefreshing ? "Refreshing…" : "Refresh usage") : (isTestingConnection || appState.isRefreshingUsage ? "Testing…" : "Test connection"),
             testDisabled: previewRefresh != nil ? previewRefreshing : (terminalProvider?.refreshDisabled ?? (isTestingConnection || appState.isRefreshingUsage)),
             saveDisabled: !terminalMode && combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
+            matchesActionButtonSize: previewSave != nil,
             onTest: runConnectionTest,
             onCancel: { discardChanges = true; closeSettings() },
             onSave: {
