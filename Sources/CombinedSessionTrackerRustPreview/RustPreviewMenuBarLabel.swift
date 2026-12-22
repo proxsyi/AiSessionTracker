@@ -62,7 +62,7 @@ struct RustPreviewMenuBarLabel: View {
         }
         return (indicator(icon: showIcon || (!showClaude && !showCodex), claude: claudePercent, codex: codexPercent,
                           showClaude: showClaude, showCodex: showCodex),
-                (["Session Tracker"] + (showClaude ? [accessibilityUsage("Claude", claudePercent, claude.profile)] : [])
+                (["Ai Session Tracker"] + (showClaude ? [accessibilityUsage("Claude", claudePercent, claude.profile)] : [])
                     + (showCodex ? [accessibilityUsage("Codex", codexPercent, codex.profile)] : [])).joined(separator: ", "))
     }
 

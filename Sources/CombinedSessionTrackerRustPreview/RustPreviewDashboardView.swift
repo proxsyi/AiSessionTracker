@@ -16,7 +16,7 @@ struct RustPreviewDashboardView: View {
     var body: some View {
         let viewportSnapshot = panelLayout.viewportHeight
         VStack(alignment: .leading, spacing: 12) {
-            Text("Session Tracker")
+            Text("Ai Session Tracker")
                 .font(.system(size: 14, weight: .semibold))
 
             Picker("Provider", selection: $model.selectedProvider) {

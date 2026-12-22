@@ -1,18 +1,18 @@
-# Session Tracker
+# Ai Session Tracker
 
-Session Tracker is a macOS menu-bar app for tracking Claude Code and Codex usage across multiple accounts. See how much of your five-hour and weekly limits you’ve used, when they reset, and when your next scheduled ping will run.
+Ai Session Tracker is a macOS menu-bar app for tracking Claude Code and Codex usage across multiple accounts. See how much of your five-hour and weekly limits you’ve used, when they reset, and when your next scheduled ping will run.
 
 ## Install
 
 1. Download `SessionTracker.app.zip` from the [latest stable GitHub release](https://github.com/proxsyi/AiSessionTracker/releases/latest).
-2. Unzip it, move **Session Tracker** to **Applications**, and open it. The app lives in the macOS menu bar.
+2. Unzip it, move **Ai Session Tracker** to **Applications**, and open it. The app lives in the macOS menu bar.
 3. Install the official [Claude Code CLI](https://code.claude.com/docs/en/quickstart) or [Codex CLI](https://developers.openai.com/codex/cli/) for each provider you want to connect.
 
 Requires an Apple silicon Mac running macOS 13 or later. Claude Code and Codex are both supported in the same app. ChatGPT web tracking and standalone provider apps are no longer part of this release.
 
 ## Connect an account
 
-Click the Session Tracker icon in the menu bar and choose **Settings**.
+Click the Ai Session Tracker icon in the menu bar and choose **Settings**.
 
 1. Select **Claude** or **Codex** and open **General**.
 2. Scroll to **Add Profile…**, name the account, and complete the provider’s CLI sign-in. Repeat to connect another account.
@@ -42,7 +42,7 @@ In **Settings → Claude or Codex → General → Session Pinger**:
 
 <img src="docs/screenshots/session-pinger-settings.png" alt="Numbered arrows point to the ping model area, Schedule pings toggle, daily times, and Save button." width="500">
 
-Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Session Tracker does not change billing settings.
+Pings use your provider’s allowance. Review paid extra usage and auto-reload in your provider account; Ai Session Tracker does not change billing settings.
 
 ## Manage alerts
 
@@ -64,7 +64,7 @@ Claude scheduled delivery, wake from sleep, and Launch at Login have not been ve
 
 ## Upgrade
 
-Quit the old version before opening the replacement. If you installed a 0.2.0 build, replace it with Session Tracker 2.0.0 from the current release. Sign in again through the official CLI if you used an older web-based build. Session Tracker does not copy prior web logins, development profiles, or provider credentials into a clean installation.
+Quit the old version before opening the replacement. If you installed a 0.2.0 build, replace it with Ai Session Tracker 2.0.0 from the current release. Sign in again through the official CLI if you used an older web-based build. Ai Session Tracker does not copy prior web logins, development profiles, or provider credentials into a clean installation.
 
 ## Build from source
 

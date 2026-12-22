@@ -49,7 +49,7 @@ final class RustPreviewStatusItemDismissalTests: XCTestCase {
         let controller = RustPreviewStatusItemController()
         XCTAssertTrue(controller.install(model: model))
         controller.toggle()
-        let panel = try XCTUnwrap(NSApp.windows.first(where: { $0.title == "Session Tracker Menu" }))
+        let panel = try XCTUnwrap(NSApp.windows.first(where: { $0.title == "Ai Session Tracker Menu" }))
         XCTAssertTrue(controller.intendsPopupOpen)
         XCTAssertTrue(panel.isVisible)
         panel.orderOut(nil)

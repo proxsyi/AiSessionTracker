@@ -72,7 +72,7 @@ if [[ "$MODE" == "--publish" ]]; then
     if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then
         echo "Tag already exists. Refusing to overwrite it or an existing release." >&2; exit 1
     fi
-    gh release create "$TAG" "$ZIP" --repo "$REPO" --target "$SHA" --title "Session Tracker $VERSION" --notes "$NOTES" --draft
+    gh release create "$TAG" "$ZIP" --repo "$REPO" --target "$SHA" --title "Ai Session Tracker $VERSION" --notes "$NOTES" --draft
     mkdir "$ROOT/download"
     gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir "$ROOT/download"
     cmp "$ZIP" "$ROOT/download/$ASSET"

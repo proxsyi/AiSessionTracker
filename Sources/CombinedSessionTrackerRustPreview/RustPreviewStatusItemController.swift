@@ -63,7 +63,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
             contentRect: NSRect(x: 0, y: 0, width: width, height: chromeHeight + layout.viewportHeight),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
         )
-        panel.title = "Session Tracker Menu"
+        panel.title = "Ai Session Tracker Menu"
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -299,7 +299,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
             button.image = nil
             button.imagePosition = .noImage
             button.title = "ST Test"
-            button.toolTip = "Session Tracker click test"
+            button.toolTip = "Ai Session Tracker click test"
             return
         }
 #endif

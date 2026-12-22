@@ -20,7 +20,7 @@ struct RustPreviewWakeSettings: View {
                 Button(wake.busy ? "Installing…" : "Install Wake Support") { wake.install() }
                     .trackerGhostButton().disabled(wake.busy)
             }
-            TrackerSettingsCaption("Uses a separate alarm. Keep Session Tracker running and your Mac connected to power.")
+            TrackerSettingsCaption("Uses a separate alarm. Keep Ai Session Tracker running and your Mac connected to power.")
         }
     }
 }

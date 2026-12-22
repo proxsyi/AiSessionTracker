@@ -53,7 +53,7 @@ cp "${BUILD_DIR}/${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE}"
 if [[ "$PRODUCTION" == true ]]; then
     cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $EXECUTABLE" "$APP_DIR/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_NAME" "$APP_DIR/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName Ai Session Tracker" "$APP_DIR/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :TrackerCLIRuntime bool true" "$APP_DIR/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :TrackerSourceRevision string $(git rev-parse HEAD)" "$APP_DIR/Contents/Info.plist"
 else
