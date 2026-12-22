@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v2.0.11
+
 - Show scheduled and possible session times inline beside their labels in account headers.
 - Remove the redundant 7d suffix from the dashboard Weekly usage label.
 
