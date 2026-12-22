@@ -404,6 +404,7 @@ struct RustPreviewPingScheduleSettings: View {
                             .foregroundStyle(.primary)
                             .padding(10)
                             .frame(width: 220, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
                             .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.4), lineWidth: 1) }
                             .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
