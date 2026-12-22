@@ -35,6 +35,7 @@ final class RustPreviewAppModel: ObservableObject {
     @Published private(set) var claudeLoginState: ClaudeProfileLoginState?
     lazy var wakeSupport = RustPreviewWakeSupport(defaults: RustPreviewIdentity.appPreferences)
     lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
+    private var automaticUsageCheck: Task<Void, Never>?
     private var claudeLoginTask: Task<Void, Never>?
     private let claudeEnrollmentCLI: ClaudeProfileEnrollmentCLI?
     var allowsClaudeSignIn: Bool { claudeEnrollmentCLI != nil }
@@ -165,8 +166,8 @@ final class RustPreviewAppModel: ObservableObject {
         guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
         wakeSupport.start()
         pingScheduler.onNextFireDateChange = { [weak self] next in self?.wakeSupport.update(next: next) }
-        pingScheduler.onAccountResult = { [weak self] profile, due, result in
-            self?.notifyPingResult(profile, due: due, result: result)
+        pingScheduler.onAccountResult = { [weak self] profile, due, result, automatic in
+            self?.notifyPingResult(profile, due: due, result: result, automatic: automatic)
         }
         pingScheduler.start(profiles: { [weak self] in
             guard let self else { return [] }
@@ -181,6 +182,15 @@ final class RustPreviewAppModel: ObservableObject {
             return await RustPreviewPingDispatch.send(profile: profile, expected: account, options: model,
                 date: due, storage: self.multiAccountStoreFile.fileURL.deletingLastPathComponent(), cli: executable)
         })
+        if automaticUsageCheck == nil {
+            automaticUsageCheck = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(300))
+                    guard !Task.isCancelled, let self else { return }
+                    if self.pingScheduler.mayRefreshForAutoStart { await self.refreshProfileUsage() }
+                }
+            }
+        }
     }
 
     func reloadMultiAccountStore() {
@@ -220,6 +230,13 @@ final class RustPreviewAppModel: ObservableObject {
                     self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
                     if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
                 }
+            }
+        }
+        if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
+            let observations = profileUsage
+            let observedAt = Date()
+            Task { [weak self] in
+                _ = await self?.pingScheduler.attemptAutoStart(readings: observations, observedAt: observedAt)
             }
         }
         if !Task.isCancelled {
@@ -283,7 +300,7 @@ final class RustPreviewAppModel: ObservableObject {
         }
     }
 
-    private func notifyPingResult(_ profile: MultiAccountProfile, due: Date, result: TrackerTerminalPingSchedule.Result) {
+    private func notifyPingResult(_ profile: MultiAccountProfile, due: Date, result: TrackerTerminalPingSchedule.Result, automatic: Bool) {
         let alerts = alertSettings(profile.provider)
         let name = profile.provider.displayName
         let title: String
@@ -291,7 +308,7 @@ final class RustPreviewAppModel: ObservableObject {
         case .sent:
             guard alerts.allows(.ping, option: alerts.optionKey("PingSucceeded")) ||
                   alerts.allows(.ping, option: alerts.optionKey("PingStarted")) else { return }
-            title = "\(name) scheduled ping sent"
+            title = automatic ? "\(name) auto-start ping sent" : "\(name) scheduled ping sent"
         case .blocked, .deliveryUnknown:
             guard alerts.allows(.ping, option: alerts.optionKey("PingFailure")) else { return }
             title = result == .blocked ? "\(name) scheduled ping blocked" : "\(name) ping delivery unconfirmed"

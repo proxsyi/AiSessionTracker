@@ -35,6 +35,7 @@ final class RustPreviewPingScheduler: ObservableObject {
         var claudeEffort: String? = nil
         var codexEffort: String? = nil
         var pingText: String? = nil
+        var autoStart: Bool? = nil
 
         var slots: [Slot] { [Slot(hour: hour, minute: minute)] + (additionalSlots ?? []) }
         func options(for provider: MultiAccountProvider) -> PingOptions {
@@ -73,10 +74,13 @@ final class RustPreviewPingScheduler: ObservableObject {
     private let defaults: UserDefaults
     private let key = "preview-shared-ping-plan-v1"
     private let groupID = UUID()
+    private let lastAttemptKey = "preview-shared-ping-last-attempt-v1"
+    private let protectionWindow: TimeInterval = 5 * 3600
+    private var dispatching = false
     private let clock: () -> Date
     private var profiles: () -> [MultiAccountProfile] = { [] }
     private var send: @MainActor @Sendable (MultiAccountProfile, UUID, PingOptions, Date) async -> TrackerTerminalPingSchedule.Result = { _, _, _, _ in .blocked }
-    var onAccountResult: ((MultiAccountProfile, Date, TrackerTerminalPingSchedule.Result) -> Void)?
+    var onAccountResult: ((MultiAccountProfile, Date, TrackerTerminalPingSchedule.Result, Bool) -> Void)?
     var onNextFireDateChange: ((Date?) -> Void)?
     private var started = false
 
@@ -115,7 +119,7 @@ final class RustPreviewPingScheduler: ObservableObject {
 
     @discardableResult
     func save(slots: [Slot], claudeModel: String, codexModel: String, claudeEffort: String? = nil,
-              codexEffort: String? = nil, text: String = defaultMessage, consent: Bool) -> Bool {
+              codexEffort: String? = nil, text: String = defaultMessage, autoStart: Bool = false, consent: Bool) -> Bool {
         let sorted = slots.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
         guard started, let first = sorted.first else { return false }
         let signedIn = profiles().filter { $0.authState == .signedIn }
@@ -132,7 +136,7 @@ final class RustPreviewPingScheduler: ObservableObject {
                           claudeModel: claudeModel.trimmingCharacters(in: .whitespacesAndNewlines),
                           codexModel: codexModel.trimmingCharacters(in: .whitespacesAndNewlines), consent: consent,
                           additionalSlots: Array(sorted.dropFirst()), claudeEffort: claudeEffort, codexEffort: codexEffort,
-                          pingText: text.trimmingCharacters(in: .whitespacesAndNewlines))
+                          pingText: text.trimmingCharacters(in: .whitespacesAndNewlines), autoStart: autoStart)
         guard choice.valid, let data = try? JSONEncoder().encode(choice) else {
             message = "Choose valid models, a short message, and one to eight distinct times."
             return false
@@ -162,8 +166,42 @@ final class RustPreviewPingScheduler: ObservableObject {
         await timer.fire(due: due)
     }
 
-    private func dispatch(due: Date) async -> TrackerTerminalPingSchedule.Result {
+    var mayRefreshForAutoStart: Bool {
+        let now = clock()
+        guard plan?.autoStart == true, !dispatching,
+              let next, next.timeIntervalSince(now) > protectionWindow else { return false }
+        return (defaults.object(forKey: lastAttemptKey) as? Date)
+            .map { now.timeIntervalSince($0) >= protectionWindow } ?? true
+    }
+
+    @discardableResult
+    func attemptAutoStart(readings: [String: [MultiAccountReading]], observedAt: Date) async -> TrackerTerminalPingSchedule.Result {
+        let now = clock()
+        guard mayRefreshForAutoStart, let plan,
+              (0...120).contains(now.timeIntervalSince(observedAt)) else { return .quietSkip }
+        let current = profiles()
+        for account in plan.accounts {
+            guard let profile = current.first(where: { $0.id == account.id && $0.provider.rawValue == account.provider }),
+                  RustPreviewPingDispatch.scope(for: profile) == account.scope
+            else { return .quietSkip }
+            let fresh = readings[profile.id, default: []].filter {
+                $0.accountId == profile.id && $0.freshness == .fresh && !$0.refreshFailed &&
+                    ($0.resetsAtUnix.map { Double($0) > now.timeIntervalSince1970 } ?? true)
+            }
+            let session = fresh.filter { $0.window == .fiveHour }
+            let weekly = fresh.filter { $0.window == .weekly }
+            guard session.count == 1, session[0].usedPercent == 0, weekly.count == 1,
+                  let used = weekly[0].usedPercent, used.isFinite, (0..<100).contains(used)
+            else { return .quietSkip }
+        }
+        return await dispatch(due: now, automatic: true)
+    }
+
+    private func dispatch(due: Date, automatic: Bool = false) async -> TrackerTerminalPingSchedule.Result {
         guard let plan, plan.valid else { return .blocked }
+        guard !dispatching else { return .quietSkip }
+        dispatching = true
+        defer { dispatching = false }
         let current = profiles()
         let selected = plan.accounts.compactMap { account -> (MultiAccountProfile, UUID, PingOptions)? in
             guard let profile = current.first(where: { $0.id == account.id && $0.provider.rawValue == account.provider }),
@@ -171,6 +209,10 @@ final class RustPreviewPingScheduler: ObservableObject {
             return (profile, account.scope, plan.options(for: profile.provider))
         }
         var blocked = plan.accounts.count - selected.count
+        if automatic && blocked > 0 { return .quietSkip }
+        // Persist before launch, including ambiguous results, so restart or
+        // a late refresh cannot resend during the same protected interval.
+        if !selected.isEmpty { defaults.set(clock(), forKey: lastAttemptKey) }
         var sent = 0
         var unknown = 0
         let send = self.send
@@ -181,7 +223,7 @@ final class RustPreviewPingScheduler: ObservableObject {
                 }
             }
             for await (profile, result) in group {
-                if self.plan == plan { onAccountResult?(profile, due, result) }
+                if self.plan == plan { onAccountResult?(profile, due, result, automatic) }
                 switch result {
                 case .sent: sent += 1
                 case .blocked: blocked += 1
@@ -191,7 +233,7 @@ final class RustPreviewPingScheduler: ObservableObject {
             }
         }
         if self.plan == plan {
-            message = "Last slot: \(sent) sent, \(blocked) blocked, \(unknown) unconfirmed."
+            message = "\(automatic ? "Auto-start" : "Last slot"): \(sent) sent, \(blocked) blocked, \(unknown) unconfirmed."
         }
         if unknown > 0 { return .deliveryUnknown }
         if blocked > 0 { return .blocked }

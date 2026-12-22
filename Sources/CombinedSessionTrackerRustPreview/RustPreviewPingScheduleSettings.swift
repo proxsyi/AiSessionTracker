@@ -34,6 +34,7 @@ struct RustPreviewPingScheduleSettings: View {
     @State private var codexEffort = ""
     @State private var text = RustPreviewPingScheduler.defaultMessage
     @State private var scheduleOn = false
+    @State private var autoStart = false
     private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
     private var providers: [MultiAccountProvider] { MultiAccountProvider.allCases.filter { provider in profiles.contains { $0.provider == provider } } }
 
@@ -88,6 +89,11 @@ struct RustPreviewPingScheduleSettings: View {
                             .padding(7)
                             .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
                         }
+                    }
+                    Toggle("Start sessions when available", isOn: $autoStart)
+                        .toggleStyle(.switch).controlSize(.small)
+                    if autoStart {
+                        TrackerSettingsCaption("Starts together when every scheduled account has a fresh session and the next scheduled ping is more than five hours away.")
                     }
                 }
                 .disabled(!scheduleOn)
@@ -169,7 +175,7 @@ struct RustPreviewPingScheduleSettings: View {
         }
         scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
                        claudeEffort: claudeEffort.isEmpty ? nil : claudeEffort,
-                       codexEffort: codexEffort.isEmpty ? nil : codexEffort, text: text, consent: true)
+                       codexEffort: codexEffort.isEmpty ? nil : codexEffort, text: text, autoStart: autoStart, consent: true)
     }
 
     private func restore() {
@@ -183,5 +189,6 @@ struct RustPreviewPingScheduleSettings: View {
         claudeEffort = plan.claudeEffort ?? ""
         codexEffort = plan.codexEffort ?? ""
         text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
+        autoStart = plan.autoStart ?? false
     }
 }
