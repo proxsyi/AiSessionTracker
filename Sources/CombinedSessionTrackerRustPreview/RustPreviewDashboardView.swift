@@ -306,12 +306,12 @@ private struct RustPreviewAccountDashboardRow: View {
                     Text("\(Int(min(max(percent, 0), 100).rounded()))%")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .accessibilityLabel("\(Int(min(max(percent, 0), 100).rounded()))% used")
-                    usageBar(percent: percent, window: window)
+                    usageBar(percent: percent)
                 } else {
                     Text("—  Unavailable")
                         .font(.system(size: 10))
                         .accessibilityLabel("Usage unavailable")
-                    usageBar(percent: nil, window: window)
+                    usageBar(percent: nil)
                 }
                 if let timestamp = reading?.resetsAtUnix {
                     let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
@@ -332,11 +332,10 @@ private struct RustPreviewAccountDashboardRow: View {
             .accessibilityIdentifier("rust-preview-metric-\(title.lowercased().replacingOccurrences(of: " ", with: "-") )")
     }
 
-    private func usageBar(percent: Double?, window: MultiAccountWindow) -> some View {
+    private func usageBar(percent: Double?) -> some View {
         let fraction = CGFloat(min(max(percent ?? 0, 0), 100) / 100)
-        let fill = window == .fiveHour
-            ? Color(red: 0.29, green: 0.89, blue: 0.64)
-            : Color(red: 1.00, green: 0.82, blue: 0.36)
+        // Move through green, yellow, and red without abrupt threshold jumps.
+        let fill = Color(hue: (1 - Double(fraction)) / 3, saturation: 0.78, brightness: 0.91)
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.32))

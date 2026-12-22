@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Color Claude and Codex usage bars from green through yellow to red as usage increases.
+
 - Rename the app to Ai Session Tracker while keeping existing installs, settings, and updates compatible.
 
 ## v2.0.12
