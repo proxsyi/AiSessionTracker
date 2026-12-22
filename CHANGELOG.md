@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.3
+
+- Fix the intermittent menu-bar flash on the second click. A click on the status item closes the popup once, and clicks elsewhere in the desktop still dismiss it.
+
 ## v2.0.2
 
 - Prevent one menu-bar press from both dismissing and reopening the popup, even when macOS delivers the outside-click event first.
