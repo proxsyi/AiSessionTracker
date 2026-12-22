@@ -170,7 +170,10 @@ final class RustPreviewAppModel: ObservableObject {
         wakeSupport.start()
         pingScheduler.onNextFireDateChange = { [weak self] next in self?.wakeSupport.update(next: next) }
         pingScheduler.onAccountResult = { [weak self] profile, due, result, automatic in
-            self?.notifyPingResult(profile, due: due, result: result, automatic: automatic)
+            guard let self else { return }
+            TrackerPingReceipts.append(profile: profile, due: due, result: result, automatic: automatic,
+                in: self.multiAccountStoreFile.fileURL.deletingLastPathComponent())
+            self.notifyPingResult(profile, due: due, result: result, automatic: automatic)
         }
         pingScheduler.start(profiles: { [weak self] in
             guard let self else { return [] }
