@@ -24,7 +24,7 @@ enum RustPreviewPingDispatch {
     static func send(profile: MultiAccountProfile, expected: UUID, options: RustPreviewPingScheduler.PingOptions, date: Date,
                      storage: URL, cli: String, profileDirectory: URL) async -> TrackerTerminalPingSchedule.Result {
         guard scope(for: profile) == expected,
-              Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin"
+              RustPreviewIdentity.isLiveBuild
         else { return .blocked }
         let provider = profile.provider
         let helperName = provider == .claude ? "ais-claude-cli-ping" : "ais-codex-cli-ping"

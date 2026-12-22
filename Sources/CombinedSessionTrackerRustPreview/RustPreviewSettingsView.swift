@@ -80,7 +80,7 @@ struct RustPreviewSettingsView: View {
             if menuBarSettingsOpen { menuBarSettingsOpen = false }
         }
         .background(TrackerWindowGlassBackground(clearGlass: settingsGlass).ignoresSafeArea())
-        .defaultAppStorage(Self.fixtureDefaults)
+        .defaultAppStorage(RustPreviewIdentity.isProduction ? RustPreviewIdentity.appPreferences : Self.fixtureDefaults)
         .onAppear { pingerDraft.loadOnce(from: model.pingScheduler.plan, defaults: RustPreviewIdentity.appPreferences) }
         .alert("Ping settings couldn’t be saved", isPresented: Binding(
             get: { pingSaveError != nil }, set: { if !$0 { pingSaveError = nil } }
@@ -264,7 +264,7 @@ struct RustPreviewSettingsView: View {
     }
 
     private var canRegisterLoginItem: Bool {
-        guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return false }
+        guard RustPreviewIdentity.isLiveBuild else { return false }
         let location = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath().path
         let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
         return location == "/Applications" || location == userApps

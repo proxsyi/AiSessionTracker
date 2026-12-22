@@ -13,9 +13,15 @@
 
 #ifdef TRACKER_CLI_WAKE
 #ifdef TRACKER_PREVIEW_WAKE
+#ifdef TRACKER_PRODUCTION_WAKE
+#define HELPER_VERSION "tracker-cli-wake-1"
+#define PREVIEW_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.shared-cli-ping"
+#define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerProductionWake/allowed_uid"
+#else
 #define HELPER_VERSION "preview-wake-1"
 #define PREVIEW_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.rustpreview.shared-ping"
 #define ALLOWED_UID_PATH "/Library/Application Support/SessionTrackerRustPreviewWake/allowed_uid"
+#endif
 #else
 #define HELPER_VERSION "cli-wake-2"
 #define CLAUDE_OWNER_IDENTIFIER "com.proxsyi.sessiontracker.cli.claude"

@@ -46,7 +46,7 @@ final class RustPreviewAppModel: ObservableObject {
     let settingsFeature: GPTFeatureState
     lazy var claudeSettingsFeature: GPTFeatureState = {
         // Separate preferences, with all legacy GPT provider I/O disabled.
-        let suite = "\(RustPreviewIdentity.bundleIdentifier).claude-settings"
+        let suite = "\(RustPreviewIdentity.featurePreferencesDomain).claude-settings"
         guard let defaults = UserDefaults(suiteName: suite) else {
             preconditionFailure("Unable to open isolated Claude Settings preferences.")
         }
@@ -85,7 +85,9 @@ final class RustPreviewAppModel: ObservableObject {
         let resolvedStoreFile = multiAccountStoreFile ?? Self.defaultStoreFile()
         let historyURL: URL?
         if settingsFeature == nil {
-            let url = Self.defaultHistoryFileURL()
+            let url = RustPreviewIdentity.isProduction
+                ? resolvedStoreFile.fileURL.deletingLastPathComponent().appendingPathComponent("codex-settings-history.json")
+                : Self.defaultHistoryFileURL()
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -102,7 +104,8 @@ final class RustPreviewAppModel: ObservableObject {
         self.settingsFeature = settingsFeature ?? GPTFeatureState(
             fixtureOnly: true,
             historyFileURL: historyURL,
-            sideBySideOfflineMode: true
+            sideBySideOfflineMode: true,
+            isolatedFixtureDefaults: RustPreviewIdentity.isProduction ? UserDefaults(suiteName: RustPreviewIdentity.featurePreferencesDomain + ".codex") : nil
         )
         self.allowsLiveSignIn = allowsLiveSignIn
         self.loginSessionFactory = loginSessionFactory
@@ -163,7 +166,7 @@ final class RustPreviewAppModel: ObservableObject {
     }
 
     func startPingScheduler() {
-        guard Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin" else { return }
+        guard RustPreviewIdentity.isLiveBuild else { return }
         wakeSupport.start()
         pingScheduler.onNextFireDateChange = { [weak self] next in self?.wakeSupport.update(next: next) }
         pingScheduler.onAccountResult = { [weak self] profile, due, result, automatic in

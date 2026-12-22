@@ -7,6 +7,21 @@ import Foundation
 /// constants.
 enum RustPreviewIdentity {
     static let bundleIdentifier = "com.proxsyi.sessiontracker.rustpreview"
+    static let liveDevBundleIdentifier = bundleIdentifier + ".menubardev.signin"
+    static let productionBundleIdentifier = "com.proxsyi.sessiontracker"
+
+    static var isProduction: Bool {
+#if TRACKER_PRODUCTION
+        Bundle.main.bundleIdentifier == productionBundleIdentifier
+#else
+        false
+#endif
+    }
+
+    static var isLiveBuild: Bool {
+        isProduction || Bundle.main.bundleIdentifier == liveDevBundleIdentifier
+    }
+
     static let defaultsSuiteName = "com.proxsyi.sessiontracker.rustpreview.defaults"
     /// Reserved name only. The preview never calls a Keychain API, so this
     /// service is never read or written; it exists so the isolation test can
@@ -18,8 +33,12 @@ enum RustPreviewIdentity {
 
     static var appPreferences: UserDefaults {
         let id = Bundle.main.bundleIdentifier ?? bundleIdentifier
-        let allowed = [bundleIdentifier, bundleIdentifier + ".menubardev.signin"]
+        let allowed = [bundleIdentifier, liveDevBundleIdentifier] + (isProduction ? [productionBundleIdentifier] : [])
         return UserDefaults(suiteName: (allowed.contains(id) ? id : bundleIdentifier) + ".preferences") ?? defaults()
+    }
+
+    static var featurePreferencesDomain: String {
+        isProduction ? productionBundleIdentifier + ".settings" : bundleIdentifier
     }
 
     enum IsolatedDefaultsError: Error {

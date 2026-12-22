@@ -6,36 +6,35 @@ import GPTTrackerFeature
 @MainActor
 enum RustPreviewMenuBarFixtureModel {
     static func make() -> RustPreviewAppModel {
-        // Only the explicitly opted-in development bundle can run the
-        // official Codex sign-in. Never share its registry or CLI home
-        // with the installed app or the ordinary fixture build.
+        // Live builds have distinct bundle-scoped CLI stores. Never fall
+        // back to fixture data with the public application identity.
         let liveLayout: MultiAccountStorageLayout?
-#if RUST_PREVIEW_DEVELOPMENT_WINDOW && RUST_PREVIEW_ENABLE_CODEX_SIGN_IN
-        let liveBundleID = "com.proxsyi.sessiontracker.rustpreview.menubardev.signin"
-        if Bundle.main.bundleIdentifier == liveBundleID,
-           let layout = try? MultiAccountStorageLayout(bundleIdentifier: liveBundleID) {
-            liveLayout = layout
+#if TRACKER_PRODUCTION || (RUST_PREVIEW_DEVELOPMENT_WINDOW && RUST_PREVIEW_ENABLE_CODEX_SIGN_IN)
+        if RustPreviewIdentity.isLiveBuild, let bundleID = Bundle.main.bundleIdentifier {
+            liveLayout = try? MultiAccountStorageLayout(bundleIdentifier: bundleID)
         } else {
             liveLayout = nil
         }
 #else
         liveLayout = nil
 #endif
+        let productionUnavailable = RustPreviewIdentity.isProduction && liveLayout == nil
+        let productionFallback = URL(fileURLWithPath: "/dev/null").appendingPathComponent("accounts.v1.json")
         let accountStoreFile = MultiAccountStoreFile(
-            fileURL: liveLayout?.accountRegistryURL ?? RustPreviewProjectDataDirectory.fileURL(
+            fileURL: liveLayout?.accountRegistryURL ?? (productionUnavailable ? productionFallback : RustPreviewProjectDataDirectory.fileURL(
                 named: "preview-menu-bar-accounts.json",
                 sourceFilePath: #filePath
-            )
+            ))
         )
-        if liveLayout == nil, !FileManager.default.fileExists(atPath: accountStoreFile.fileURL.path) {
+        if liveLayout == nil, !productionUnavailable, !FileManager.default.fileExists(atPath: accountStoreFile.fileURL.path) {
             try? accountStoreFile.save(sampleStore)
         }
 
         let displaySettings = RustPreviewAccountDisplaySettingsModel(
-            fileURL: liveLayout?.rootURL.appendingPathComponent("account-display-settings.json") ?? RustPreviewProjectDataDirectory.fileURL(
+            fileURL: liveLayout?.rootURL.appendingPathComponent("account-display-settings.json") ?? (productionUnavailable ? productionFallback : RustPreviewProjectDataDirectory.fileURL(
                 named: "preview-menu-bar-account-display-settings.json",
                 sourceFilePath: #filePath
-            )
+            ))
         )
         return RustPreviewAppModel(
             multiAccountStoreFile: accountStoreFile,

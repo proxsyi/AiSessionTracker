@@ -4,10 +4,16 @@ import CryptoKit
 import Foundation
 
 enum RustPreviewWakeAlarm {
+#if TRACKER_PRODUCTION
+    static let binary = "/Library/PrivilegedHelperTools/com.proxsyi.sessiontracker.production-wake"
+    static let support = "/Library/Application Support/SessionTrackerProductionWake"
+    static let version = "tracker-cli-wake-1"
+#else
     static let binary = "/Library/PrivilegedHelperTools/com.proxsyi.sessiontracker.rustpreview-wake"
     static let support = "/Library/Application Support/SessionTrackerRustPreviewWake"
-    static let channel = "shared"
     static let version = "preview-wake-1"
+#endif
+    static let channel = "shared"
 
     static func commands(nextPing: Date?, now: Date) -> [[String]] {
         var actions = [["purge", channel]]
@@ -123,7 +129,7 @@ final class RustPreviewWakeSupport: ObservableObject {
     }
 
     func install() {
-        guard !busy, Bundle.main.bundleIdentifier == "com.proxsyi.sessiontracker.rustpreview.menubardev.signin",
+        guard !busy, RustPreviewIdentity.isLiveBuild,
               let source = Bundle.main.url(forResource: "SessionTrackerPreviewWakeHelper", withExtension: nil)
         else { return }
         busy = true
