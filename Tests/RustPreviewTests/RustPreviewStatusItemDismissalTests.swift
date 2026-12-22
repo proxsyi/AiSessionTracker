@@ -11,6 +11,13 @@ final class RustPreviewStatusItemDismissalTests: XCTestCase {
             at: NSPoint(x: -749, y: 1006), panelFrame: panel, buttonFrame: button))
     }
 
+    func testAStatusActionFromTheDismissingPressDoesNotReopen() {
+        XCTAssertTrue(RustPreviewStatusItemController.sameMouseDown(20, 20))
+        XCTAssertTrue(RustPreviewStatusItemController.sameMouseDown(20.001, 20))
+        XCTAssertFalse(RustPreviewStatusItemController.sameMouseDown(20.04, 20))
+        XCTAssertFalse(RustPreviewStatusItemController.sameMouseDown(nil, 20))
+    }
+
     func testOnlyOutsideClicksDismiss() {
         let button = NSRect(x: 210, y: 900, width: 65, height: 24)
         let panel = NSRect(x: 80, y: 650, width: 360, height: 245)

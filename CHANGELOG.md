@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.2
+
+- Prevent one menu-bar press from both dismissing and reopening the popup, even when macOS delivers the outside-click event first.
+
 ## v2.0.1
 
 - Clicking the Session Tracker menu-bar item a second time now closes its popup instead of flashing it back open. Clicking outside still dismisses it.

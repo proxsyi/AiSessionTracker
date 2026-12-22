@@ -31,6 +31,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
     private var observers = Set<AnyCancellable>()
     private var monitors: [Any] = []
     private var dismissGeneration = UUID()
+    private var lastOutsideMouseDown: TimeInterval?
     private var resizeTask: Task<Void, Never>?
     private weak var model: RustPreviewAppModel?
     private var anchor: NSPoint?
@@ -44,6 +45,9 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         statusItem = item
         item.button?.target = self
         item.button?.action = #selector(didPressStatusItem)
+        // Toggle on the same down event observed by the dismissal monitors,
+        // not on the later mouse-up (which can reopen an already closed panel).
+        item.button?.sendAction(on: .leftMouseDown)
         item.button?.imagePosition = .imageOnly
 
         let panel = RustPreviewAnchoredPanel(
@@ -98,7 +102,12 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         return true
     }
 
-    @objc private func didPressStatusItem() { toggle() }
+    @objc private func didPressStatusItem() {
+        let event = NSApp.currentEvent
+        if event?.type == .leftMouseDown,
+           Self.sameMouseDown(event?.timestamp, lastOutsideMouseDown) { return }
+        toggle()
+    }
 
     func toggle() {
         guard let panel, let button = statusItem?.button, let window = button.window else { return }
@@ -130,7 +139,7 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
         if let token = NSEvent.addLocalMonitorForEvents(matching: buttons, handler: { [weak self] event in
             if let self, event.window !== self.panel, event.window !== self.statusItem?.button?.window {
                 let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
-                self.dismissIfOutside(at: point, generation: generation)
+                self.dismissIfOutside(at: point, timestamp: event.timestamp, generation: generation)
             }
             return event
         }) { monitors.append(token) }
@@ -138,19 +147,32 @@ final class RustPreviewStatusItemController: NSObject, ObservableObject {
             // Global mouse events have no associated window: the point is
             // already in AppKit screen coordinates. Capture it before hopping.
             let point = event.locationInWindow
-            Task { @MainActor in self?.dismissIfOutside(at: point, generation: generation) }
+            let timestamp = event.timestamp
+            Task { @MainActor in self?.dismissIfOutside(at: point, timestamp: timestamp, generation: generation) }
         }) { monitors.append(token) }
     }
 
-    private func dismissIfOutside(at point: NSPoint, generation: UUID) {
+    private func dismissIfOutside(at point: NSPoint, timestamp: TimeInterval, generation: UUID) {
         guard generation == dismissGeneration, let panel, panel.isVisible else { return }
         let buttonFrame = statusItem?.button.flatMap { button in
             button.window?.convertToScreen(button.convert(button.bounds, to: nil))
         }
-        // Some status-item clicks arrive without the button's NSWindow,
-        // including via the global monitor. Leave those to the button's
-        // action on mouse-up instead of closing and then reopening the panel.
-        if Self.shouldDismiss(at: point, panelFrame: panel.frame, buttonFrame: buttonFrame) { close() }
+        // Some status-item clicks arrive without the button's NSWindow.
+        // The geometry check is the usual fast path. If an outside event
+        // wins the race anyway, remember that press so the status action
+        // cannot undo its dismissal. A new physical press toggles normally.
+        if Self.shouldDismiss(at: point, panelFrame: panel.frame, buttonFrame: buttonFrame) {
+            lastOutsideMouseDown = timestamp
+            close()
+        }
+    }
+
+    nonisolated static func sameMouseDown(_ actionTime: TimeInterval?, _ dismissalTime: TimeInterval?) -> Bool {
+        guard let actionTime, let dismissalTime else { return false }
+        // AppKit monitor and target/action can wrap the hardware event in
+        // separate NSEvent objects. Tolerate timestamp rounding, not a
+        // second real click. Do not use a click cooldown.
+        return abs(actionTime - dismissalTime) < 0.002
     }
 
     nonisolated static func shouldDismiss(at point: NSPoint, panelFrame: NSRect, buttonFrame: NSRect?) -> Bool {
