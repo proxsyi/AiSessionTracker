@@ -224,7 +224,11 @@ struct RustPreviewSettingsView: View {
             }
         }
         let saved = model.pingScheduler.plan?.accounts ?? []
-        return current.count != saved.count || current.contains { !saved.contains($0) }
+        if current.count != saved.count || current.contains(where: { !saved.contains($0) }) { return true }
+        return MultiAccountProvider.allCases.contains { provider in
+            guard pingerDraft.stacking(for: provider).enabled else { return false }
+            return current.filter { $0.provider == provider.rawValue } != saved.filter { $0.provider == provider.rawValue }
+        }
     }
 
     private func appearanceFeature(_ provider: MultiAccountProvider) -> GPTFeatureState {
@@ -268,6 +272,10 @@ struct RustPreviewSettingsView: View {
 
     private func savePingSettings() -> Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return true }
+        guard pingerDraft.stackingValid else {
+            pingSaveError = "Enter 1 to 1,439 minutes between stacked accounts."
+            return false
+        }
         if pingerDraft.scheduleOn && model.pingScheduler.hasSignedInAccounts && TrackerProductionHandoff.olderPingerRunning {
             pingSaveError = "Quit Session Tracker Rust Dev or the older CLI candidate before enabling pings here."
             return false

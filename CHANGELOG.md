@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add optional Stacked Pings for Claude and Codex. Space signed-in accounts out after each daily start time, with separate spacing for each provider.
+
 ## v2.0.6
 
 - Commit account name edits with the main Settings Save button, or discard them with Cancel.

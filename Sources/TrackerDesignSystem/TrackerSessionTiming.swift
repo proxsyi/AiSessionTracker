@@ -16,11 +16,13 @@ public enum TrackerSessionTiming {
         return now.timeIntervalSince(lastSuccess) >= 60
     }
 
-    public static func nextScheduledDate(after now: Date, slots: [TrackerScheduleTime], calendar: Calendar = .autoupdatingCurrent) -> Date? {
+    public static func nextScheduledDate(after now: Date, slots: [TrackerScheduleTime],
+                                         calendar: Calendar = .autoupdatingCurrent,
+                                         matchingPolicy: Calendar.MatchingPolicy = .nextTime) -> Date? {
         slots.filter { (0...23).contains($0.hour) && (0...59).contains($0.minute) }
             .compactMap { slot in
                 calendar.nextDate(after: now, matching: DateComponents(hour: slot.hour, minute: slot.minute, second: 0),
-                    matchingPolicy: .nextTime, repeatedTimePolicy: .first)
+                    matchingPolicy: matchingPolicy, repeatedTimePolicy: .first)
             }.min()
     }
 
@@ -46,12 +48,15 @@ public final class TrackerDailyScheduler {
     private let timer = TrackerInvalidatingTimer()
     private let clock: () -> Date
     private let calendar: Calendar
+    private let matchingPolicy: Calendar.MatchingPolicy
     private var slots: [TrackerScheduleTime] = []
     private(set) var generation = 0
 
-    public init(clock: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent) {
+    public init(clock: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent,
+                matchingPolicy: Calendar.MatchingPolicy = .nextTime) {
         self.clock = clock
         self.calendar = calendar
+        self.matchingPolicy = matchingPolicy
     }
 
     public func schedule(slots: [TrackerScheduleTime]) {
@@ -60,7 +65,7 @@ public final class TrackerDailyScheduler {
         timer.timer?.invalidate()
         timer.timer = nil
         let now = clock()
-        nextFireDate = TrackerSessionTiming.nextScheduledDate(after: now, slots: slots, calendar: calendar)
+        nextFireDate = TrackerSessionTiming.nextScheduledDate(after: now, slots: slots, calendar: calendar, matchingPolicy: matchingPolicy)
         onNextFireDateChange?(nextFireDate)
         guard let nextFireDate else { return }
         let expectedGeneration = generation

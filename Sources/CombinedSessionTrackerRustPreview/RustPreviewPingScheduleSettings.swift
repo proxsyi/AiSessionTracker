@@ -93,6 +93,12 @@ final class RustPreviewPingerDraft: ObservableObject {
     @Published var text = RustPreviewPingScheduler.defaultMessage
     @Published var scheduleOn = true
     @Published var autoStart = false
+    @Published var claudeStacking = RustPreviewPingScheduler.Stacking()
+    @Published var codexStacking = RustPreviewPingScheduler.Stacking()
+
+    func stacking(for provider: MultiAccountProvider) -> RustPreviewPingScheduler.Stacking {
+        provider == .claude ? claudeStacking : codexStacking
+    }
     private var loaded = false
     private static let scheduleEnabledKey = "tracker-ping-schedule-enabled"
     private static let inactiveKey = "rust-preview-inactive-ping-settings-v1"
@@ -105,18 +111,26 @@ final class RustPreviewPingerDraft: ObservableObject {
         let codexEffort: String
         let text: String
         let autoStart: Bool
+        let claudeStacking: RustPreviewPingScheduler.Stacking?
+        let codexStacking: RustPreviewPingScheduler.Stacking?
     }
 
     private var baseline: InactiveSettings?
     private var baselineEnabled = true
 
-    private var snapshot: InactiveSettings {
-        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
+    var dailySlots: [RustPreviewPingScheduler.Slot] {
+        times.map { time in
             let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
             return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
         }
-        return .init(slots: slots, claudeModel: claudeModel, codexModel: codexModel, claudeEffort: claudeEffort,
-                     codexEffort: codexEffort, text: text, autoStart: autoStart)
+    }
+
+    var stackingValid: Bool { claudeStacking.valid && codexStacking.valid }
+
+    private var snapshot: InactiveSettings {
+        .init(slots: dailySlots, claudeModel: claudeModel, codexModel: codexModel, claudeEffort: claudeEffort,
+              codexEffort: codexEffort, text: text, autoStart: autoStart,
+              claudeStacking: claudeStacking, codexStacking: codexStacking)
     }
 
     var hasChanges: Bool { baseline.map { $0 != snapshot || baselineEnabled != scheduleOn } ?? false }
@@ -139,6 +153,8 @@ final class RustPreviewPingerDraft: ObservableObject {
         claudeModel = ""; codexModel = ""; claudeEffort = ""; codexEffort = ""
         text = RustPreviewPingScheduler.defaultMessage
         autoStart = false
+        claudeStacking = .init()
+        codexStacking = .init()
         guard let plan else {
             scheduleOn = defaults.object(forKey: Self.scheduleEnabledKey) as? Bool ?? (defaults.data(forKey: Self.inactiveKey) == nil)
             if let data = defaults.data(forKey: Self.inactiveKey),
@@ -150,6 +166,8 @@ final class RustPreviewPingerDraft: ObservableObject {
                 codexEffort = saved.codexEffort
                 text = saved.text
                 autoStart = saved.autoStart
+                claudeStacking = saved.claudeStacking.flatMap { $0.valid ? $0 : nil } ?? .init()
+                codexStacking = saved.codexStacking.flatMap { $0.valid ? $0 : nil } ?? .init()
             }
             return
         }
@@ -161,11 +179,14 @@ final class RustPreviewPingerDraft: ObservableObject {
         codexEffort = plan.codexEffort ?? ""
         text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
         autoStart = plan.autoStart ?? false
+        claudeStacking = plan.stacking(for: .claude)
+        codexStacking = plan.stacking(for: .codex)
     }
 
     @discardableResult
     func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
-        let slots = snapshot.slots
+        guard stackingValid else { return false }
+        let slots = dailySlots
         func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
             guard let entry = models[provider]?.first(where: { $0.id == modelID }) else {
                 return preferred.isEmpty ? nil : preferred
@@ -176,7 +197,8 @@ final class RustPreviewPingerDraft: ObservableObject {
         let codex = effortToSave(provider: .codex, modelID: codexModel, preferred: codexEffort)
         if !scheduleOn || !scheduler.hasSignedInAccounts {
             let snapshot = InactiveSettings(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
-                claudeEffort: claude ?? "", codexEffort: codex ?? "", text: text, autoStart: autoStart)
+                claudeEffort: claude ?? "", codexEffort: codex ?? "", text: text, autoStart: autoStart,
+                claudeStacking: claudeStacking, codexStacking: codexStacking)
             guard let data = try? JSONEncoder().encode(snapshot) else { return false }
             defaults.set(data, forKey: Self.inactiveKey)
             defaults.set(scheduleOn, forKey: Self.scheduleEnabledKey)
@@ -185,7 +207,7 @@ final class RustPreviewPingerDraft: ObservableObject {
         }
         guard scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
                              claudeEffort: claude, codexEffort: codex, text: text,
-                             autoStart: autoStart, consent: true) else { return false }
+                             autoStart: autoStart, claudeStacking: claudeStacking, codexStacking: codexStacking, consent: true) else { return false }
         defaults.removeObject(forKey: Self.inactiveKey)
         defaults.set(true, forKey: Self.scheduleEnabledKey)
         return true
@@ -202,6 +224,15 @@ struct RustPreviewPingScheduleSettings: View {
     @State private var attemptedCatalogRefresh = false
     private var profiles: [MultiAccountProfile] { model.multiAccountStore.profiles.filter { $0.authState == .signedIn } }
     private var providerProfiles: [MultiAccountProfile] { profiles.filter { $0.provider == provider } }
+    private var stacking: Binding<RustPreviewPingScheduler.Stacking> {
+        provider == .claude ? $draft.claudeStacking : $draft.codexStacking
+    }
+    private var stacksMultipleAccounts: Bool {
+        MultiAccountProvider.allCases.contains { candidate in
+            draft.stacking(for: candidate).enabled &&
+                profiles.filter { $0.provider == candidate && RustPreviewPingDispatch.scope(for: $0) != nil }.count > 1
+        }
+    }
 
     private var accent: Color { provider == .claude ? .orange : .mint }
     private var providerIcon: String { provider == .claude ? "sparkle" : "chevron.left.forwardslash.chevron.right" }
@@ -282,9 +313,7 @@ struct RustPreviewPingScheduleSettings: View {
                 Spacer()
                 Toggle("Schedule pings", isOn: $draft.scheduleOn).toggleStyle(.switch).controlSize(.small)
             }
-            Text("All signed-in accounts run at the same times.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            TrackerSettingsCaption("Daily start times are shared across Claude and Codex.")
 
             VStack(alignment: .leading, spacing: 9) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -310,9 +339,15 @@ struct RustPreviewPingScheduleSettings: View {
                         .trackerGlassPanel(cornerRadius: 8, clearGlass: clearGlass)
                     }
                 }
+                Divider()
+                stackingControls
+                Divider()
                 Toggle("Start sessions when available", isOn: $draft.autoStart)
                     .toggleStyle(.switch).controlSize(.small)
-                if draft.autoStart {
+                    .disabled(stacksMultipleAccounts)
+                if stacksMultipleAccounts {
+                    TrackerSettingsCaption("Auto-start pauses while stacking multiple accounts, so it can’t send them all together.")
+                } else if draft.autoStart {
                     TrackerSettingsCaption("Waits until every account has a fresh session and the next scheduled ping is more than five hours away.")
                 }
             }
@@ -321,8 +356,8 @@ struct RustPreviewPingScheduleSettings: View {
 
             Divider()
             HStack {
-                if let next = scheduler.next {
-                    Label("Next: \(next.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
+                if let event = scheduler.nextEvent(for: provider) {
+                    Label(nextPingDescription(event.date, accounts: event.accounts), systemImage: "clock")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(draft.scheduleOn ? "Sign in, choose a model, and save to start pings." : "Schedule off")
@@ -337,6 +372,64 @@ struct RustPreviewPingScheduleSettings: View {
         }
         .padding(11)
         .trackerGlassPanel(cornerRadius: 12, clearGlass: clearGlass)
+    }
+
+    private var stackingControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Stacked Pings", isOn: stacking.enabled)
+                .toggleStyle(.switch).controlSize(.small)
+                .accessibilityIdentifier("tracker-ping-stacking-\(provider.rawValue)")
+            TrackerSettingsCaption(stacking.wrappedValue.enabled
+                ? "Stagger signed-in \(provider.displayName) accounts in the order shown below."
+                : "\(provider.displayName) accounts ping together at each daily start time.")
+            if stacking.wrappedValue.enabled {
+                HStack {
+                    Text("Minutes between accounts").font(.caption)
+                    Spacer()
+                    TextField("Minutes between accounts", value: stacking.spacingMinutes, format: .number)
+                        .labelsHidden().multilineTextAlignment(.trailing).frame(width: 62)
+                        .accessibilityIdentifier("tracker-ping-stacking-minutes-\(provider.rawValue)")
+                }
+                if !stacking.wrappedValue.valid {
+                    TrackerSettingsCaption("Enter a whole number from 1 to 1,439.")
+                } else if let example = stackingExample {
+                    TrackerSettingsCaption("First start: \(example)")
+                }
+            }
+        }
+    }
+
+    private var stackingExample: String? {
+        let eligibleCount = providerProfiles.filter { RustPreviewPingDispatch.scope(for: $0) != nil }.count
+        guard eligibleCount >= 2,
+              let first = draft.dailySlots.filter(\.valid).min(by: { $0.minutesSinceMidnight < $1.minutesSinceMidnight })
+        else { return nil }
+        // A fixed reference avoids a preview jumping on a daylight-saving day.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let format = DateFormatter()
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        format.timeStyle = .short
+        let shown = (0..<min(eligibleCount, 4)).map { index -> String in
+            let absolute = first.minutesSinceMidnight + stacking.wrappedValue.offset(for: index)
+            let day = absolute / 1440
+            let time = format.string(from: Date(timeIntervalSince1970: TimeInterval(absolute * 60)))
+            return day == 0 ? time : "\(time) (+\(day)d)"
+        }.joined(separator: " → ")
+        return shown + (eligibleCount > 4 ? " …" : "")
+    }
+
+    private func nextPingDescription(_ date: Date, accounts: [RustPreviewPingScheduler.Account]) -> String {
+        let today = Calendar.autoupdatingCurrent.isDateInToday(date)
+        let time = date.formatted(date: today ? .omitted : .abbreviated, time: .shortened)
+        if accounts.count == 1, let account = accounts.first,
+           let current = providerProfiles.first(where: {
+               $0.id == account.id && RustPreviewPingDispatch.scope(for: $0) == account.scope
+           }) {
+            return "Next ping: \(time) · \(current.label)"
+        }
+        return "Next ping: \(time)"
     }
 
     private func modelFields(selected: Binding<String>, effort: Binding<String>) -> some View {
