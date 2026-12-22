@@ -140,6 +140,7 @@ struct SettingsView: View {
     let previewShortcut: Binding<Bool>?
     let previewRefresh: (() -> Void)?
     let previewRefreshing: Bool
+    let previewSave: (() -> Bool)?
     private var accent: Color { terminalProvider?.accent ?? GPTTheme.accent }
     private var terminalMode: Bool { terminalGeneral != nil }
     @AppStorage(TrackerTerminalPreferences.codexAlerts) private var terminalAlerts = false
@@ -194,6 +195,7 @@ struct SettingsView: View {
         previewShortcut: Binding<Bool>? = nil,
         previewRefresh: (() -> Void)? = nil,
         previewRefreshing: Bool = false,
+        previewSave: (() -> Bool)? = nil,
         codexDeviceLoginCoordinator: CodexDeviceCodeLoginCoordinator? = nil
     ) {
         self.topLeadingInset = topLeadingInset
@@ -219,6 +221,7 @@ struct SettingsView: View {
         self.previewShortcut = previewShortcut
         self.previewRefresh = previewRefresh
         self.previewRefreshing = previewRefreshing
+        self.previewSave = previewSave
         _codexDeviceLoginCoordinator = StateObject(
             wrappedValue: codexDeviceLoginCoordinator ?? .production(loginAllowed: codexDeviceLoginAllowed)
         )
@@ -744,7 +747,10 @@ struct SettingsView: View {
             saveDisabled: !terminalMode && combinedMode && settingsScope == .codex && CodexSessionPinger.validationMessage(for: codexDraft.slots) != nil,
             onTest: runConnectionTest,
             onCancel: { discardChanges = true; closeSettings() },
-            onSave: { save() }
+            onSave: {
+                guard previewSave?() ?? true else { return }
+                save()
+            }
         ) {
             if let connectionTestResult {
                 Text(connectionTestResult)

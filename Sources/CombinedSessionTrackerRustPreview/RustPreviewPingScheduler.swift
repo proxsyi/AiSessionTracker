@@ -143,7 +143,7 @@ final class RustPreviewPingScheduler: ObservableObject {
         }
         defaults.set(data, forKey: key)
         apply(choice)
-        message = "Scheduled \(accounts.count) \(accounts.count == 1 ? "account" : "accounts")."
+        message = nil
         return true
     }
 

@@ -94,6 +94,17 @@ final class RustPreviewPingerDraft: ObservableObject {
     @Published var scheduleOn = false
     @Published var autoStart = false
     private var loaded = false
+    private static let inactiveKey = "rust-preview-inactive-ping-settings-v1"
+
+    private struct InactiveSettings: Codable {
+        let slots: [RustPreviewPingScheduler.Slot]
+        let claudeModel: String
+        let codexModel: String
+        let claudeEffort: String
+        let codexEffort: String
+        let text: String
+        let autoStart: Bool
+    }
 
     private static func makeTimes(from slots: [RustPreviewPingScheduler.Slot]) -> [Time] {
         let now = Date()
@@ -103,10 +114,22 @@ final class RustPreviewPingerDraft: ObservableObject {
         }
     }
 
-    func loadOnce(from plan: RustPreviewPingScheduler.Plan?) {
+    func loadOnce(from plan: RustPreviewPingScheduler.Plan?, defaults: UserDefaults) {
         guard !loaded else { return }
         loaded = true
-        guard let plan else { return }
+        guard let plan else {
+            if let data = defaults.data(forKey: Self.inactiveKey),
+               let saved = try? JSONDecoder().decode(InactiveSettings.self, from: data) {
+                if !saved.slots.isEmpty { times = Self.makeTimes(from: saved.slots) }
+                claudeModel = saved.claudeModel
+                codexModel = saved.codexModel
+                claudeEffort = saved.claudeEffort
+                codexEffort = saved.codexEffort
+                text = saved.text
+                autoStart = saved.autoStart
+            }
+            return
+        }
         scheduleOn = true
         times = Self.makeTimes(from: plan.slots)
         claudeModel = plan.claudeModel
@@ -115,6 +138,35 @@ final class RustPreviewPingerDraft: ObservableObject {
         codexEffort = plan.codexEffort ?? ""
         text = plan.pingText ?? RustPreviewPingScheduler.defaultMessage
         autoStart = plan.autoStart ?? false
+    }
+
+    @discardableResult
+    func save(to scheduler: RustPreviewPingScheduler, models: [MultiAccountProvider: [RustPreviewPingModel]], defaults: UserDefaults) -> Bool {
+        let slots = times.map { time -> RustPreviewPingScheduler.Slot in
+            let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
+            return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
+        }
+        func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
+            guard let entry = models[provider]?.first(where: { $0.id == modelID }) else {
+                return preferred.isEmpty ? nil : preferred
+            }
+            return entry.resolvedEffort(preferred, for: provider)
+        }
+        let claude = effortToSave(provider: .claude, modelID: claudeModel, preferred: claudeEffort)
+        let codex = effortToSave(provider: .codex, modelID: codexModel, preferred: codexEffort)
+        if !scheduleOn {
+            let snapshot = InactiveSettings(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
+                claudeEffort: claude ?? "", codexEffort: codex ?? "", text: text, autoStart: autoStart)
+            guard let data = try? JSONEncoder().encode(snapshot) else { return false }
+            defaults.set(data, forKey: Self.inactiveKey)
+            if scheduler.plan != nil { scheduler.stop() }
+            return true
+        }
+        guard scheduler.save(slots: slots, claudeModel: claudeModel, codexModel: codexModel,
+                             claudeEffort: claude, codexEffort: codex, text: text,
+                             autoStart: autoStart, consent: true) else { return false }
+        defaults.removeObject(forKey: Self.inactiveKey)
+        return true
     }
 }
 
@@ -166,7 +218,6 @@ struct RustPreviewPingScheduleSettings: View {
             schedulePanel
         }
         .accessibilityIdentifier("rust-preview-shared-ping-settings")
-        .onAppear { draft.loadOnce(from: scheduler.plan) }
         .onChange(of: providerProfiles.map(\.id)) { _ in attemptedCatalogRefresh = false }
         .task(id: providerProfiles.map(\.id).joined(separator: "|") + ":" + String(model.isRefreshingUsage)) {
             guard !attemptedCatalogRefresh, !model.isRefreshingUsage, !providerProfiles.isEmpty,
@@ -255,9 +306,6 @@ struct RustPreviewPingScheduleSettings: View {
                     Text("No saved schedule").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Save ping settings", action: save)
-                    .trackerPrimaryButton(accent: accent)
-                    .disabled(draft.scheduleOn ? (profiles.isEmpty || missingModel) : scheduler.plan == nil)
             }
             if draft.scheduleOn && missingModel && !profiles.isEmpty {
                 TrackerSettingsCaption("Choose a model on each connected provider’s tab before saving.")
@@ -318,21 +366,4 @@ struct RustPreviewPingScheduleSettings: View {
         draft.times.append(.init(date: value))
     }
 
-    private func save() {
-        if !draft.scheduleOn { scheduler.stop(); return }
-        let slots = draft.times.map { time -> RustPreviewPingScheduler.Slot in
-            let fields = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: time.date)
-            return .init(hour: fields.hour ?? -1, minute: fields.minute ?? -1)
-        }
-        func effortToSave(provider: MultiAccountProvider, modelID: String, preferred: String) -> String? {
-            guard let entry = model.pingModels[provider]?.first(where: { $0.id == modelID }) else {
-                return preferred.isEmpty ? nil : preferred
-            }
-            return entry.resolvedEffort(preferred, for: provider)
-        }
-        scheduler.save(slots: slots, claudeModel: draft.claudeModel, codexModel: draft.codexModel,
-                       claudeEffort: effortToSave(provider: .claude, modelID: draft.claudeModel, preferred: draft.claudeEffort),
-                       codexEffort: effortToSave(provider: .codex, modelID: draft.codexModel, preferred: draft.codexEffort), text: draft.text,
-                       autoStart: draft.autoStart, consent: true)
-    }
 }

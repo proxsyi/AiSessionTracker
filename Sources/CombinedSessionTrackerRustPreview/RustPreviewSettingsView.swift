@@ -13,6 +13,7 @@ struct RustPreviewSettingsView: View {
     @State private var selectedTab: TrackerSettingsTab = .general
     @State private var selectedSection: Section = .claude
     @State private var menuBarSettingsOpen = false
+    @State private var pingSaveError: String?
 
     @AppStorage("menuIcon", store: RustPreviewIdentity.appPreferences) private var menuIcon = true
     @AppStorage("menuClaude", store: RustPreviewIdentity.appPreferences) private var menuClaude = true
@@ -80,6 +81,14 @@ struct RustPreviewSettingsView: View {
         }
         .background(TrackerWindowGlassBackground(clearGlass: settingsGlass).ignoresSafeArea())
         .defaultAppStorage(Self.fixtureDefaults)
+        .onAppear { pingerDraft.loadOnce(from: model.pingScheduler.plan, defaults: RustPreviewIdentity.appPreferences) }
+        .alert("Ping settings couldn’t be saved", isPresented: Binding(
+            get: { pingSaveError != nil }, set: { if !$0 { pingSaveError = nil } }
+        )) {
+            Button("OK", role: .cancel) { pingSaveError = nil }
+        } message: {
+            Text(pingSaveError ?? "")
+        }
         .onDisappear {
             model.cancelCodexLogin()
             model.cancelClaudeLogin()
@@ -177,9 +186,19 @@ struct RustPreviewSettingsView: View {
             previewUsage: (sharedDisplay(provider, \.showSession), sharedDisplay(provider, \.showWeekly)),
             previewShortcut: previewPreference("commandIShortcutEnabled", default: true),
             previewRefresh: { Task { await model.refreshProfileUsage() } },
-            previewRefreshing: model.isRefreshingUsage
+            previewRefreshing: model.isRefreshingUsage,
+            previewSave: savePingSettings
         )
         .id(provider)
+    }
+
+    private func savePingSettings() -> Bool {
+        guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return true }
+        guard pingerDraft.save(to: model.pingScheduler, models: model.pingModels, defaults: RustPreviewIdentity.appPreferences) else {
+            pingSaveError = model.pingScheduler.message ?? "Check the models, ping message, and daily times."
+            return false
+        }
+        return true
     }
 
     private func previewPreference(_ key: String, default fallback: Bool = false) -> Binding<Bool> {
@@ -232,7 +251,7 @@ struct RustPreviewSettingsView: View {
                                   testDisabled: model.isRefreshingUsage,
                                   onTest: { Task { await model.refreshProfileUsage() } },
                                   onCancel: { RustPreviewSettingsWindow.shared.close() },
-                                  onSave: { RustPreviewSettingsWindow.shared.close() }) { EmptyView() }
+                                  onSave: { if savePingSettings() { RustPreviewSettingsWindow.shared.close() } }) { EmptyView() }
         }
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status
