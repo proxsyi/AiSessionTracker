@@ -376,6 +376,6 @@ private struct RustPreviewAccountDashboardRow: View {
 
     private var possibleTiming: Text {
         guard let nextPossible else { return Text("Unavailable") }
-        return nextPossible <= Date() ? Text("Available now") : Text(nextPossible, style: .relative)
+        return nextPossible <= Date() ? Text("Now") : Text(nextPossible, style: .relative)
     }
 }
