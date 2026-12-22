@@ -8,6 +8,12 @@ final class RustPreviewSettingsWindow: NSObject, NSWindowDelegate {
 
     private var controller: NSWindowController?
 
+    /// Compare actual event ownership, never the title or screen bounds.
+    func owns(_ window: NSWindow?) -> Bool {
+        guard let settings = controller?.window else { return false }
+        return window === settings
+    }
+
     func close() { controller?.window?.close() }
 
     func windowWillClose(_ notification: Notification) { controller = nil }

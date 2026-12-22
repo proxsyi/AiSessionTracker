@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the menu-bar popup open while you interact with Session Tracker Settings.
 - Show a countdown for the next scheduled ping, using the same format as the next possible session.
 
 ## v2.0.11
