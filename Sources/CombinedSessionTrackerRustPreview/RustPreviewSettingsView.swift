@@ -17,20 +17,21 @@ struct RustPreviewSettingsView: View {
     @State private var pingSaveError: String?
     @State private var appearanceDrafts: [MultiAccountProvider: GPTTerminalAppearanceDraft] = [:]
 
-    @AppStorage("menuIcon", store: RustPreviewIdentity.appPreferences) private var menuIcon = true
-    @AppStorage("menuClaude", store: RustPreviewIdentity.appPreferences) private var menuClaude = true
-    @AppStorage("menuCodex", store: RustPreviewIdentity.appPreferences) private var menuCodex = true
-    @AppStorage("menuClaudeWindow", store: RustPreviewIdentity.appPreferences) private var menuClaudeWindow = "session"
-    @AppStorage("menuCodexWindow", store: RustPreviewIdentity.appPreferences) private var menuCodexWindow = "session"
-    @AppStorage("menuClaudeProfile", store: RustPreviewIdentity.appPreferences) private var menuClaudeProfile = ""
-    @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var menuCodexProfile = ""
-    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuClaudeWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
-    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
+    @StateObject private var preferences = RustPreviewSettingsPreferencesDraft()
+    @StateObject private var displayDraft: RustPreviewAccountDisplaySettingsModel
+    @State private var loginItemDraft: Bool?
+    @State private var wakeDraft: Bool?
+
+    private var menuIcon: Binding<Bool> { previewPreference("menuIcon", default: true) }
+    private var menuClaude: Binding<Bool> { previewPreference("menuClaude", default: true) }
+    private var menuCodex: Binding<Bool> { previewPreference("menuCodex", default: true) }
+
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
     @State private var loginItemError: String?
 
     init(model: RustPreviewAppModel, accountNameEdits: TrackerAccountNameEdits? = nil) {
         self.model = model
+        _displayDraft = StateObject(wrappedValue: model.accountDisplaySettings.makeDraft())
         _accountNameEdits = StateObject(wrappedValue: accountNameEdits ?? TrackerAccountNameEdits())
     }
 
@@ -101,6 +102,7 @@ struct RustPreviewSettingsView: View {
         }
         .onDisappear {
             pingerDraft.reset()
+            preferences.reset()
             appearanceDrafts.removeAll()
             accountNameEdits.reset()
             model.cancelCodexLogin()
@@ -193,7 +195,7 @@ struct RustPreviewSettingsView: View {
                 AnyView(RustPreviewPingScheduleSettings(model: model, scheduler: model.pingScheduler,
                     draft: pingerDraft, provider: provider, clearGlass: settingsGlass)) : nil,
             previewAlerts: AnyView(RustPreviewAlertSettings(model: model, provider: provider,
-                accent: isClaude ? Section.claude.accent : Section.codex.accent, clearGlass: settingsGlass)),
+                accent: isClaude ? Section.claude.accent : Section.codex.accent, clearGlass: settingsGlass, preferences: preferences)),
             terminalProvider: adapter,
             previewNextSession: sharedDisplay(provider, \.showNextSession),
             previewUsage: (sharedDisplay(provider, \.showSession), sharedDisplay(provider, \.showWeekly)),
@@ -202,12 +204,16 @@ struct RustPreviewSettingsView: View {
             previewRefreshing: model.isRefreshingUsage,
             previewSave: saveSettings,
             previewHasChanges: hasChanges,
-            previewAppearance: appearanceBinding(provider)
+            previewAppearance: appearanceBinding(provider),
+            previewHistory: previewPreference(TrackerTerminalPreferences.codexHistory)
         )
         .id(provider)
     }
 
-    private var hasChanges: Bool { pingerNeedsSave || !appearanceDrafts.isEmpty || !accountNameEdits.changed.isEmpty }
+    private var hasChanges: Bool {
+        pingerNeedsSave || !appearanceDrafts.isEmpty || accountNameEdits.hasChanges ||
+            preferences.hasChanges || displayDraft.hasChanges || loginItemDraft != nil || wakeDraft != nil
+    }
 
     private func accountName(_ profile: MultiAccountProfile) -> Binding<String> {
         Binding { accountNameEdits.text(for: profile) }
@@ -233,24 +239,37 @@ struct RustPreviewSettingsView: View {
 
     private func saveSettings() -> Bool {
         do {
-            let names = accountNameEdits.changed
-            var renamed: MultiAccountStore?
-            if !names.isEmpty {
+            let removed = accountNameEdits.removedIDs
+            var editedStore: MultiAccountStore?
+            if accountNameEdits.hasChanges {
                 let file = model.multiAccountStoreFile
                 try file.validateExistingRegistryBeforeReplacement()
-                renamed = try TrackerAccountNameDraft.applying(names, to: file.load())
+                editedStore = try accountNameEdits.applying(to: file.load())
             }
-            guard !pingerNeedsSave || savePingSettings() else { return false }
-            if let renamed {
-                try model.multiAccountStoreFile.save(renamed)
-                model.multiAccountStore = renamed
+            if wakeDraft != nil && (!model.wakeSupport.installed || model.wakeSupport.testTarget != nil) {
+                pingSaveError = "Finish the wake test or install Wake Support before saving."
+                return false
+            }
+            guard !pingerNeedsSave || savePingSettings(profiles: editedStore?.profiles) else { return false }
+            if let loginItemDraft { try TrackerLoginItem.setEnabled(loginItemDraft) }
+            if let editedStore {
+                try model.multiAccountStoreFile.save(editedStore)
+                model.multiAccountStore = editedStore
+                for id in removed { displayDraft.removeProfile(id) }
                 accountNameEdits.reset()
             }
         } catch {
             pingSaveError = (error as? TrackerAccountNameDraft.SaveError)?.errorDescription
-                ?? "Couldn’t update the account names on this Mac. Try again."
+                ?? "Couldn’t apply one of the changes on this Mac. Review the settings and try again."
             return false
         }
+        guard model.accountDisplaySettings.saveDraft(displayDraft) else {
+            pingSaveError = "Account display settings could not be saved."
+            return false
+        }
+        preferences.commit(to: RustPreviewIdentity.appPreferences)
+        if let wakeDraft { model.wakeSupport.setEnabled(wakeDraft) }
+        model.objectWillChange.send()
         for (provider, appearance) in appearanceDrafts {
             appearanceFeature(provider).terminalAppearance = appearance
         }
@@ -258,7 +277,7 @@ struct RustPreviewSettingsView: View {
         return true
     }
 
-    private func savePingSettings() -> Bool {
+    private func savePingSettings(profiles: [MultiAccountProfile]?) -> Bool {
         guard model.allowsLiveSignIn || model.allowsClaudeSignIn else { return true }
         guard pingerDraft.stackingValid else {
             pingSaveError = "Enter 1 to 1,439 minutes between stacked accounts."
@@ -268,7 +287,7 @@ struct RustPreviewSettingsView: View {
             pingSaveError = "Quit Session Tracker Rust Dev or the older CLI candidate before enabling pings here."
             return false
         }
-        guard pingerDraft.save(to: model.pingScheduler, models: model.pingModels, defaults: RustPreviewIdentity.appPreferences) else {
+        guard pingerDraft.save(to: model.pingScheduler, models: model.pingModels, defaults: RustPreviewIdentity.appPreferences, profiles: profiles) else {
             pingSaveError = model.pingScheduler.message ?? "Check the models, ping message, and daily times."
             return false
         }
@@ -276,22 +295,24 @@ struct RustPreviewSettingsView: View {
     }
 
     private func previewPreference(_ key: String, default fallback: Bool = false) -> Binding<Bool> {
-        Binding(get: { RustPreviewIdentity.appPreferences.object(forKey: key) as? Bool ?? fallback },
-                set: { value in
-                    model.objectWillChange.send()
-                    RustPreviewIdentity.appPreferences.set(value, forKey: key)
-                })
+        preferences.bool(key) { RustPreviewIdentity.appPreferences.object(forKey: key) as? Bool ?? fallback }
+    }
+
+    private func previewChoice(_ key: String, default fallback: String) -> Binding<String> {
+        preferences.string(key) { RustPreviewIdentity.appPreferences.string(forKey: key) ?? fallback }
     }
 
     private func sharedDisplay(_ provider: MultiAccountProvider, _ path: WritableKeyPath<AccountDisplaySettings, Bool>) -> Binding<Bool> {
         Binding {
-            model.accountDisplaySettings.sharedSettings(for: provider)[keyPath: path]
+            displayDraft.sharedSettings(for: provider)[keyPath: path]
         } set: { value in
-            var settings = model.accountDisplaySettings.sharedSettings(for: provider)
+            var settings = displayDraft.sharedSettings(for: provider)
             settings[keyPath: path] = value
-            model.accountDisplaySettings.setSharedSettings(settings, for: provider)
+            displayDraft.setSharedSettings(settings, for: provider)
         }
     }
+
+    private var launchEnabled: Bool { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }
 
     private var settingsGlass: Bool {
         let provider: MultiAccountProvider = selectedSection == .claude ? .claude : .codex
@@ -306,7 +327,8 @@ struct RustPreviewSettingsView: View {
                 TrackerSettingsCard(clearGlass: settingsGlass) {
                     TrackerSettingsSection("Launch at Login") {
                         Toggle("Launch Session Tracker at login", isOn: Binding(
-                            get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }, set: setLoginItem
+                            get: { loginItemDraft ?? launchEnabled },
+                            set: { loginItemDraft = $0 == launchEnabled ? nil : $0 }
                         ))
                         .disabled(!TrackerLoginItem.canRegister)
                         if loginItemStatus == .requiresApproval {
@@ -316,7 +338,10 @@ struct RustPreviewSettingsView: View {
                     }
                 }
                 TrackerSettingsCard(clearGlass: settingsGlass) {
-                    RustPreviewWakeSettings(wake: model.wakeSupport)
+                    RustPreviewWakeSettings(wake: model.wakeSupport, enabled: Binding(
+                        get: { wakeDraft ?? model.wakeSupport.enabled },
+                        set: { wakeDraft = $0 == model.wakeSupport.enabled ? nil : $0 }
+                    ))
                 }
                 if RustPreviewIdentity.isProduction {
                     TrackerSettingsCard(clearGlass: settingsGlass) {
@@ -339,22 +364,23 @@ struct RustPreviewSettingsView: View {
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status
             loginItemError = loginItemError ?? TrackerLoginItem.initialError
-            model.wakeSupport.refresh()
+            model.wakeSupport.refresh(synchronizeIfEnabled: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItemStatus = SMAppService.mainApp.status
         }
     }
 
-    private func setLoginItem(_ value: Bool) {
-        guard TrackerLoginItem.canRegister else { return }
-        loginItemError = nil
-        do {
-            try TrackerLoginItem.setEnabled(value)
-        } catch {
-            loginItemError = "macOS couldn’t change the login item."
-        }
-        loginItemStatus = SMAppService.mainApp.status
+    private var menuBarSample: some View {
+        let presentation = RustPreviewMenuBarLabel.presentation(model: model,
+            showIcon: menuIcon.wrappedValue, showClaude: menuClaude.wrappedValue, showCodex: menuCodex.wrappedValue,
+            claude: (previewChoice("menuClaudeProfile", default: "").wrappedValue,
+                     previewChoice("menuClaudeWindow", default: "session").wrappedValue,
+                     previewPreference("menuClaudeWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride).wrappedValue),
+            codex: (previewChoice("menuCodexProfile", default: "").wrappedValue,
+                    previewChoice("menuCodexWindow", default: "session").wrappedValue,
+                    previewPreference("menuCodexWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride).wrappedValue))
+        return Image(nsImage: presentation.image).accessibilityLabel(presentation.accessibilityLabel)
     }
 
     private var menuBarContent: some View {
@@ -365,7 +391,7 @@ struct RustPreviewSettingsView: View {
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Menu Bar").font(.system(size: 17, weight: .semibold))
-                    Text("Choose what appears beside the clock.")
+                    Text("Use the main Save button to apply changes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -380,23 +406,25 @@ struct RustPreviewSettingsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("PREVIEW").font(.caption2.weight(.semibold)).tracking(1)
                         .foregroundStyle(.secondary)
-                    RustPreviewMenuBarLabel(model: model)
+                    menuBarSample
                         .accessibilityIdentifier("rust-preview-menu-bar-live-sample")
                 }
                 Spacer()
-                Toggle("Show icon", isOn: $menuIcon)
+                Toggle("Show icon", isOn: menuIcon)
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .disabled(menuIcon && !menuClaude && !menuCodex)
+                    .disabled(menuIcon.wrappedValue && !menuClaude.wrappedValue && !menuCodex.wrappedValue)
             }
             .padding(11)
             .trackerGlassPanel(cornerRadius: 12, clearGlass: settingsGlass)
 
             HStack(alignment: .top, spacing: 10) {
-                menuBarProvider(.claude, enabled: $menuClaude, window: $menuClaudeWindow,
-                                profileID: $menuClaudeProfile, weeklyOverride: $menuClaudeWeeklyOverride)
-                menuBarProvider(.codex, enabled: $menuCodex, window: $menuCodexWindow,
-                                profileID: $menuCodexProfile, weeklyOverride: $menuCodexWeeklyOverride)
+                menuBarProvider(.claude, enabled: menuClaude, window: previewChoice("menuClaudeWindow", default: "session"),
+                                profileID: previewChoice("menuClaudeProfile", default: ""),
+                                weeklyOverride: previewPreference("menuClaudeWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride))
+                menuBarProvider(.codex, enabled: menuCodex, window: previewChoice("menuCodexWindow", default: "session"),
+                                profileID: previewChoice("menuCodexProfile", default: ""),
+                                weeklyOverride: previewPreference("menuCodexWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride))
             }
         }
         .padding(14)
@@ -417,7 +445,7 @@ struct RustPreviewSettingsView: View {
                                  window: Binding<String>, profileID: Binding<String>, weeklyOverride: Binding<Bool>) -> some View {
         let section: Section = provider == .claude ? .claude : .codex
         let name = section.rawValue
-        let othersVisible = menuIcon || (provider == .claude ? menuCodex : menuClaude)
+        let othersVisible = menuIcon.wrappedValue || (provider == .claude ? menuCodex.wrappedValue : menuClaude.wrappedValue)
         let profiles = model.multiAccountStore.profiles(for: provider).filter { $0.authState == .signedIn }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -490,10 +518,11 @@ struct RustPreviewSettingsView: View {
             store: $model.multiAccountStore,
             bridge: model.multiAccountBridge,
             storeFile: model.multiAccountStoreFile,
-            accountDisplaySettings: model.accountDisplaySettings,
+            accountDisplaySettings: displayDraft,
             onSignIn: profileSignIn(for: provider),
             onEnroll: profileEnrollment(for: provider),
-            accountName: accountName
+            accountName: accountName,
+            accountEdits: accountNameEdits
         )
         if provider == .codex, model.allowsLiveSignIn, model.loginCoordinator != nil || model.loginError {
             RustPreviewCodexLoginSettingsSection(model: model)
@@ -677,6 +706,7 @@ private struct RustPreviewMultiAccountSettingsSection: View {
     let onSignIn: ((String) -> Void)?
     let onEnroll: ((String) -> Void)?
     let accountName: (MultiAccountProfile) -> Binding<String>
+    @ObservedObject var accountEdits: TrackerAccountNameEdits
 
     var body: some View {
         MultiAccountMenuSection(
@@ -689,7 +719,8 @@ private struct RustPreviewMultiAccountSettingsSection: View {
             accountDisplaySettings: accountDisplaySettings,
             onSignIn: onSignIn,
             onEnroll: onEnroll,
-            accountName: accountName
+            accountName: accountName,
+            accountEdits: accountEdits
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-\(provider.rawValue.lowercased())-multi-account-section")

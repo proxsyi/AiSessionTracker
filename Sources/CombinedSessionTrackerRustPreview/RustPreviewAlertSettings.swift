@@ -7,9 +7,10 @@ struct RustPreviewAlertSettings: View {
     let provider: MultiAccountProvider
     let accent: Color
     let clearGlass: Bool
+    @ObservedObject var preferences: RustPreviewSettingsPreferencesDraft
     @State private var testStatus: String?
     private var alerts: RustPreviewAlerts { model.alertSettings(provider) }
-    private var enabled: Bool { alerts.enabled }
+    private var enabled: Bool { binding(alerts.masterKey).wrappedValue }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -47,7 +48,7 @@ struct RustPreviewAlertSettings: View {
     private func category<Content: View>(_ title: String, _ category: RustPreviewAlerts.Category,
                                          @ViewBuilder content: () -> Content) -> some View {
         let key = alerts.categoryKey(category)
-        let isOn = alerts.flag(key)
+        let isOn = binding(key).wrappedValue
         return TrackerSettingsCard(clearGlass: clearGlass) {
             TrackerSettingsSection(title) {
                 row("Enable " + title.lowercased(), key)
@@ -65,12 +66,9 @@ struct RustPreviewAlertSettings: View {
         let fallback = model.defaultAlertThresholds(provider, window: window)
         return TrackerUsageAlertSetting(title,
             enabled: binding(alerts.usageKey(window)),
-            thresholds: Binding(
-                get: { alerts.thresholds(for: window, fallback: fallback.isEmpty ? [75, 90] : fallback) },
-                set: { new in
-                    model.objectWillChange.send()
-                    alerts.defaults.set(new.sorted(), forKey: alerts.thresholdKey(window))
-                }),
+            thresholds: preferences.thresholds(alerts.thresholdKey(window)) {
+                alerts.thresholds(for: window, fallback: fallback.isEmpty ? [75, 90] : fallback)
+            },
             accent: accent, clearGlass: clearGlass)
     }
 
@@ -79,10 +77,6 @@ struct RustPreviewAlertSettings: View {
     }
 
     private func binding(_ key: String, default fallback: Bool = true) -> Binding<Bool> {
-        Binding(get: { alerts.flag(key, default: fallback) }, set: { value in
-            model.objectWillChange.send()
-            alerts.defaults.set(value, forKey: key)
-            if !value { testStatus = nil }
-        })
+        preferences.bool(key) { alerts.flag(key, default: fallback) }
     }
 }

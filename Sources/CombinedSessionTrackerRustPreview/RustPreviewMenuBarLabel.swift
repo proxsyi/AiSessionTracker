@@ -40,7 +40,7 @@ struct RustPreviewMenuBarLabel: View {
         )
     }
 
-    private static func presentation(
+    static func presentation(
         model: RustPreviewAppModel, showIcon: Bool, showClaude: Bool, showCodex: Bool,
         claude: (profile: String, source: String, weeklyOverride: Bool),
         codex: (profile: String, source: String, weeklyOverride: Bool)
