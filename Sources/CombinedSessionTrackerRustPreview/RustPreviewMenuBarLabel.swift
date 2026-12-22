@@ -13,8 +13,8 @@ struct RustPreviewMenuBarLabel: View {
     @AppStorage("menuClaudeProfile", store: RustPreviewIdentity.appPreferences) private var claudeProfile = ""
     @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var codexProfile = ""
 
-    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var claudeWeeklyOverride = false
-    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var codexWeeklyOverride = false
+    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var claudeWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
+    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var codexWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
 
     var body: some View {
         let presentation = Self.presentation(
@@ -33,10 +33,10 @@ struct RustPreviewMenuBarLabel: View {
             showCodex: preferences.object(forKey: "menuCodex") as? Bool ?? true,
             claude: (preferences.string(forKey: "menuClaudeProfile") ?? "",
                      preferences.string(forKey: "menuClaudeWindow") ?? "session",
-                     preferences.bool(forKey: "menuClaudeWeeklyOverride")),
+                     RustPreviewMenuBarUsage.weeklyOverride("menuClaudeWeeklyOverride", in: preferences)),
             codex: (preferences.string(forKey: "menuCodexProfile") ?? "",
                     preferences.string(forKey: "menuCodexWindow") ?? "session",
-                    preferences.bool(forKey: "menuCodexWeeklyOverride"))
+                    RustPreviewMenuBarUsage.weeklyOverride("menuCodexWeeklyOverride", in: preferences))
         )
     }
 

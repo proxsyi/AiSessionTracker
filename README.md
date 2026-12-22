@@ -20,7 +20,7 @@ Open the menu-bar popup to see usage and reset times for each account. Reading u
 
 ## Customize the menu bar
 
-In **Settings → Menu Bar**, choose **5 hours** or **7 days** for each provider. Pick a specific account, use the first signed-in account, or select **Show combined usage**. Combined usage averages verified readings across all signed-in accounts for that provider; it shows no total when a reading is missing.
+In **Settings → Menu Bar**, choose **5 hours** or **7 days** for each provider. Pick a specific account, use the first signed-in account, or select **Show combined usage**. Combined usage averages verified readings across all signed-in accounts for that provider; it shows no total when a reading is missing. By default, the menu bar shows **100%** when every signed-in account for that provider reaches its verified weekly limit, even with the five-hour window selected.
 
 ## Schedule pings and alerts
 

@@ -1,6 +1,12 @@
 import Foundation
 
 enum RustPreviewMenuBarUsage {
+    static let defaultWeeklyOverride = true
+
+    static func weeklyOverride(_ key: String, in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? defaultWeeklyOverride
+    }
+
     static let allAccounts = "all-signed-in-accounts"
 
     static func percent(

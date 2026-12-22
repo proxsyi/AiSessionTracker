@@ -2,6 +2,17 @@ import XCTest
 @testable import CombinedSessionTrackerRustPreview
 
 final class RustPreviewMenuBarUsageTests: XCTestCase {
+    func testWeeklyOverrideDefaultsOnAndPreservesOptOut() throws {
+        let suite = "tracker.weekly-override.test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for key in ["menuClaudeWeeklyOverride", "menuCodexWeeklyOverride"] {
+            XCTAssertTrue(RustPreviewMenuBarUsage.weeklyOverride(key, in: defaults))
+            defaults.set(false, forKey: key)
+            XCTAssertFalse(RustPreviewMenuBarUsage.weeklyOverride(key, in: defaults))
+        }
+    }
+
     private func profile(_ id: String) -> MultiAccountProfile {
         MultiAccountProfile(id: id, provider: .codex, label: id, email: nil,
                             workspaceId: nil, workspaceDisplayName: nil,

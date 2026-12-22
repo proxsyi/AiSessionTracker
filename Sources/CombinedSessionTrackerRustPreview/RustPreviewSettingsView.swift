@@ -22,8 +22,8 @@ struct RustPreviewSettingsView: View {
     @AppStorage("menuCodexWindow", store: RustPreviewIdentity.appPreferences) private var menuCodexWindow = "session"
     @AppStorage("menuClaudeProfile", store: RustPreviewIdentity.appPreferences) private var menuClaudeProfile = ""
     @AppStorage("menuCodexProfile", store: RustPreviewIdentity.appPreferences) private var menuCodexProfile = ""
-    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuClaudeWeeklyOverride = false
-    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = false
+    @AppStorage("menuClaudeWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuClaudeWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
+    @AppStorage("menuCodexWeeklyOverride", store: RustPreviewIdentity.appPreferences) private var menuCodexWeeklyOverride = RustPreviewMenuBarUsage.defaultWeeklyOverride
     @State private var loginItemStatus: SMAppService.Status = .notRegistered
     @State private var loginItemError: String?
 
