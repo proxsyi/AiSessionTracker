@@ -376,9 +376,19 @@ struct RustPreviewPingScheduleSettings: View {
 
     private var stackingControls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Stacked Pings", isOn: stacking.enabled)
-                .toggleStyle(.switch).controlSize(.small)
-                .accessibilityIdentifier("tracker-ping-stacking-\(provider.rawValue)")
+            HStack(spacing: 6) {
+                Toggle("Stacked Pings", isOn: stacking.enabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("tracker-ping-stacking-\(provider.rawValue)")
+                Image(systemName: "questionmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+                    .help(stackingHelp)
+                    .accessibilityLabel("About Stacked Pings: \(stackingHelp)")
+            }
+            .accessibilityElement(children: .contain)
             TrackerSettingsCaption(stacking.wrappedValue.enabled
                 ? "Stagger signed-in \(provider.displayName) accounts in the order shown below."
                 : "\(provider.displayName) accounts ping together at each daily start time.")
@@ -397,6 +407,10 @@ struct RustPreviewPingScheduleSettings: View {
                 }
             }
         }
+    }
+
+    private var stackingHelp: String {
+        "Stagger each signed-in \(provider.displayName) account’s scheduled ping by the selected interval, in account order. With a two-hour interval, a 5 AM start becomes 5, 7, 9 and 11 AM for four accounts."
     }
 
     private var stackingExample: String? {
