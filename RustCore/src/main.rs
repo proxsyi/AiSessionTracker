@@ -14,6 +14,9 @@
 //!    or `ais-codex-transport --observe-account <executable> [args...]`
 //!       (stdin: {timeoutSecs}; prints the live account id plus its
 //!        human-readable identity labeled UNCONFIRMED — never a scope)
+//!    or `ais-codex-transport --read-profile-identity <executable> [args...]`
+//!       (same read-only observation, but requires an explicit private,
+//!        canonical CODEX_HOME; never uses the default CLI home)
 //!    or `ais-codex-transport --device-code-login <executable> <timeout_secs> [args...]`
 //!       (persistent event stream; requires explicit isolated CODEX_HOME;
 //!        retains one session through login completion and verifies the account)
@@ -416,13 +419,14 @@ fn main() {
         }
         return;
     }
-    if args.get(1).map(String::as_str) == Some("--observe-account") {
+    let reads_profile_identity = args.get(1).map(String::as_str) == Some("--read-profile-identity");
+    if reads_profile_identity || args.get(1).map(String::as_str) == Some("--observe-account") {
         // Observation only: reads the live account's id (unscoped)
         // and human-readable identity and prints them labeled
         // unconfirmed. Takes no scope and never produces a trusted
         // one. Timeout arrives only as bounded typed JSON on stdin.
         if args.len() < 3 {
-            eprintln!("usage: ais-codex-transport --observe-account <executable> [args...]");
+            eprintln!("missing account observation executable");
             std::process::exit(2);
         }
         #[derive(Deserialize)]
@@ -441,7 +445,24 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        let result = if let Some(home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
+        let profile_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        if reads_profile_identity {
+            use std::os::unix::fs::PermissionsExt;
+            let private_home = profile_home.as_ref().is_some_and(|home| {
+                home.is_absolute()
+                    && home
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical == *home)
+                    && home.metadata().is_ok_and(|metadata| {
+                        metadata.is_dir() && metadata.permissions().mode() & 0o777 == 0o700
+                    })
+            });
+            if !private_home {
+                eprintln!("profile identity read requires a private explicit CODEX_HOME");
+                std::process::exit(2);
+            }
+        }
+        let result = if let Some(home) = profile_home {
             ai_session_tracker_core::process::observe_codex_account_with_codex_home(
                 &PathBuf::from(&args[2]),
                 &args[3..],

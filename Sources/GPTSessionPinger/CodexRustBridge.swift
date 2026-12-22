@@ -158,7 +158,7 @@ public struct CodexRustBridge {
         else { throw CodexRustBridgeError.invalidOutput }
         let input = try JSONSerialization.data(withJSONObject: ["timeoutSecs": 15])
         let result = try await Self(helperPath: helperPath, timeout: 20, codexHomePath: path)
-            .runHelper(arguments: ["--observe-account", executable, "app-server"], stdin: input)
+            .runHelper(arguments: ["--read-profile-identity", executable, "app-server"], stdin: input)
         guard result["schemaVersion"] as? Int == 1, result["status"] as? String == "unconfirmedObservation",
               result["confirmed"] as? Bool == false,
               let workspace = result["accountId"] as? String, let email = result["email"] as? String,
