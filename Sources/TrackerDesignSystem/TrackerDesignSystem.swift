@@ -750,17 +750,34 @@ private struct TrackerMatchedFooterButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(accent == nil ? Color.primary : Color.white)
-            .frame(width: 66, height: 24)
-            .background {
-                if let accent {
-                    RoundedRectangle(cornerRadius: 8).fill(accent.opacity(0.85))
-                }
+            .frame(width: 66, height: 28)
+            .modifier(TrackerFooterGlassSurface(accent: accent))
+            .contentShape(Capsule())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.79 : 1) : 0.45)
+    }
+
+}
+
+private struct TrackerFooterGlassSurface: ViewModifier {
+    let accent: Color?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            if let accent {
+                content.glassEffect(.regular.tint(accent).interactive(), in: Capsule())
+            } else {
+                content.glassEffect(.regular.interactive(), in: Capsule())
             }
-            .trackerGlassPanel(cornerRadius: 8, tint: accent?.opacity(0.28) ?? .clear)
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
+        } else {
+            content
+                .background {
+                    if let accent { Capsule().fill(accent.opacity(0.88)) }
+                    else { Capsule().fill(.regularMaterial) }
+                }
+                .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.75) }
+        }
     }
 }
 
