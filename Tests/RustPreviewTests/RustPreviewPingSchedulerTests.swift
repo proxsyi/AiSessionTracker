@@ -149,6 +149,31 @@ final class RustPreviewPingSchedulerTests: XCTestCase {
         XCTAssertFalse(reloaded.hasChanges)
     }
 
+    @MainActor
+    func testUnscheduledAccountsDoNotDirtyANewOrReopenedDraft() throws {
+        let suite = "tracker.scheduler.clean-draft." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let accounts = [profile("codex-1", .codex, "fixture-codex")]
+        let draft = RustPreviewPingerDraft()
+        draft.loadOnce(from: nil, defaults: defaults)
+        XCTAssertTrue(draft.scheduleOn)
+        XCTAssertTrue(draft.needsAccountSync(profiles: accounts, plan: nil))
+        XCTAssertFalse(draft.needsSave(profiles: accounts, plan: nil))
+        draft.accountSyncRequested = true
+        XCTAssertTrue(draft.needsSave(profiles: accounts, plan: nil))
+        draft.accountSyncRequested = false
+        XCTAssertFalse(draft.needsSave(profiles: accounts, plan: nil))
+        draft.codexStacking.enabled = true
+        XCTAssertTrue(draft.needsSave(profiles: accounts, plan: nil))
+        draft.codexStacking.enabled = false
+        XCTAssertFalse(draft.needsSave(profiles: accounts, plan: nil))
+        draft.accountSyncRequested = true
+        draft.reset()
+        draft.loadOnce(from: nil, defaults: defaults)
+        XCTAssertFalse(draft.needsSave(profiles: accounts, plan: nil))
+    }
+
     private func profile(_ id: String, _ provider: MultiAccountProvider, _ identity: String) -> MultiAccountProfile {
         MultiAccountProfile(id: id, provider: provider, label: id, email: nil,
                             providerAccountId: identity, workspaceId: nil, workspaceDisplayName: nil,

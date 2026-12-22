@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show only Close when Settings has no pending edits, even if the saved ping schedule needs its accounts updated.
+
 ## v2.0.7
 
 - Add optional Stacked Pings for Claude and Codex. Space signed-in accounts out after each daily start time, with separate spacing for each provider.
