@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Color Claude and Codex usage bars green below 50%, yellow from 50% to below 100%, and red at 100%.
+- Color Claude and Codex usage bars green below 50%, yellow from 50% to below 100%, and dark gray at 100%.
 
 - Rename the app to Ai Session Tracker while keeping existing installs, settings, and updates compatible.
 

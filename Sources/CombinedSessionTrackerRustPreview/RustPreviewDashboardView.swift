@@ -335,7 +335,10 @@ private struct RustPreviewAccountDashboardRow: View {
     private func usageBar(percent: Double?) -> some View {
         let fraction = CGFloat(min(max(percent ?? 0, 0), 100) / 100)
         let fill: Color = switch percent ?? 0 {
-        case 100...: Color(red: 0.98, green: 0.39, blue: 0.43)
+        case 100...: Color(nsColor: NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(white: dark ? 0.48 : 0.29, alpha: 1)
+        })
         case 50...: Color(red: 1.00, green: 0.82, blue: 0.36)
         default: Color(red: 0.29, green: 0.89, blue: 0.64)
         }
