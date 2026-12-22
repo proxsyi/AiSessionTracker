@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Default session and weekly usage alerts to 50% and 90% for Claude and Codex without changing saved thresholds.
 - Simplify Session Display to Next Possible and Next Scheduled. Each independently controls the timing shown on account cards.
 - Apply Settings edits only after the main Save button is pressed, including notifications, menu-bar display, and account settings. Cancel leaves saved preferences unchanged.
 

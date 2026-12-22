@@ -67,7 +67,7 @@ struct RustPreviewAlertSettings: View {
         return TrackerUsageAlertSetting(title,
             enabled: binding(alerts.usageKey(window)),
             thresholds: preferences.thresholds(alerts.thresholdKey(window)) {
-                alerts.thresholds(for: window, fallback: fallback.isEmpty ? [75, 90] : fallback)
+                alerts.thresholds(for: window, fallback: fallback)
             },
             accent: accent, clearGlass: clearGlass)
     }

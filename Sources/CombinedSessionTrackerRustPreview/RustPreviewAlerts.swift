@@ -3,6 +3,7 @@ import TrackerDesignSystem
 
 struct RustPreviewAlerts {
     enum Category: String { case usage, ping, service }
+    static let defaultUsageThresholds: Set<Int> = [50, 90]
     let provider: MultiAccountProvider
     let defaults: UserDefaults
 
@@ -27,7 +28,7 @@ struct RustPreviewAlerts {
             (option.map { flag($0, default: optionDefault) } ?? true)
     }
 
-    func thresholds(for window: MultiAccountWindow, fallback: Set<Int>) -> Set<Int> {
+    func thresholds(for window: MultiAccountWindow, fallback: Set<Int> = Self.defaultUsageThresholds) -> Set<Int> {
         guard let values = defaults.array(forKey: thresholdKey(window)) as? [Int] else { return fallback }
         return Set(values.filter { [25, 50, 75, 90, 95, 100].contains($0) })
     }

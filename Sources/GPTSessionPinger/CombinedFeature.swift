@@ -236,9 +236,8 @@ public final class GPTFeatureState: ObservableObject {
         return plan.replacingOccurrences(of: "_", with: " ").capitalized + " account"
     }
 
-    public func configuredThresholds(for track: String) -> [Int] {
-        guard settings.alertEnabledUsageTrackIDs.contains(track) else { return [] }
-        return settings.alertThresholds(for: track)
+    public func persistedAlertThresholds(for track: String) -> [Int]? {
+        settings.persistedAlertThresholds(for: track)
     }
 
     public var terminalAppearance: GPTTerminalAppearanceDraft {

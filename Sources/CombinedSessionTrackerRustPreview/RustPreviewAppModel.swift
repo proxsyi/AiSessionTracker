@@ -277,7 +277,7 @@ final class RustPreviewAppModel: ObservableObject {
     func defaultAlertThresholds(_ provider: MultiAccountProvider, window: MultiAccountWindow) -> Set<Int> {
         let feature = provider == .claude ? claudeSettingsFeature : settingsFeature
         let track = provider.rawValue + (window == .weekly ? "-weekly" : "-rolling-5h")
-        return Set(feature.configuredThresholds(for: track))
+        return feature.persistedAlertThresholds(for: track).map { Set($0) } ?? RustPreviewAlerts.defaultUsageThresholds
     }
 
     private func recordClaudeHistory(_ profile: MultiAccountProfile, readings: [MultiAccountReading]) {
@@ -303,7 +303,7 @@ final class RustPreviewAppModel: ObservableObject {
             let fallback = defaultAlertThresholds(profile.provider, window: reading.window)
             if alerts.allows(.usage, option: alerts.usageKey(reading.window)),
                prior.resetsAtUnix == reading.resetsAtUnix,
-               let threshold = alerts.thresholds(for: reading.window, fallback: fallback.isEmpty ? [75, 90] : fallback)
+               let threshold = alerts.thresholds(for: reading.window, fallback: fallback)
                     .filter({ before < Double($0) && percent >= Double($0) }).max() {
                 TrackerNotifications.shared.send(provider: alerts.notificationProvider,
                     event: "usage-\(profile.id)-\(reading.window.rawValue)-\(threshold)",
