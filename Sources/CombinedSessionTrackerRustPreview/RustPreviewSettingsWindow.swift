@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Own the exact preview window instead of relying on SettingsLink to
-/// activate a menu-bar-only app. The installed app does not use this target.
+/// Settings only appears when invoked explicitly from the menu-bar app.
 @MainActor
 final class RustPreviewSettingsWindow {
     static let shared = RustPreviewSettingsWindow()
@@ -21,6 +20,7 @@ final class RustPreviewSettingsWindow {
                 window.identifier = NSUserInterfaceItemIdentifier("rust-preview-settings")
                 window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
                 window.isReleasedWhenClosed = false
+                window.isRestorable = false
                 window.setContentSize(NSSize(width: 500, height: 700))
                 window.center()
                 controller = NSWindowController(window: window)

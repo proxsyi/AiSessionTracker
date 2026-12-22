@@ -12,6 +12,7 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard RustPreviewIdentity.isLiveBuild, statusController.install(model: appModel) else { return }
+        NSApp.mainMenu = makeMenu()
         appModel.startPingScheduler()
         Task { await appModel.refreshProfileUsage() }
 #if TRACKER_PRODUCTION
@@ -24,50 +25,80 @@ final class TrackerMenuBarDelegate: NSObject, NSApplicationDelegate {
             window.title = "Session Tracker — Development Window"
             window.contentViewController = NSHostingController(rootView: RustPreviewRootView(appModel: appModel))
             window.isReleasedWhenClosed = false
+            window.isRestorable = false
             developmentWindow = window
             window.center()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
+        // Smoke-test the actual app launch loop, not a view mounted in a test host.
+        if ProcessInfo.processInfo.arguments.contains("--check-windowless-launch") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let visible = NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }
+                print("Visible titled windows at launch: \(visible.count)")
+                exit(visible.isEmpty ? 0 : 1)
+            }
+        }
 #endif
     }
 
-    func openMenu() { statusController.toggle() }
-    func openSettings() { RustPreviewSettingsWindow.shared.show(model: appModel) }
+    // This is a menu-bar app. Reopening the application or an old restoration
+    // record must not create a window. The real Settings is opened by an action.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { false }
+    func applicationShouldRestoreSecureApplicationState(_ app: NSApplication) -> Bool { false }
+    func applicationShouldSaveSecureApplicationState(_ app: NSApplication) -> Bool { false }
+
+    @objc private func openMenu() {
+        guard RustPreviewIdentity.appPreferences.object(forKey: "commandIShortcutEnabled") as? Bool ?? true else { return }
+        statusController.toggle()
+    }
+
+    @objc private func openSettings() { RustPreviewSettingsWindow.shared.show(model: appModel) }
+
+    private func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        menu.addItem(appItem)
+        let appMenu = NSMenu(title: "Session Tracker")
+        appItem.submenu = appMenu
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        let open = NSMenuItem(title: "Open Tracker Menu", action: #selector(openMenu), keyEquivalent: "i")
+        open.target = self
+        appMenu.addItem(open)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Session Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
 }
-#endif
+
+@main
+@MainActor
+enum RustPreviewApp {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = TrackerMenuBarDelegate()
+        app.delegate = delegate
+        // NSApplication does not retain its delegate.
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+#else
 
 @main
 @MainActor
 struct RustPreviewApp: App {
-#if TRACKER_PRODUCTION || RUST_PREVIEW_DEVELOPMENT_WINDOW
-    @NSApplicationDelegateAdaptor(TrackerMenuBarDelegate.self) private var appDelegate
-#else
     @StateObject private var appModel = RustPreviewMenuBarFixtureModel.make()
-#endif
-    @AppStorage("commandIShortcutEnabled", store: RustPreviewIdentity.appPreferences) private var commandIShortcutEnabled = true
 
     var body: some Scene {
-#if TRACKER_PRODUCTION || RUST_PREVIEW_DEVELOPMENT_WINDOW
-        Settings { EmptyView() }
-            .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("Settings…") { appDelegate.openSettings() }
-                        .keyboardShortcut(",", modifiers: .command)
-                }
-                CommandGroup(after: .appSettings) {
-                    Button("Open Tracker Menu") { appDelegate.openMenu() }
-                        .keyboardShortcut("i", modifiers: .command)
-                        .disabled(!commandIShortcutEnabled)
-                }
-            }
-#else
         MenuBarExtra {
             RustPreviewRootView(appModel: appModel)
         } label: {
             RustPreviewMenuBarLabel(model: appModel)
         }
         .menuBarExtraStyle(.window)
-#endif
     }
 }
+#endif
