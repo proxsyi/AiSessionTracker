@@ -177,8 +177,9 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         await fulfillment(of: [appeared], timeout: 5)
         XCTAssertFalse(window.isVisible)
 
+        try await pressEventually("rust-preview-settings-service-codex", in: host)
         host.layoutSubtreeIfNeeded()
-        guard let profileLoginButton = find("rust-preview-codex-login-profile-\(profile.id)", in: host) else {
+        guard let profileLoginButton = find("rust-preview-profile-sign-in-\(profile.id)", in: host) else {
             XCTFail("Mounted Settings is missing the per-profile Codex sign-in action.")
             return
         }
@@ -237,8 +238,9 @@ final class RustPreviewCodexLoginSettingsTests: XCTestCase {
         await fulfillment(of: [appeared], timeout: 5)
         XCTAssertFalse(window.isVisible)
 
+        try await pressEventually("rust-preview-settings-service-codex", in: host)
         host.layoutSubtreeIfNeeded()
-        guard let profileLoginButton = find("rust-preview-codex-login-profile-\(profile.id)", in: host) else {
+        guard let profileLoginButton = find("rust-preview-profile-sign-in-\(profile.id)", in: host) else {
             XCTFail("Mounted Settings is missing the per-profile Codex sign-in action.")
             return
         }

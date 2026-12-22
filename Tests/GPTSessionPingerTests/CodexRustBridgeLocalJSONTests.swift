@@ -36,8 +36,8 @@ final class CodexRustBridgeLocalJSONTests: XCTestCase {
         )
 
         XCTAssertEqual(result["config"] as? String, configDirectory.path)
-        XCTAssertEqual(result["home"] as? String, configDirectory.path,
-                       "the profile home must isolate ~/.claude.json as well as the CLI config directory")
+        XCTAssertEqual(result["home"] as? String, FileManager.default.homeDirectoryForCurrentUser.path,
+                       "macOS must retain the real home to resolve the login Keychain")
     }
 
     func testReadLocalJSONRejectsMissingExplicitTemporaryDirectory() async {

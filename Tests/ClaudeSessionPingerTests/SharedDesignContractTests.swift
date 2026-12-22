@@ -22,7 +22,8 @@ final class SharedDesignContractTests: XCTestCase {
             XCTAssertTrue(source.contains("TrackerUsageAlertSetting("), relativePath)
             XCTAssertTrue(source.contains("TrackerPingAlertSettings("), relativePath)
             XCTAssertTrue(source.contains("TrackerPingSettings("), relativePath)
-            XCTAssertTrue(source.contains("discardChanges = true; appState.closeSettingsWindow?()"), relativePath)
+            XCTAssertTrue(source.contains("discardChanges = true; appState.closeSettingsWindow?()") ||
+                          (source.contains("discardChanges = true; closeSettings()") && source.contains("appState.closeSettingsWindow?()")), relativePath)
             XCTAssertFalse(source.contains("private enum SettingsTab"), relativePath)
             XCTAssertFalse(source.contains("indicatorWidth"), relativePath)
             XCTAssertFalse(source.contains("tabDragGesture"), relativePath)

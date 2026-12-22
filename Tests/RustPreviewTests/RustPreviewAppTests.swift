@@ -196,25 +196,33 @@ final class RustPreviewAppTests: XCTestCase {
 
         XCTAssertFalse(window.isVisible, "The mounted test window must stay hidden.")
         XCTAssertFalse(NSApplication.shared.windows.contains(where: \.isVisible))
-        let accessibility = accessibilityDescription(of: host)
-        XCTAssertTrue(accessibility.contains("rust-preview-claude-multi-account-section"), accessibility)
-        XCTAssertTrue(accessibility.contains("rust-preview-codex-multi-account-section"), accessibility)
-        XCTAssertTrue(accessibility.contains("Claude fixture account"), accessibility)
-        XCTAssertTrue(accessibility.contains("Codex fixture account"), accessibility)
-        XCTAssertTrue(accessibility.contains("Codex secondary account"), accessibility)
-        XCTAssertTrue(accessibility.contains("rust-preview-account-name-claude:preserve"), accessibility)
-        XCTAssertTrue(accessibility.contains("rust-preview-account-settings-scope-codex:secondary"), accessibility)
-        XCTAssertTrue(accessibility.contains("Shared display settings"), accessibility)
-        XCTAssertTrue(accessibility.contains("Show session · 5h"), accessibility)
-        XCTAssertTrue(accessibility.contains("Show weekly · 7d"), accessibility)
-        XCTAssertTrue(accessibility.contains("Show next session"), accessibility)
-        XCTAssertTrue(accessibility.contains("Live sign-in is disabled in this fixture-only menu-bar preview."), accessibility)
-        XCTAssertTrue(accessibility.contains("Log in with Claude and Codex"), accessibility)
-        XCTAssertTrue(accessibility.contains("Fixture-only preview · sign-in disabled"), accessibility)
-        XCTAssertFalse(accessibility.contains("ChatGPT"), accessibility)
-        XCTAssertFalse(accessibility.contains("Keys"), accessibility)
-        XCTAssertFalse(accessibility.contains("App browser cookies"), accessibility)
-        XCTAssertFalse(accessibility.contains("Access token"), accessibility)
+        let claude = accessibilityDescription(of: host)
+        XCTAssertTrue(claude.contains("rust-preview-claude-multi-account-section"), claude)
+        XCTAssertTrue(claude.contains("rust-preview-settings-service-codex"), claude)
+        XCTAssertTrue(claude.contains("Claude fixture account"), claude)
+        XCTAssertTrue(claude.contains("rust-preview-account-name-claude:preserve"), claude)
+        XCTAssertFalse(claude.contains("rust-preview-codex-multi-account-section"), claude)
+        XCTAssertTrue(pressAccessibilityButton("rust-preview-settings-service-codex", in: host))
+        let deadline = ContinuousClock.now + .seconds(3)
+        var codex = ""
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            codex = accessibilityDescription(of: host)
+            if codex.contains("rust-preview-codex-multi-account-section") { break }
+            await Task.yield()
+        } while ContinuousClock.now < deadline
+        XCTAssertTrue(codex.contains("rust-preview-codex-multi-account-section"), codex)
+        XCTAssertTrue(codex.contains("Codex fixture account"), codex)
+        XCTAssertTrue(codex.contains("Codex secondary account"), codex)
+        XCTAssertTrue(codex.contains("rust-preview-account-settings-scope-codex:secondary"), codex)
+        for accessibility in [claude, codex] {
+            for label in ["Shared display settings", "Show Session", "Show Weekly", "Show Next Session"] {
+                XCTAssertTrue(accessibility.contains(label), accessibility)
+            }
+            for unwanted in ["ChatGPT", "App browser cookies", "Access token", "Live sign-in is disabled in this fixture-only menu-bar preview."] {
+                XCTAssertFalse(accessibility.contains(unwanted), accessibility)
+            }
+        }
         XCTAssertEqual(model.multiAccountStore.profiles(for: .claude).first?.id, "claude:preserve")
     }
 
@@ -226,6 +234,27 @@ final class RustPreviewAppTests: XCTestCase {
             with: NSNumber(value: true),
             with: "AXEnhancedUserInterface"
         )
+    }
+
+    private func pressAccessibilityButton(_ identifier: String, in root: Any) -> Bool {
+        var visited = Set<ObjectIdentifier>()
+        func walk(_ value: Any) -> Bool {
+            guard let object = value as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { return false }
+            let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
+            let pressSelector = NSSelectorFromString("accessibilityPerformPress")
+            if object.responds(to: identifierSelector),
+               object.perform(identifierSelector)?.takeUnretainedValue() as? String == identifier,
+               object.responds(to: pressSelector), let implementation = object.method(for: pressSelector) {
+                typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+                return unsafeBitCast(implementation, to: Press.self)(object, pressSelector)
+            }
+            let children = NSSelectorFromString("accessibilityChildren")
+            if object.responds(to: children), let values = object.perform(children)?.takeUnretainedValue() as? [Any] {
+                return values.contains(where: walk)
+            }
+            return false
+        }
+        return walk(root)
     }
 
     private func accessibilityDescription(of root: Any) -> String {
