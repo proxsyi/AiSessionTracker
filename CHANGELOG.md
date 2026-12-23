@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v2.0.16
+
+- Read Claude session and weekly usage using the official structured CLI control request, without sending a model prompt or requiring an exact executable version. Compatible CLI updates now work without an app release, and unsupported responses fail closed. Codex usage already uses a version-independent read protocol. Live scheduled ping execution retains its separately verified safeguards.
+
 ## v2.0.15
 
 - Restore subscription usage for Claude Code 2.1.357 after verifying the isolated, read-only usage command. Previously verified CLI 2.1.346 remains supported. Unverified CLI versions still fail closed.
