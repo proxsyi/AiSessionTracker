@@ -39,7 +39,7 @@ export function query({ prompt, options }) {
     async *[Symbol.asyncIterator]() {
       if ((await input.next()).value.message.content !== "/usage") throw Error("invalid probe");
       yield { type: "system", subtype: "init", session_id: sessionID, model: options.model,
-        claude_code_version: "2.1.346", apiKeySource: "none", permissionMode: "dontAsk",
+        claude_code_version: scenario === "unknown-version" ? "2.1.358" : scenario === "latest-version" ? "2.1.357" : "2.1.346", apiKeySource: "none", permissionMode: "dontAsk",
         tools: scenario === "tool-leak" ? ["Unexpected"] : [], mcp_servers: [] };
       const week = scenario === "exhausted" ? 100 : 25;
       const credits = scenario === "credits-on" ? "\\nUsage credits: enabled" : "";
@@ -126,6 +126,13 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     assert.equal(run("normal", null, { creditsOffConfirmed: false }).error, "invalid_request");
     assert.equal(run("wrong-account").error, "blocked_account");
     assert.equal(run("tool-leak").error, "unverified_tool_or_auth_isolation");
+    assert.equal(run("unknown-version").error, "unverified_tool_or_auth_isolation");
+    const latestProof = spawnSync(process.execPath, [bridge, "usage-identity", cli], {
+      env: { ...process.env, SDK_SCENARIO: "latest-version" }, encoding: "utf8", timeout: 4000
+    });
+    assert.equal(latestProof.status, 0, latestProof.stdout);
+    assert.equal(JSON.parse(latestProof.stdout).accountScope, accountScope);
+    assert.equal(JSON.parse(latestProof.stdout).windows.length, 2);
     assert.equal(run("credits-on").error, "blocked_preflight");
     assert.equal(run("exhausted").status, "skipped_limit");
     assert.equal(run("normal", "dadd9d3a-ffbb-4cc9-8259-1104dd89aaf2").error, "blocked_session");

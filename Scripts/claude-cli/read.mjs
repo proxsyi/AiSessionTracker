@@ -14,7 +14,8 @@ const pingCheck = sending || mode === "ping-check";
 const usageIdentity = mode === "usage-identity";
 const modelsIdentity = mode === "models-identity";
 const guardedQuotaRead = pingCheck || usageIdentity || modelsIdentity;
-const verifiedClaudeCode = "2.1.346";
+// Explicitly verified versions only; unknown CLI revisions fail closed.
+const verifiedClaudeCodeVersions = new Set(["2.1.346", "2.1.357"]);
 const personalPlans = new Set(["Claude Pro", "Claude Max", "Claude Ultra"]);
 const fail = (code) => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exitCode = 1; };
 
@@ -227,7 +228,7 @@ async function run() {
     for await (const event of session) {
       if (guardedQuotaRead && event.type === "system" && event.subtype === "init") {
         if ((request && (event.session_id !== exactSession || event.model !== request.model))
-          || event.claude_code_version !== verifiedClaudeCode
+          || !verifiedClaudeCodeVersions.has(event.claude_code_version)
           || event.apiKeySource !== "none" || event.permissionMode !== "dontAsk"
           || !Array.isArray(event.tools) || event.tools.length !== 0
           || !Array.isArray(event.mcp_servers) || event.mcp_servers.length !== 0) {
