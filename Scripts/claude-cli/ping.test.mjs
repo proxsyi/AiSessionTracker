@@ -22,6 +22,7 @@ export function query({ prompt, options }) {
     throw Error("fast mode must be disabled");
   }
   const scenario = process.env.SDK_SCENARIO;
+  function assertProbe(ok) { if (!ok) throw Error("unsafe usage control request"); }
   const sessionID = options.resume ?? options.sessionId;
   const input = prompt[Symbol.asyncIterator]();
   return {
@@ -33,6 +34,19 @@ export function query({ prompt, options }) {
             : "fixture@example.com"
     }),
     initializationResult: async () => ({ settings_applied: true }),
+    mcpServerStatus: async () => [],
+    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async ({skipBehaviors}) => {
+      assertProbe(skipBehaviors === true);
+      return {
+        session: { total_cost_usd: scenario === "charged-read" ? 1 : 0, total_api_duration_ms: 0, model_usage: {} },
+        subscription_type: "pro", rate_limits_available: true, behaviors: null,
+        rate_limits: {
+          five_hour: { utilization: scenario === "invalid-window" ? 101 : 0, resets_at: "2026-12-23T21:00:00Z" },
+          seven_day: { utilization: 25, resets_at: null },
+          seven_day_sonnet: { utilization: 17, resets_at: null },
+        }
+      };
+    },
     supportedCommands: async () => [{ name: "usage", builtin: true }],
     supportedModels: async () => [{ value: options.model, supportedEffortLevels: ["low"] }],
     close() {},
@@ -127,12 +141,20 @@ test("two distinct slots use one exact chat and denied scenarios send nothing", 
     assert.equal(run("wrong-account").error, "blocked_account");
     assert.equal(run("tool-leak").error, "unverified_tool_or_auth_isolation");
     assert.equal(run("unknown-version").error, "unverified_tool_or_auth_isolation");
-    const latestProof = spawnSync(process.execPath, [bridge, "usage-identity", cli], {
-      env: { ...process.env, SDK_SCENARIO: "latest-version" }, encoding: "utf8", timeout: 4000
-    });
-    assert.equal(latestProof.status, 0, latestProof.stdout);
-    assert.equal(JSON.parse(latestProof.stdout).accountScope, accountScope);
-    assert.equal(JSON.parse(latestProof.stdout).windows.length, 2);
+    for (const scenario of ["latest-version", "unknown-version", "charged-read", "invalid-window"]) {
+      const proof = spawnSync(process.execPath, [bridge, "usage-identity", cli], {
+        env: { ...process.env, SDK_SCENARIO: scenario }, encoding: "utf8", timeout: 4000
+      });
+      const result = JSON.parse(proof.stdout);
+      if (scenario === "charged-read" || scenario === "invalid-window") {
+        assert.equal(proof.status, 1);
+        assert.equal(result.error, scenario === "charged-read" ? "usage_not_read_only" : "unexpected_usage_format");
+      } else {
+        assert.equal(proof.status, 0, proof.stdout);
+        assert.equal(result.accountScope, accountScope);
+        assert.deepEqual(result.windows, ["Current session: 0% used · resets Dec 23 at 9:00pm (UTC)", "Current week (all models): 25% used"]);
+      }
+    }
     assert.equal(run("credits-on").error, "blocked_preflight");
     assert.equal(run("exhausted").status, "skipped_limit");
     assert.equal(run("normal", "dadd9d3a-ffbb-4cc9-8259-1104dd89aaf2").error, "blocked_session");
