@@ -6,6 +6,7 @@
 
 - Automatically refresh signed-in Claude and Codex session usage every 20 minutes, even when auto-start is off.
 - Prioritize the visible provider and refill bounded refresh slots as accounts finish, removing unnecessary delays for later accounts.
+- Refresh only the newly confirmed Claude or Codex account after sign-in, preserving other readings and queuing an immediate follow-up if another refresh is already running.
 
 ## v2.0.13
 
