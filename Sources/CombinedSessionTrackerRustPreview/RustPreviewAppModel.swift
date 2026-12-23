@@ -203,12 +203,25 @@ final class RustPreviewAppModel: ObservableObject {
         })
         if automaticUsageCheck == nil {
             automaticUsageCheck = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(300))
-                    guard !Task.isCancelled, let self else { return }
-                    if self.pingScheduler.mayRefreshForAutoStart { await self.refreshProfileUsage() }
+                await Self.runAutomaticUsageChecks {
+                    guard let self else { return false }
+                    await self.refreshProfileUsage()
+                    return true
                 }
             }
+        }
+    }
+
+    /// Usage checks are read-only and independent of scheduled-ping consent.
+    /// Auto-start still has its own eligibility checks inside refreshProfileUsage.
+    static func runAutomaticUsageChecks(
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        refresh: () async -> Bool
+    ) async {
+        while !Task.isCancelled {
+            do { try await sleep(.seconds(20 * 60)) }
+            catch { return }
+            guard !Task.isCancelled, await refresh() else { return }
         }
     }
 
