@@ -37,6 +37,8 @@ final class RustPreviewAppModel: ObservableObject {
     lazy var wakeSupport = RustPreviewWakeSupport(defaults: RustPreviewIdentity.appPreferences)
     lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
     private var automaticUsageCheck: Task<Void, Never>?
+    private var pendingSignInRefresh: Set<String> = []
+    private let usageReaderOverride: (@MainActor (MultiAccountProfile) async -> [MultiAccountReading])?
     private var claudeLoginTask: Task<Void, Never>?
     private let claudeEnrollmentCLI: ClaudeProfileEnrollmentCLI?
     var allowsClaudeSignIn: Bool { claudeEnrollmentCLI != nil }
@@ -83,7 +85,8 @@ final class RustPreviewAppModel: ObservableObject {
         loginValidationGate: (() async -> Void)? = nil,
         loginValidationResultGate: (() async -> Void)? = nil,
         legacyCodexIdentityReader: ((MultiAccountProfile) async throws -> (workspace: String, email: String))? = nil,
-        openExternalURL: ((URL) -> Void)? = nil
+        openExternalURL: ((URL) -> Void)? = nil,
+        usageReaderOverride: (@MainActor (MultiAccountProfile) async -> [MultiAccountReading])? = nil
     ) {
         let resolvedStoreFile = multiAccountStoreFile ?? Self.defaultStoreFile()
         let historyURL: URL?
@@ -118,6 +121,7 @@ final class RustPreviewAppModel: ObservableObject {
         self.loginValidationResultGate = loginValidationResultGate
         self.legacyCodexIdentityReader = legacyCodexIdentityReader
         self.openExternalURL = openExternalURL ?? { _ = NSWorkspace.shared.open($0) }
+        self.usageReaderOverride = usageReaderOverride
     }
 
     func refreshPingModels(for requestedProvider: MultiAccountProvider) async {
@@ -230,20 +234,77 @@ final class RustPreviewAppModel: ObservableObject {
     }
 
     func refreshProfileUsage() async {
+        await refreshUsage(includeAll: true)
+    }
+
+    /// A confirmed login needs only its own usage. In particular, never
+    /// clear other accounts or silently lose this request to an active read.
+    func refreshProfileUsageAfterSignIn(profileID: String) async {
+        pendingSignInRefresh.insert(profileID)
+        profileUsage[profileID] = nil
+        await refreshUsage(includeAll: false)
+    }
+
+    private func refreshUsage(includeAll: Bool) async {
         guard !isRefreshingUsage else { return }
-        reloadMultiAccountStore()
-        let profiles = multiAccountStore.profiles.filter { $0.authState == .signedIn && $0.providerAccountId != nil }
         let claude = claudeEnrollmentCLI
         let codexStore = codexPreviewCLIProfileStore
-        guard claude != nil || codexStore != nil else { return }
+        guard claude != nil || codexStore != nil || usageReaderOverride != nil else {
+            pendingSignInRefresh.removeAll()
+            return
+        }
         isRefreshingUsage = true
-        let previousUsage = profileUsage
-        profileUsage = [:]
-        defer { isRefreshingUsage = false }
+        defer {
+            isRefreshingUsage = false
+            // Sign-in can finish while service-status requests are in flight.
+            if !Task.isCancelled, !pendingSignInRefresh.isEmpty {
+                Task { [weak self] in await self?.refreshUsage(includeAll: false) }
+            }
+        }
 
+        if includeAll {
+            reloadMultiAccountStore()
+            let profiles = signedInUsageProfiles
+            pendingSignInRefresh.subtract(profiles.map(\.id))
+            await readUsage(for: profiles, replaceAll: true)
+            if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
+                let observations = profileUsage
+                let observedAt = Date()
+                Task { [weak self] in
+                    _ = await self?.pingScheduler.attemptAutoStart(readings: observations, observedAt: observedAt)
+                }
+            }
+        }
+
+        // Drain immediately after any active usage workers finish. Targeted
+        // reads deliberately never drive auto-start using cached peers.
+        while !Task.isCancelled, !pendingSignInRefresh.isEmpty {
+            let requested = pendingSignInRefresh
+            pendingSignInRefresh.removeAll()
+            reloadMultiAccountStore()
+            await readUsage(for: signedInUsageProfiles.filter { requested.contains($0.id) }, replaceAll: false)
+        }
+
+        if includeAll, !Task.isCancelled {
+            if claude != nil { await refreshServiceAlerts(.claude) }
+            if codexStore != nil { await refreshServiceAlerts(.codex) }
+        }
+    }
+
+    private var signedInUsageProfiles: [MultiAccountProfile] {
+        multiAccountStore.profiles.filter { $0.authState == .signedIn && $0.providerAccountId != nil }
+    }
+
+    private func readUsage(for profiles: [MultiAccountProfile], replaceAll: Bool) async {
+        let previousUsage = profileUsage
+        if replaceAll { profileUsage = [:] }
         let preferredProvider: MultiAccountProvider = selectedProvider == .claude ? .claude : .codex
+        let claude = claudeEnrollmentCLI
+        let codexStore = codexPreviewCLIProfileStore
+        let reader = usageReaderOverride
         await Self.readProfilesConcurrently(profiles, preferredProvider: preferredProvider, read: { profile in
-            await Self.readVerifiedUsage(profile, claude: claude, codexStore: codexStore)
+            if let reader { return await reader(profile) }
+            return await Self.readVerifiedUsage(profile, claude: claude, codexStore: codexStore)
         }) { profile, readings in
             guard !Task.isCancelled,
                   self.multiAccountStore.profiles.contains(where: {
@@ -253,17 +314,6 @@ final class RustPreviewAppModel: ObservableObject {
             self.profileUsage[profile.id] = readings
             self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
             if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
-        }
-        if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
-            let observations = profileUsage
-            let observedAt = Date()
-            Task { [weak self] in
-                _ = await self?.pingScheduler.attemptAutoStart(readings: observations, observedAt: observedAt)
-            }
-        }
-        if !Task.isCancelled {
-            if claude != nil { await refreshServiceAlerts(.claude) }
-            if codexStore != nil { await refreshServiceAlerts(.codex) }
         }
     }
 
@@ -516,7 +566,7 @@ final class RustPreviewAppModel: ObservableObject {
                     self.multiAccountStore = $0
                 }
                 self.nextLoginStore = nil
-                Task { await self.refreshProfileUsage() }
+                Task { await self.refreshProfileUsageAfterSignIn(profileID: profile.id) }
             }
         )
         loginCoordinator = coordinator
@@ -612,7 +662,7 @@ final class RustPreviewAppModel: ObservableObject {
                     self.multiAccountStore = $0
                 }
                 self.claudeLoginState = nil
-                Task { await self.refreshProfileUsage() }
+                Task { await self.refreshProfileUsageAfterSignIn(profileID: profile.id) }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.claudeLoginState = .failed("This Claude account couldn't be saved. It may already be linked to a profile.")
