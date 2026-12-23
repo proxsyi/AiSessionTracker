@@ -41,6 +41,9 @@ final class RustPreviewPostSignInUsageTests: XCTestCase {
         requested.removeAll()
         let ordinary = Task { await model.refreshProfileUsage() }
         await fulfillment(of: [activeRead], timeout: 2)
+        // Keep the same-account reading available while its replacement is in flight.
+        XCTAssertEqual(model.profileUsage[existing.id]?.first?.usedPercent, 10)
+        XCTAssertEqual(model.profileUsage[codex.id]?.first?.usedPercent, 10)
         try file.save(store([existing, codex, claude]))
         await model.refreshProfileUsageAfterSignIn(profileID: claude.id)
         XCTAssertFalse(requested.contains(claude.id))
@@ -50,6 +53,13 @@ final class RustPreviewPostSignInUsageTests: XCTestCase {
         XCTAssertEqual(requested.filter { $0 == claude.id }.count, 1)
         XCTAssertEqual(model.profileUsage[claude.id]?.first?.usedPercent, 10)
         XCTAssertEqual(model.profileUsage[existing.id]?.first?.usedPercent, 10)
+        XCTAssertEqual(model.profileUsage[codex.id]?.first?.usedPercent, 10)
+
+        var changed = existing
+        changed.providerAccountId = "different-account"
+        try file.save(store([changed, codex, claude]))
+        model.reloadMultiAccountStore()
+        XCTAssertNil(model.profileUsage[existing.id])
         XCTAssertEqual(model.profileUsage[codex.id]?.first?.usedPercent, 10)
     }
 

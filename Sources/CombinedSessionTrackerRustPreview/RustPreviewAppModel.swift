@@ -37,6 +37,20 @@ final class RustPreviewAppModel: ObservableObject {
     lazy var wakeSupport = RustPreviewWakeSupport(defaults: RustPreviewIdentity.appPreferences)
     lazy var pingScheduler = RustPreviewPingScheduler(defaults: RustPreviewIdentity.appPreferences)
     private var automaticUsageCheck: Task<Void, Never>?
+    private var serviceAlertsRefreshTask: Task<Void, Never>?
+    private var displayedUsageIdentity: [String: UsageIdentity] = [:]
+
+    private struct UsageIdentity: Equatable {
+        let provider: MultiAccountProvider
+        let scope: String?
+        let email: String?
+
+        init(_ profile: MultiAccountProfile) {
+            provider = profile.provider
+            scope = profile.providerAccountId
+            email = profile.email
+        }
+    }
     private var pendingSignInRefresh: Set<String> = []
     private let usageReaderOverride: (@MainActor (MultiAccountProfile) async -> [MultiAccountReading])?
     private var claudeLoginTask: Task<Void, Never>?
@@ -231,6 +245,17 @@ final class RustPreviewAppModel: ObservableObject {
 
     func reloadMultiAccountStore() {
         multiAccountStore = multiAccountStoreFile.load()
+        discardUnboundDisplayReadings()
+    }
+
+    private func discardUnboundDisplayReadings() {
+        let valid = Dictionary(signedInUsageProfiles.map {
+            ($0.id, UsageIdentity($0))
+        }, uniquingKeysWith: { first, _ in first })
+        for id in Array(displayedUsageIdentity.keys) where displayedUsageIdentity[id] != valid[id] {
+            displayedUsageIdentity[id] = nil
+            profileUsage[id] = nil
+        }
     }
 
     func refreshProfileUsage() async {
@@ -242,6 +267,7 @@ final class RustPreviewAppModel: ObservableObject {
     func refreshProfileUsageAfterSignIn(profileID: String) async {
         pendingSignInRefresh.insert(profileID)
         profileUsage[profileID] = nil
+        displayedUsageIdentity[profileID] = nil
         await refreshUsage(includeAll: false)
     }
 
@@ -256,7 +282,7 @@ final class RustPreviewAppModel: ObservableObject {
         isRefreshingUsage = true
         defer {
             isRefreshingUsage = false
-            // Sign-in can finish while service-status requests are in flight.
+            // A sign-in may finish immediately before quota completion.
             if !Task.isCancelled, !pendingSignInRefresh.isEmpty {
                 Task { [weak self] in await self?.refreshUsage(includeAll: false) }
             }
@@ -266,9 +292,8 @@ final class RustPreviewAppModel: ObservableObject {
             reloadMultiAccountStore()
             let profiles = signedInUsageProfiles
             pendingSignInRefresh.subtract(profiles.map(\.id))
-            await readUsage(for: profiles, replaceAll: true)
+            let observations = await readUsage(for: profiles)
             if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
-                let observations = profileUsage
                 let observedAt = Date()
                 Task { [weak self] in
                     _ = await self?.pingScheduler.attemptAutoStart(readings: observations, observedAt: observedAt)
@@ -282,12 +307,21 @@ final class RustPreviewAppModel: ObservableObject {
             let requested = pendingSignInRefresh
             pendingSignInRefresh.removeAll()
             reloadMultiAccountStore()
-            await readUsage(for: signedInUsageProfiles.filter { requested.contains($0.id) }, replaceAll: false)
+            _ = await readUsage(for: signedInUsageProfiles.filter { requested.contains($0.id) })
         }
 
-        if includeAll, !Task.isCancelled {
-            if claude != nil { await refreshServiceAlerts(.claude) }
-            if codexStore != nil { await refreshServiceAlerts(.codex) }
+        if includeAll, !Task.isCancelled, serviceAlertsRefreshTask == nil,
+           claude != nil || codexStore != nil {
+            // Independent public status endpoints must never delay the
+            // usage footer, account reads or a newly confirmed sign-in.
+            let checkClaude = claude != nil
+            let checkCodex = codexStore != nil
+            serviceAlertsRefreshTask = Task { [weak self] in
+                guard let self else { return }
+                defer { self.serviceAlertsRefreshTask = nil }
+                if checkClaude { await self.refreshServiceAlerts(.claude) }
+                if checkCodex { await self.refreshServiceAlerts(.codex) }
+            }
         }
     }
 
@@ -295,9 +329,12 @@ final class RustPreviewAppModel: ObservableObject {
         multiAccountStore.profiles.filter { $0.authState == .signedIn && $0.providerAccountId != nil }
     }
 
-    private func readUsage(for profiles: [MultiAccountProfile], replaceAll: Bool) async {
+    /// Prior verified readings remain visible while their replacement is in
+    /// flight. The returned observations contain only this round's results;
+    /// retained display data must not reach the auto-start scheduler.
+    private func readUsage(for profiles: [MultiAccountProfile]) async -> [String: [MultiAccountReading]] {
         let previousUsage = profileUsage
-        if replaceAll { profileUsage = [:] }
+        var observations: [String: [MultiAccountReading]] = [:]
         let preferredProvider: MultiAccountProvider = selectedProvider == .claude ? .claude : .codex
         let claude = claudeEnrollmentCLI
         let codexStore = codexPreviewCLIProfileStore
@@ -306,19 +343,26 @@ final class RustPreviewAppModel: ObservableObject {
             if let reader { return await reader(profile) }
             return await Self.readVerifiedUsage(profile, claude: claude, codexStore: codexStore)
         }) { profile, readings in
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, !self.pendingSignInRefresh.contains(profile.id),
                   self.multiAccountStore.profiles.contains(where: {
-                      $0.id == profile.id && $0.provider == profile.provider
-                          && $0.providerAccountId == profile.providerAccountId && $0.authState == .signedIn
+                      $0.id == profile.id && UsageIdentity($0) == UsageIdentity(profile)
+                          && $0.authState == .signedIn
                   }) else { return }
+            observations[profile.id] = readings
+            self.displayedUsageIdentity[profile.id] = UsageIdentity(profile)
             self.profileUsage[profile.id] = readings
             self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
             if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
         }
+        return observations.filter { id, _ in
+            !pendingSignInRefresh.contains(id) && signedInUsageProfiles.contains {
+                $0.id == id && displayedUsageIdentity[id] == UsageIdentity($0)
+            }
+        }
     }
 
     /// Start the currently visible provider first, and refill each of the
-    /// three available subprocess slots immediately when a read finishes.
+    /// four available subprocess slots immediately when a read finishes.
     /// A slow unrelated account no longer blocks the next entire batch.
     static func readProfilesConcurrently(
         _ profiles: [MultiAccountProfile], preferredProvider: MultiAccountProvider,
@@ -329,7 +373,7 @@ final class RustPreviewAppModel: ObservableObject {
             + profiles.filter { $0.provider != preferredProvider }
         var queue = ordered.makeIterator()
         await withTaskGroup(of: (MultiAccountProfile, [MultiAccountReading]).self) { group in
-            for _ in 0..<3 {
+            for _ in 0..<4 {
                 guard !Task.isCancelled, let profile = queue.next() else { break }
                 group.addTask { @MainActor in (profile, await read(profile)) }
             }
