@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v2.0.17
+
+- Keep current-account usage visible during a refresh rather than blanking every account, and update each account as its verified result arrives.
+- Start up to four account reads together and continue to refill each freed slot, reducing latency for later accounts.
+- Run independent provider service-status checks outside the usage refresh completion path.
+
 ## v2.0.16
 
 - Read Claude session and weekly usage using the official structured CLI control request, without sending a model prompt or requiring an exact executable version. Compatible CLI updates now work without an app release, and unsupported responses fail closed. Codex usage already uses a version-independent read protocol. Live scheduled ping execution retains its separately verified safeguards.
