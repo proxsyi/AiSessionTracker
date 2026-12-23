@@ -337,7 +337,10 @@ private struct RustPreviewAccountDashboardRow: View {
         let fill: Color = switch percent ?? 0 {
         case 100...: Color(nsColor: NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(white: dark ? 0.48 : 0.29, alpha: 1)
+            // Deep Rose, matching the approved light/dark preview exactly.
+            return dark
+                ? NSColor(srgbRed: 212.0 / 255.0, green: 108.0 / 255.0, blue: 130.0 / 255.0, alpha: 1)
+                : NSColor(srgbRed: 167.0 / 255.0, green: 70.0 / 255.0, blue: 87.0 / 255.0, alpha: 1)
         })
         case 50...: Color(red: 1.00, green: 0.82, blue: 0.36)
         default: Color(red: 0.29, green: 0.89, blue: 0.64)
