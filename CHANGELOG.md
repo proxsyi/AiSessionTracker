@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v2.0.14
+
+- Automatically refresh signed-in Claude and Codex session usage every 20 minutes, even when auto-start is off.
+- Prioritize the visible provider and refill bounded refresh slots as accounts finish, removing unnecessary delays for later accounts.
+
 ## v2.0.13
 
 - Color Claude and Codex usage bars green below 50%, yellow from 50% to below 100%, and dark gray at 100%.
