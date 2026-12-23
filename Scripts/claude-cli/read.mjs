@@ -13,8 +13,10 @@ const sending = mode === "ping-send" || profilePing;
 const pingCheck = sending || mode === "ping-check";
 const usageIdentity = mode === "usage-identity";
 const modelsIdentity = mode === "models-identity";
-const guardedQuotaRead = pingCheck || usageIdentity || modelsIdentity;
-// Explicitly verified versions only; unknown CLI revisions fail closed.
+const structuredUsage = mode === "usage" || usageIdentity;
+const guardedQuotaRead = pingCheck || structuredUsage || modelsIdentity;
+// Live model sends retain their independently verified execution versions.
+// Read-only usage instead negotiates the structured control protocol without a prompt.
 const verifiedClaudeCodeVersions = new Set(["2.1.346", "2.1.357"]);
 const personalPlans = new Set(["Claude Pro", "Claude Max", "Claude Ultra"]);
 const fail = (code) => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exitCode = 1; };
@@ -116,6 +118,77 @@ function additionalWeeklyLimits(result) {
   return [...byFamily].map(([family, used_percent]) => ({ family, used_percent }));
 }
 
+// The experimental SDK method is a control request, not a user prompt. If
+// absent or incompatible the request fails closed; no slash-command fallback
+// on an unknown executable. Keep the stable private Swift/Rust envelope.
+function structuredWindow(label, window) {
+  if (window == null) return null;
+  if (typeof window !== "object" || Array.isArray(window)) throw Error("invalid window");
+  if (window.utilization === null) return null;
+  const percent = window.utilization;
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+    throw Error("invalid percent");
+  }
+  let row = `${label}: ${Math.floor(percent)}% used`;
+  if (window.resets_at !== null) {
+    if (typeof window.resets_at !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(window.resets_at)) {
+      throw Error("invalid reset");
+    }
+    const date = new Date(window.resets_at);
+    if (!Number.isFinite(date.getTime())) throw Error("invalid reset");
+    const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const hour = date.getUTCHours();
+    const minute = String(date.getUTCMinutes()).padStart(2,"0");
+    row += ` · resets ${months[date.getUTCMonth()]} ${date.getUTCDate()} at ${hour % 12 || 12}:${minute}${hour < 12 ? "am" : "pm"} (UTC)`;
+  }
+  return row;
+}
+
+async function readStructuredUsage(session, account) {
+  const scope = privateScope(account);
+  const init = await session.initializationResult();
+  const noKey = row => row.apiKeySource == null || row.apiKeySource === "none";
+  const mcp = await session.mcpServerStatus();
+  if (!scope || init.settings_applied !== true || !noKey(account) ||
+      !Array.isArray(mcp) || mcp.length !== 0) {
+    return fail("unverified_tool_or_auth_isolation");
+  }
+  const read = session.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+  if (typeof read !== "function") return fail("usage_control_unavailable");
+  const result = await read.call(session, { skipBehaviors: true });
+  const plan = account.subscriptionType.split(" ").at(-1).toLowerCase();
+  const totals = result?.session;
+  const limits = result?.rate_limits;
+  const after = await session.accountInfo();
+  if (privateScope(after) !== scope || after.apiProvider !== account.apiProvider ||
+      after.subscriptionType !== account.subscriptionType || !noKey(after) ||
+      result?.subscription_type !== plan || result?.rate_limits_available !== true ||
+      result?.behaviors !== null || totals?.total_cost_usd !== 0 || totals?.total_api_duration_ms !== 0 ||
+      !totals.model_usage || typeof totals.model_usage !== "object" || Array.isArray(totals.model_usage) ||
+      Object.keys(totals.model_usage).length !== 0 || !limits || typeof limits !== "object" || Array.isArray(limits)) {
+    return fail("usage_not_read_only");
+  }
+  let windows;
+  try {
+    windows = [structuredWindow("Current session", limits.five_hour),
+      structuredWindow("Current week (all models)", limits.seven_day)].filter(Boolean);
+  } catch {
+    return fail("unexpected_usage_format");
+  }
+  if (!windows.length) return fail("unexpected_usage_format");
+  const additional = [];
+  for (const family of ["haiku", "sonnet", "opus"]) {
+    const percent = limits[`seven_day_${family}`]?.utilization;
+    if (typeof percent === "number" && Number.isFinite(percent) && percent >= 0 && percent <= 100) {
+      additional.push({ family, used_percent: Math.floor(percent) });
+    }
+  }
+  process.stdout.write(JSON.stringify(usageIdentity
+    ? { schema: 1, accountScope: scope, windows }
+    : { schema: 1, windows, additional_weekly: additional }) + "\n");
+}
+
 async function run() {
   if (!allowedModes.has(mode) || !executable || !isAbsolute(executable)
       || basename(executable) !== "claude" || extra.length) return fail("invalid_request");
@@ -149,7 +222,7 @@ async function run() {
   let releasePing;
   const pingLatch = new Promise(resolve => { releasePing = resolve; });
   const input = async function* () {
-    if (!(await latch)) return;
+    if (!(await latch) || structuredUsage) return;
     yield { type: "user", message: { role: "user", content: "/usage" },
       session_id: "", parent_tool_use_id: null };
     if (request && await pingLatch) {
@@ -176,7 +249,7 @@ async function run() {
         maxTurns: 1,
         permissionMode: "dontAsk",
         canUseTool: async () => ({ behavior: "deny", message: "Tools are disabled for this read." }),
-        systemPrompt: usageIdentity
+        systemPrompt: structuredUsage
           ? "This session only reads subscription usage. Never take actions."
           : "This session is only for a short subscription ping. Never take actions.",
       } : {}),
@@ -191,6 +264,7 @@ async function run() {
     if (account.apiProvider !== "firstParty" || !personalPlans.has(account.subscriptionType)) {
       return fail("subscription_sign_in_required");
     }
+    if (structuredUsage) return await readStructuredUsage(session, account);
     if (mode === "models" || modelsIdentity) {
       const scope = modelsIdentity ? privateScope(account) : null;
       if (modelsIdentity && (!scope || (await session.initializationResult()).settings_applied !== true)) {
