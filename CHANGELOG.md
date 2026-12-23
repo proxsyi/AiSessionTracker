@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v2.0.15
+
+- Restore subscription usage for Claude Code 2.1.357 after verifying the isolated, read-only usage command. Previously verified CLI 2.1.346 remains supported. Unverified CLI versions still fail closed.
+
 ## v2.0.14
 
 - Automatically refresh signed-in Claude and Codex session usage every 20 minutes, even when auto-start is off.
