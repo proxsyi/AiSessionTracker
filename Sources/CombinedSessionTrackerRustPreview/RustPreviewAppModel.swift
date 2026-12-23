@@ -241,28 +241,18 @@ final class RustPreviewAppModel: ObservableObject {
         profileUsage = [:]
         defer { isRefreshingUsage = false }
 
-        // Use small batches so every saved profile is queried independently
-        // without dispatching an unbounded number of CLI subprocesses.
-        for start in stride(from: 0, to: profiles.count, by: 3) {
-            guard !Task.isCancelled else { return }
-            let batch = profiles[start..<min(start + 3, profiles.count)]
-            await withTaskGroup(of: (MultiAccountProfile, [MultiAccountReading]).self) { group in
-                for profile in batch {
-                    group.addTask { @MainActor in
-                        (profile, await Self.readVerifiedUsage(profile, claude: claude, codexStore: codexStore))
-                    }
-                }
-                for await (profile, readings) in group {
-                    guard !Task.isCancelled,
-                          self.multiAccountStore.profiles.contains(where: {
-                              $0.id == profile.id && $0.provider == profile.provider
-                                  && $0.providerAccountId == profile.providerAccountId && $0.authState == .signedIn
-                          }) else { continue }
-                    self.profileUsage[profile.id] = readings
-                    self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
-                    if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
-                }
-            }
+        let preferredProvider: MultiAccountProvider = selectedProvider == .claude ? .claude : .codex
+        await Self.readProfilesConcurrently(profiles, preferredProvider: preferredProvider, read: { profile in
+            await Self.readVerifiedUsage(profile, claude: claude, codexStore: codexStore)
+        }) { profile, readings in
+            guard !Task.isCancelled,
+                  self.multiAccountStore.profiles.contains(where: {
+                      $0.id == profile.id && $0.provider == profile.provider
+                          && $0.providerAccountId == profile.providerAccountId && $0.authState == .signedIn
+                  }) else { return }
+            self.profileUsage[profile.id] = readings
+            self.processUsageAlerts(profile, readings: readings, previous: previousUsage[profile.id] ?? [])
+            if profile.provider == .claude { self.recordClaudeHistory(profile, readings: readings) }
         }
         if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
             let observations = profileUsage
@@ -274,6 +264,32 @@ final class RustPreviewAppModel: ObservableObject {
         if !Task.isCancelled {
             if claude != nil { await refreshServiceAlerts(.claude) }
             if codexStore != nil { await refreshServiceAlerts(.codex) }
+        }
+    }
+
+    /// Start the currently visible provider first, and refill each of the
+    /// three available subprocess slots immediately when a read finishes.
+    /// A slow unrelated account no longer blocks the next entire batch.
+    static func readProfilesConcurrently(
+        _ profiles: [MultiAccountProfile], preferredProvider: MultiAccountProvider,
+        read: @escaping @MainActor (MultiAccountProfile) async -> [MultiAccountReading],
+        receive: (MultiAccountProfile, [MultiAccountReading]) -> Void
+    ) async {
+        let ordered = profiles.filter { $0.provider == preferredProvider }
+            + profiles.filter { $0.provider != preferredProvider }
+        var queue = ordered.makeIterator()
+        await withTaskGroup(of: (MultiAccountProfile, [MultiAccountReading]).self) { group in
+            for _ in 0..<3 {
+                guard !Task.isCancelled, let profile = queue.next() else { break }
+                group.addTask { @MainActor in (profile, await read(profile)) }
+            }
+            for await (profile, readings) in group {
+                guard !Task.isCancelled else { group.cancelAll(); break }
+                if let next = queue.next() {
+                    group.addTask { @MainActor in (next, await read(next)) }
+                }
+                receive(profile, readings)
+            }
         }
     }
 
