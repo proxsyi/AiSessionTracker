@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v2.0.18
+
+- Use Deep Rose for fully exhausted (100%) Claude and Codex usage bars, preserving the existing mint and gold thresholds.
+
 ## v2.0.17
 
 - Keep current-account usage visible during a refresh rather than blanking every account, and update each account as its verified result arrives.
