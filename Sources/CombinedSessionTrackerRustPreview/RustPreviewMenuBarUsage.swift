@@ -32,7 +32,15 @@ enum RustPreviewMenuBarUsage {
             // Match the last successful readings shown on the account cards.
             // A reset timestamp alone is not a new reading, so keep its last
             // reported percentage until the provider returns a replacement.
-            let values = signedIn.compactMap { used($0.id, window, allowLastReported: true) }
+            let values = signedIn.compactMap { profile -> Double? in
+                // Only a current, verified exhausted weekly quota overrides
+                // the five-hour value for this account. Preserve the explicit
+                // per-provider override preference and ordinary missing data.
+                if weeklyOverride && window == .fiveHour && used(profile.id, .weekly) == 100 {
+                    return 100
+                }
+                return used(profile.id, window, allowLastReported: true)
+            }
             guard values.count == signedIn.count else { return nil }
             // The providers do not expose comparable quota sizes here.
             // Average the percentages rather than summing or implying capacity weighting.

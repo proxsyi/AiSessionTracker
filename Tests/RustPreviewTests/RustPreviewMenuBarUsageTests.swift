@@ -32,6 +32,38 @@ final class RustPreviewMenuBarUsageTests: XCTestCase {
             selection: RustPreviewMenuBarUsage.allAccounts, window: .weekly, weeklyOverride: false), 70)
     }
 
+    func testCombinedSessionAppliesWeeklyExhaustionPerAccountAndHonorsOptOut() {
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [reading("first", .fiveHour, 0), reading("first", .weekly, 99.9)],
+                        "second": [reading("second", .fiveHour, 20), reading("second", .weekly, 100)]]
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true), 50)
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: false), 10)
+    }
+
+    func testCombinedSessionUsesVerifiedWeeklyExhaustionWithoutInventingOtherReadings() {
+        let profiles = [profile("first"), profile("second")]
+        var readings = ["first": [reading("first", .weekly, 100)],
+                        "second": [reading("second", .fiveHour, 20)]]
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true), 60)
+        readings["second"] = [reading("second", .weekly, 99)]
+        XCTAssertNil(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true))
+    }
+
+    func testCombinedSessionDoesNotOverrideFromExpiredWeeklyReading() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        var expiredWeekly = reading("second", .weekly, 100)
+        expiredWeekly.resetsAtUnix = 900
+        let profiles = [profile("first"), profile("second")]
+        let readings = ["first": [reading("first", .fiveHour, 0)],
+                        "second": [reading("second", .fiveHour, 20), expiredWeekly]]
+        XCTAssertEqual(RustPreviewMenuBarUsage.percent(profiles: profiles, readings: readings,
+            selection: RustPreviewMenuBarUsage.allAccounts, window: .fiveHour, weeklyOverride: true, now: now), 10)
+    }
+
     func testCombinedCountsZeroAndKeepsLastReportedReadingAfterReset() {
         let now = Date(timeIntervalSince1970: 1_000)
         var current = reading("first", .fiveHour, 0)
