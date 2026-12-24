@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v2.0.19
+
+- In combined five-hour menu-bar usage, count each account with a current verified 100% weekly usage reading as 100% used when weekly override is enabled. Lower or unavailable weekly readings do not override the session calculation; individual account display and the weekly combined calculation are unchanged.
+
 ## v2.0.18
 
 - Use Deep Rose for fully exhausted (100%) Claude and Codex usage bars, preserving the existing mint and gold thresholds.
