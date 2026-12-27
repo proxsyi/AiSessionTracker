@@ -7,7 +7,6 @@ struct RustPreviewDashboardView: View {
     @ObservedObject var model: RustPreviewAppModel
     @ObservedObject var panelLayout = RustPreviewPanelLayout(isNative: false)
     var onIdealHeight: ((CGFloat, CGFloat) -> Void)? = nil
-    @State private var refreshedAt: Date?
     @State private var accountHeights = RustPreviewAccountMeasurements()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -129,18 +128,15 @@ struct RustPreviewDashboardView: View {
             Button("Settings") { RustPreviewSettingsWindow.shared.show(model: model) }
                 .trackerGhostButton()
                 .accessibilityIdentifier("rust-preview-open-settings")
-            if let refreshedAt {
-                Text("Refreshed \(refreshedAt.formatted(date: .omitted, time: .shortened))")
+            if let status = model.usageRefreshStatus {
+                Text(status.footerText)
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("rust-preview-refresh-confirmation")
             }
             Spacer(minLength: 4)
             Button(model.isRefreshingUsage ? "Refreshing…" : "Refresh") {
-                Task {
-                    await model.refreshProfileUsage()
-                    refreshedAt = .now
-                }
+                Task { await model.refreshProfileUsage() }
             }
             .disabled(model.isRefreshingUsage)
             .trackerGhostButton()

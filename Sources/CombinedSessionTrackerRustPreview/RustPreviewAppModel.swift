@@ -30,6 +30,24 @@ final class RustPreviewAppModel: ObservableObject {
     @Published private(set) var codexLoginDetail: String?
     @Published private(set) var profileUsage: [String: [MultiAccountReading]] = [:]
     @Published private(set) var isRefreshingUsage = false
+    @Published private(set) var usageRefreshStatus: UsageRefreshStatus?
+
+    struct UsageRefreshStatus: Equatable {
+        enum Outcome: Equatable { case succeeded, partial, failed, noAccounts }
+        let completedAt: Date
+        let outcome: Outcome
+        let includesAllAccounts: Bool
+
+        var footerText: String {
+            let time = completedAt.formatted(date: .omitted, time: .shortened)
+            switch outcome {
+            case .succeeded: return includesAllAccounts ? "Refreshed \(time)" : "Account refreshed \(time)"
+            case .partial: return "Partially refreshed \(time)"
+            case .failed: return "Refresh failed \(time)"
+            case .noAccounts: return "No signed-in accounts"
+            }
+        }
+    }
     @Published private(set) var pingModels: [MultiAccountProvider: [RustPreviewPingModel]] = [:]
     @Published private(set) var modelCatalogLoading = false
     @Published private(set) var modelCatalogNote: String?
@@ -288,11 +306,15 @@ final class RustPreviewAppModel: ObservableObject {
             }
         }
 
+        var completedReads: [String: [MultiAccountReading]] = [:]
+        var attemptedProfiles: [String: MultiAccountProfile] = [:]
         if includeAll {
             reloadMultiAccountStore()
             let profiles = signedInUsageProfiles
+            attemptedProfiles = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             pendingSignInRefresh.subtract(profiles.map(\.id))
             let observations = await readUsage(for: profiles)
+            completedReads = observations
             if !Task.isCancelled, pingScheduler.mayRefreshForAutoStart {
                 let observedAt = Date()
                 Task { [weak self] in
@@ -307,7 +329,31 @@ final class RustPreviewAppModel: ObservableObject {
             let requested = pendingSignInRefresh
             pendingSignInRefresh.removeAll()
             reloadMultiAccountStore()
-            _ = await readUsage(for: signedInUsageProfiles.filter { requested.contains($0.id) })
+            let profiles = signedInUsageProfiles.filter { requested.contains($0.id) }
+            for profile in profiles {
+                attemptedProfiles[profile.id] = profile
+                completedReads[profile.id] = nil
+            }
+            let observations = await readUsage(for: profiles)
+            completedReads.merge(observations) { _, latest in latest }
+        }
+
+        if !Task.isCancelled {
+            let current = signedInUsageProfiles.filter { profile in
+                attemptedProfiles[profile.id].map { UsageIdentity($0) == UsageIdentity(profile) } ?? false
+            }
+            if !current.isEmpty || includeAll {
+                let readings = current.map { completedReads[$0.id] ?? [] }
+                let valid: (MultiAccountReading) -> Bool = {
+                    $0.freshness == .fresh && !$0.refreshFailed &&
+                        ($0.usedPercent.map { $0.isFinite && (0...100).contains($0) } ?? false)
+                }
+                let success = readings.filter { !$0.isEmpty && $0.allSatisfy(valid) }.count
+                let anySuccess = readings.contains { $0.contains(where: valid) }
+                let outcome: UsageRefreshStatus.Outcome = current.isEmpty ? .noAccounts
+                    : success == current.count ? .succeeded : anySuccess ? .partial : .failed
+                usageRefreshStatus = .init(completedAt: Date(), outcome: outcome, includesAllAccounts: includeAll)
+            }
         }
 
         if includeAll, !Task.isCancelled, serviceAlertsRefreshTask == nil,
