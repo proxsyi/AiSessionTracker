@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v2.0.20
+
 - Show one model-owned usage refresh status for launch, 20-minute automatic checks, manual refreshes, and account sign-in refreshes. Update the timestamp after the read round completes, with partial or failed results labeled honestly.
 
 ## v2.0.19
