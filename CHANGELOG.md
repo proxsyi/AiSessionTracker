@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show one model-owned usage refresh status for launch, 20-minute automatic checks, manual refreshes, and account sign-in refreshes. Update the timestamp after the read round completes, with partial or failed results labeled honestly.
+
 ## v2.0.19
 
 - In combined five-hour menu-bar usage, count each account with a current verified 100% weekly usage reading as 100% used when weekly override is enabled. Lower or unavailable weekly readings do not override the session calculation; individual account display and the weekly combined calculation are unchanged.
