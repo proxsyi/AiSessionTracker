@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+## v2.0.21
+
 - Preserve the host macOS user name through the isolated Claude scheduled-ping helper so an existing subscription profile authenticates without API-key inheritance.
+- Verified Codex scheduled delivery, isolated account binding, and safe quota skips without changing transport. macOS may miss scheduled pings during low-battery dark wakes; expired slots are intentionally not replayed.
 
 ## v2.0.20
 
