@@ -11,20 +11,27 @@ use std::{
 const SCOPE: &str = "a28d1210-f5dd-417a-b11f-e2e6db98442d";
 const OTHER: &str = "a28d1210-f5dd-417a-b11f-e2e6db98442e";
 const CASSETTE: &str = r#"#!/usr/bin/python3
-import json, sys
+import json, os, sys
 from pathlib import Path
 here = Path(__file__).parent
 assert Path(sys.argv[2]) == here / "claude"
+assert os.environ.get("USER") == "scheduled-fixture-user"
+assert "ANTHROPIC_API_KEY" not in os.environ
+assert "UNRELATED_FIXTURE" not in os.environ
 scope = "a28d1210-f5dd-417a-b11f-e2e6db98442d"
 session = "dadd9d3a-ffbb-4cc9-8259-1104dd89aaf2"
 if sys.argv[1] == "ping-check":
     week = 100 if (here / "exhausted").exists() else 12
     print(json.dumps({"schema":1, "accountScope":scope, "toolFree":True,
       "windows":["Current session: 0% used", f"Current week (all models): {week}% used"]}))
-elif sys.argv[1] == "ping-send":
+elif sys.argv[1] in ("ping-send", "ping-send-profile"):
     request = json.load(sys.stdin)
     assert request["accountScope"] == scope
-    assert request["creditsOffConfirmed"] is True
+    if sys.argv[1] == "ping-send-profile":
+        assert os.environ.get("CLAUDE_CONFIG_DIR") == str(here / "profile")
+        assert "creditsOffConfirmed" not in request
+    else:
+        assert request["creditsOffConfirmed"] is True
     assert request["workspace"] == str(here / "empty")
     assert request["model"] == "claude-sonnet-5-20261203"
     chosen = request["sessionId"]
@@ -37,7 +44,26 @@ else:
 "#;
 
 fn attempt(root: &Path, slot: u64, account: &str, confirmation: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ais-claude-cli-ping"))
+    attempt_with_profile(root, slot, account, confirmation, false)
+}
+
+fn attempt_with_profile(
+    root: &Path,
+    slot: u64,
+    account: &str,
+    confirmation: &str,
+    profile: bool,
+) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ais-claude-cli-ping"));
+    command
+        .env_clear()
+        .env("USER", "scheduled-fixture-user")
+        .env("ANTHROPIC_API_KEY", "fake-key-never-allowed")
+        .env("UNRELATED_FIXTURE", "not-allowed");
+    if profile {
+        command.env("CLAUDE_CONFIG_DIR", root.join("profile"));
+    }
+    let mut child = command
         .args(["ais-claude-cli", "claude", "empty", "ledger"].map(|name| root.join(name)))
         .env("HOME", root)
         .stdin(Stdio::piped())
@@ -64,30 +90,9 @@ fn attempt(root: &Path, slot: u64, account: &str, confirmation: &str) -> String 
 
 #[test]
 fn same_account_only_no_duplicate_resume_and_quiet_limit() {
-    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "tracker-claude-send-fixture-{}",
-        std::process::id()
-    ));
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    let root = setup("legacy");
     let _cleanup = Cleanup(root.clone());
-    DirBuilder::new().mode(0o700).create(&root).unwrap();
-    for name in ["empty", "ledger"] {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(root.join(name))
-            .unwrap();
-    }
-    fs::write(root.join("ais-claude-cli"), CASSETTE).unwrap();
-    fs::set_permissions(
-        root.join("ais-claude-cli"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -104,4 +109,51 @@ fn same_account_only_no_duplicate_resume_and_quiet_limit() {
         fs::read_to_string(root.join("sent")).unwrap(),
         "first\nresume\n"
     );
+}
+
+struct Cleanup(std::path::PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn setup(kind: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "tracker-claude-send-fixture-{}-{kind}",
+        std::process::id()
+    ));
+    DirBuilder::new().mode(0o700).create(&root).unwrap();
+    for name in ["empty", "ledger", "profile"] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(root.join(name))
+            .unwrap();
+    }
+    fs::write(root.join("ais-claude-cli"), CASSETTE).unwrap();
+    fs::set_permissions(
+        root.join("ais-claude-cli"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn scheduled_profile_preserves_host_user_but_not_api_keys() {
+    let root = setup("profile");
+    let _cleanup = Cleanup(root.clone());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert_eq!(
+        attempt_with_profile(&root, now, SCOPE, OTHER, true),
+        "delivered"
+    );
+    assert_eq!(
+        attempt_with_profile(&root, now, SCOPE, OTHER, true),
+        "already_attempted"
+    );
+    assert_eq!(fs::read_to_string(root.join("sent")).unwrap(), "first\n");
 }

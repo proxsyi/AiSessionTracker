@@ -61,6 +61,13 @@ fn run(
     }
     let mut command = restricted_command(bridge);
     command.arg(mode).arg(cli).env("HOME", home);
+    // The app supplies the macOS account name with its host HOME for
+    // official-CLI Keychain access. Dropping USER at this second isolation
+    // boundary makes a signed-in subscription appear unauthenticated.
+    // Keep the narrow restricted environment; never forward auth/API keys.
+    if let Some(user) = std::env::var_os("USER").filter(|value| !value.is_empty()) {
+        command.env("USER", user);
+    }
     if let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         let config = PathBuf::from(config);
         if !private_directory(&config)
