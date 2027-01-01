@@ -7,6 +7,21 @@ enum PreviewProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var menuBarWindowVisibilityKey: String {
+        switch self {
+        case .claude: "menuClaudeWindowVisible"
+        case .codex: "menuCodexWindowVisible"
+        }
+    }
+
+    static func visibleInMenuBarWindow(claude: Bool, codex: Bool) -> [Self] {
+        allCases.filter { $0 == .claude ? claude : codex }
+    }
+
+    static func menuBarWindowSelection(_ selected: Self, among visible: [Self]) -> Self? {
+        visible.contains(selected) ? selected : visible.first
+    }
+
     /// Both supported preview providers have multi-account display.
     var multiAccountProvider: MultiAccountProvider? {
         switch self {

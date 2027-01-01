@@ -9,6 +9,24 @@ struct RustPreviewDashboardView: View {
     var onIdealHeight: ((CGFloat, CGFloat) -> Void)? = nil
     @State private var accountHeights = RustPreviewAccountMeasurements()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PreviewProvider.claude.menuBarWindowVisibilityKey, store: RustPreviewIdentity.appPreferences)
+    private var showClaudeInWindow = true
+    @AppStorage(PreviewProvider.codex.menuBarWindowVisibilityKey, store: RustPreviewIdentity.appPreferences)
+    private var showCodexInWindow = true
+
+    private var visibleProviders: [PreviewProvider] {
+        PreviewProvider.visibleInMenuBarWindow(claude: showClaudeInWindow, codex: showCodexInWindow)
+    }
+
+    private var displayedProvider: PreviewProvider? {
+        PreviewProvider.menuBarWindowSelection(model.selectedProvider, among: visibleProviders)
+    }
+
+    private func reconcileProviderSelection() {
+        if let displayedProvider, displayedProvider != model.selectedProvider {
+            model.selectedProvider = displayedProvider
+        }
+    }
 
     private static let accountListTop = "account-list-top"
 
@@ -18,16 +36,22 @@ struct RustPreviewDashboardView: View {
             Text("Ai Session Tracker")
                 .font(.system(size: 14, weight: .semibold))
 
-            Picker("Provider", selection: $model.selectedProvider) {
-                ForEach(PreviewProvider.allCases) { provider in
-                    Text(provider.rawValue)
-                        .tag(provider)
-                        .accessibilityIdentifier("rust-preview-provider-tab-\(provider.rawValue.lowercased())")
+            if visibleProviders.count > 1 {
+                Picker("Provider", selection: $model.selectedProvider) {
+                    ForEach(visibleProviders) { provider in
+                        Text(provider.rawValue)
+                            .tag(provider)
+                            .accessibilityIdentifier("rust-preview-provider-tab-\(provider.rawValue.lowercased())")
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("rust-preview-provider-tabs")
+            } else if let displayedProvider {
+                Text(displayedProvider.rawValue)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityIdentifier("rust-preview-provider-tabs")
 
             accountViewport
 
@@ -56,6 +80,8 @@ struct RustPreviewDashboardView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rust-preview-account-dashboard")
+        .onAppear { reconcileProviderSelection() }
+        .onChange(of: visibleProviders) { _ in reconcileProviderSelection() }
     }
 
     /// Keep a single scroll view and a stable footer across both providers.
@@ -103,23 +129,33 @@ struct RustPreviewDashboardView: View {
         }
     }
 
-    private var selectedAccountProvider: MultiAccountProvider {
-        model.selectedProvider == .claude ? .claude : .codex
+    private var selectedAccountProvider: MultiAccountProvider? {
+        displayedProvider?.multiAccountProvider
     }
 
     private var selectedProfiles: [MultiAccountProfile] {
-        model.multiAccountStore.profiles(for: selectedAccountProvider)
+        guard let selectedAccountProvider else { return [] }
+        return model.multiAccountStore.profiles(for: selectedAccountProvider)
     }
 
+    @ViewBuilder
     private var selectedProviderContent: some View {
-        RustPreviewProviderDashboardCard(
-            provider: selectedAccountProvider,
-            profiles: selectedProfiles,
-            usage: model.profileUsage,
-            settings: model.accountDisplaySettings,
-            scheduler: model.pingScheduler,
-            claudeHistory: model.claudeWeeklyHistory
-        )
+        if let selectedAccountProvider {
+            RustPreviewProviderDashboardCard(
+                provider: selectedAccountProvider,
+                profiles: selectedProfiles,
+                usage: model.profileUsage,
+                settings: model.accountDisplaySettings,
+                scheduler: model.pingScheduler,
+                claudeHistory: model.claudeWeeklyHistory
+            )
+        } else {
+            Text("No providers shown.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("rust-preview-no-visible-providers")
+        }
     }
 
     @ViewBuilder

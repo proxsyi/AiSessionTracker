@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Independently show or hide Claude and Codex in the menu bar window, without changing their menu bar percentages.
+
 ## v2.0.21
 
 - Preserve the host macOS user name through the isolated Claude scheduled-ping helper so an existing subscription profile authenticates without API-key inheritance.

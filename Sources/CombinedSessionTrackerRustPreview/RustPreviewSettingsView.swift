@@ -426,10 +426,14 @@ struct RustPreviewSettingsView: View {
             .trackerGlassPanel(cornerRadius: 12, clearGlass: settingsGlass)
 
             HStack(alignment: .top, spacing: 10) {
-                menuBarProvider(.claude, enabled: menuClaude, window: previewChoice("menuClaudeWindow", default: "session"),
+                menuBarProvider(.claude, enabled: menuClaude,
+                                windowVisible: previewPreference(PreviewProvider.claude.menuBarWindowVisibilityKey, default: true),
+                                window: previewChoice("menuClaudeWindow", default: "session"),
                                 profileID: previewChoice("menuClaudeProfile", default: ""),
                                 weeklyOverride: previewPreference("menuClaudeWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride))
-                menuBarProvider(.codex, enabled: menuCodex, window: previewChoice("menuCodexWindow", default: "session"),
+                menuBarProvider(.codex, enabled: menuCodex,
+                                windowVisible: previewPreference(PreviewProvider.codex.menuBarWindowVisibilityKey, default: true),
+                                window: previewChoice("menuCodexWindow", default: "session"),
                                 profileID: previewChoice("menuCodexProfile", default: ""),
                                 weeklyOverride: previewPreference("menuCodexWeeklyOverride", default: RustPreviewMenuBarUsage.defaultWeeklyOverride))
             }
@@ -449,7 +453,7 @@ struct RustPreviewSettingsView: View {
     }
 
     private func menuBarProvider(_ provider: MultiAccountProvider, enabled: Binding<Bool>,
-                                 window: Binding<String>, profileID: Binding<String>, weeklyOverride: Binding<Bool>) -> some View {
+                                 windowVisible: Binding<Bool>, window: Binding<String>, profileID: Binding<String>, weeklyOverride: Binding<Bool>) -> some View {
         let section: Section = provider == .claude ? .claude : .codex
         let name = section.rawValue
         let othersVisible = menuIcon.wrappedValue || (provider == .claude ? menuCodex.wrappedValue : menuClaude.wrappedValue)
@@ -460,12 +464,20 @@ struct RustPreviewSettingsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(section.accent)
                 Spacer()
-                Toggle("Show \(name) percentage", isOn: enabled)
+                Toggle("Show \(name) percentage in menu bar item", isOn: enabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .disabled(enabled.wrappedValue && !othersVisible)
+                    .help("Show percentage in the menu bar item")
             }
+            Toggle(isOn: windowVisible) {
+                Text("Show in menu bar window")
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .toggleStyle(.checkbox)
+            .accessibilityIdentifier("tracker-menu-window-visible-\(provider.rawValue)")
             Divider()
             VStack(alignment: .leading, spacing: 5) {
                 Text("Usage window").font(.caption).foregroundStyle(.secondary)
