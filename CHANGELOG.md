@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v2.0.22
+
 - Independently show or hide Claude and Codex in the menu bar window, without changing their menu bar percentages.
 
 ## v2.0.21
