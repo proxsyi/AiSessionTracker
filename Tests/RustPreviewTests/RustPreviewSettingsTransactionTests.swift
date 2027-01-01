@@ -39,6 +39,38 @@ final class RustPreviewSettingsTransactionTests: XCTestCase {
     }
 
     @MainActor
+    func testMenuBarWindowVisibilityIsIndependentAndStaged() throws {
+        let suite = "tracker.menu.window.visibility." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let draft = RustPreviewSettingsPreferencesDraft()
+        let claudeKey = PreviewProvider.claude.menuBarWindowVisibilityKey
+        let codexKey = PreviewProvider.codex.menuBarWindowVisibilityKey
+        func visible() -> [PreviewProvider] {
+            PreviewProvider.visibleInMenuBarWindow(
+                claude: defaults.object(forKey: claudeKey) as? Bool ?? true,
+                codex: defaults.object(forKey: codexKey) as? Bool ?? true)
+        }
+        defaults.set(true, forKey: "menuClaude")
+        defaults.set(false, forKey: "menuCodex")
+        let claude = draft.bool(claudeKey) { defaults.object(forKey: claudeKey) as? Bool ?? true }
+        claude.wrappedValue = false
+        XCTAssertEqual(visible(), [.claude, .codex])
+        draft.commit(to: defaults)
+        XCTAssertEqual(visible(), [.codex])
+        XCTAssertEqual(PreviewProvider.menuBarWindowSelection(.claude, among: visible()), .codex)
+        XCTAssertTrue(defaults.bool(forKey: "menuClaude"))
+        XCTAssertFalse(defaults.bool(forKey: "menuCodex"))
+    }
+
+    func testMenuBarWindowAllowsAllProvidersHiddenAndRestored() {
+        let hidden = PreviewProvider.visibleInMenuBarWindow(claude: false, codex: false)
+        XCTAssertNil(PreviewProvider.menuBarWindowSelection(.codex, among: hidden))
+        let restored = PreviewProvider.visibleInMenuBarWindow(claude: true, codex: false)
+        XCTAssertEqual(PreviewProvider.menuBarWindowSelection(.codex, among: restored), .claude)
+    }
+
+    @MainActor
     func testDisplayAndAccountOrderChangesDoNotMutateTheSavedModels() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
